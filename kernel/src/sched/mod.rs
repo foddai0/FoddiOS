@@ -73,6 +73,8 @@ struct Thread {
     /// User GS base (the Windows subsystem points it at the thread's TEB).
     /// The kernel itself never uses GS.
     gs_base: u64,
+    /// User FS base (the TEB of 32-bit Windows programs).
+    fs_base: u64,
     /// User function that receives this thread's CPU exceptions instead of
     /// the process being killed (0: none). See `set_fault_handler`.
     fault_handler: u64,
@@ -176,6 +178,7 @@ pub fn init() {
         process: None,
         fpu: FpuState::new(),
         gs_base: 0,
+        fs_base: 0,
         fault_handler: 0,
         deadline: None,
         killed: false,
@@ -270,6 +273,7 @@ where
             process,
             fpu: FpuState::new(),
             gs_base: 0,
+            fs_base: 0,
             fault_handler,
             deadline: None,
             killed,
@@ -583,6 +587,17 @@ pub fn set_current_gs_base(base: u64) {
     })
 }
 
+/// Sets the user FS base of the running thread (kept across switches).
+pub fn set_current_fs_base(base: u64) {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let current = sched.current;
+        sched.thread_mut(current).fs_base = base;
+        crate::arch::syscall::set_user_fs_base(base);
+    })
+}
+
 /// Sets the running thread's user fault handler (0 removes it).
 pub fn set_current_fault_handler(handler: u64) {
     without_interrupts(|| {
@@ -735,6 +750,7 @@ pub fn schedule() {
                 crate::arch::syscall::set_kernel_stack(stack.top());
             }
             crate::arch::syscall::set_user_gs_base(next_thread.gs_base);
+            crate::arch::syscall::set_user_fs_base(next_thread.fs_base);
             next_thread.fpu.restore();
             // SAFETY: every root maps the shared kernel half.
             unsafe { paging::switch_root(next_thread.root()) };

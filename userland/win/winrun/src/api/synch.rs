@@ -703,9 +703,13 @@ pub(super) extern "win64" fn CreateThread(
     if start == 0 {
         return fail(error::INVALID_PARAMETER, 0);
     }
-    let Some((id, object)) =
-        threads::create(start, param, stack_size, flags & CREATE_SUSPENDED != 0)
-    else {
+    let Some((id, object)) = threads::create(
+        start,
+        param,
+        stack_size,
+        flags & CREATE_SUSPENDED != 0,
+        crate::win32::active(),
+    ) else {
         return fail(error::NOT_ENOUGH_MEMORY, 0);
     };
     object.set_thread_id(id);
@@ -718,7 +722,7 @@ pub(super) extern "win64" fn CreateThread(
 /// callbacks Windows runs on threads of their own (console control
 /// handlers).
 pub(crate) fn run_on_thread(start: u64, param: u64) -> Option<u32> {
-    let (id, object) = threads::create(start, param, 0, false)?;
+    let (id, object) = threads::create(start, param, 0, false, crate::win32::active())?;
     object.set_thread_id(id);
     sync::wait(core::slice::from_ref(&object), false, u32::MAX)?;
     match object.kind() {

@@ -19,6 +19,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "audiod"
+version = "0.1.0"
+dependencies = [
+ "libfoddi",
+]
+
+[[package]]
 name = "backupd"
 version = "0.1.0"
 dependencies = [
@@ -322,12 +329,23 @@ name = "foddi-web"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-winapps"
+version = "0.1.0"
+
+[[package]]
 name = "games"
 version = "0.1.0"
 dependencies = [
  "foddi-games",
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "hda"
+version = "0.1.0"
+dependencies = [
  "libfoddi",
 ]
 
@@ -507,6 +525,7 @@ dependencies = [
  "foddi-locale",
  "foddi-nvgpu",
  "foddi-scan",
+ "foddi-winapps",
  "libfoddi",
 ]
 
@@ -517,6 +536,7 @@ dependencies = [
  "foddi-gfx",
  "foddi-keymap",
  "foddi-locale",
+ "foddi-winapps",
  "libfoddi",
 ]
 
@@ -594,6 +614,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-crypto",
  "foddi-llm",
+ "foddi-math",
  "foddi-smb",
  "foddi-tls",
  "libfoddi",
@@ -700,9 +721,11 @@ dependencies = [
 name = "winrun"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-gfx",
  "foddi-image",
  "foddi-locale",
+ "foddi-math",
  "foddi-pe",
  "foddi-tls",
  "libfoddi",

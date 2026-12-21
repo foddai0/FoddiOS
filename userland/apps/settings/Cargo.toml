@@ -6,6 +6,7 @@ description = "FoddiOS app: system settings"
 publish = false
 
 [dependencies]
+foddi-winapps = { path = "../../../libc/winapps" }
 libfoddi = { path = "../../../libc/libfoddi" }
 foddi-gfx = { path = "../../../libc/gfx" }
 foddi-locale = { path = "../../../libc/locale" }

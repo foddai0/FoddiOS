@@ -11,7 +11,9 @@ use core::arch::{asm, global_asm};
 const IA32_EFER: u32 = 0xc000_0080;
 const IA32_STAR: u32 = 0xc000_0081;
 const IA32_LSTAR: u32 = 0xc000_0082;
+const IA32_CSTAR: u32 = 0xc000_0083;
 const IA32_FMASK: u32 = 0xc000_0084;
+const IA32_FS_BASE: u32 = 0xc000_0100;
 const IA32_GS_BASE: u32 = 0xc000_0101;
 
 /// Kernel stack top of the running thread (loaded on syscall entry).
@@ -90,8 +92,25 @@ global_asm!(
     dispatch = sym crate::syscall::dispatch,
 );
 
+// `syscall` from 32-bit code (AMD processors only; Intel's raise #UD,
+// which reaches the program as a fault). FoddiOS has no 32-bit system
+// calls: 32-bit code calls the system through 64-bit thunks, so the
+// process is ended. The stack is switched first, as above.
+global_asm!(
+    ".global syscall32_entry",
+    "syscall32_entry:",
+    "mov [rip + SYSCALL_USER_RSP], rsp",
+    "mov rsp, [rip + SYSCALL_KERNEL_RSP]",
+    "and rsp, -16",
+    "cld",
+    "call {kill}",
+    "ud2",
+    kill = sym crate::syscall::compat_syscall,
+);
+
 unsafe extern "C" {
     fn syscall_entry();
+    fn syscall32_entry();
 }
 
 fn write_msr(msr: u32, value: u64) {
@@ -119,6 +138,7 @@ pub fn init() {
     let sysret_base = (USER_DATA & !3) - 8;
     write_msr(IA32_STAR, ((sysret_base as u64 | 3) << 48) | ((KERNEL_CODE as u64) << 32));
     write_msr(IA32_LSTAR, syscall_entry as *const () as u64);
+    write_msr(IA32_CSTAR, syscall32_entry as *const () as u64);
     // Clear IF, TF, DF and AC on entry.
     write_msr(IA32_FMASK, (1 << 9) | (1 << 8) | (1 << 10) | (1 << 18));
 }
@@ -136,6 +156,17 @@ pub fn set_kernel_stack(top: u64) {
 /// `base` must be canonical; callers only pass user addresses.
 pub fn set_user_gs_base(base: u64) {
     write_msr(IA32_GS_BASE, base);
+}
+
+/// Loads the FS selector and base for the thread about to run. 32-bit
+/// code reaches memory through FS only with a usable selector, so FS gets
+/// the user data selector (which also resets the base), then the base.
+/// The kernel never uses FS. `base` must be canonical.
+pub fn set_user_fs_base(base: u64) {
+    // SAFETY: USER_DATA is a valid ring-3 data descriptor, which ring 0
+    // may load; the kernel does not use FS.
+    unsafe { asm!("mov fs, {0:x}", in(reg) USER_DATA as u64, options(nostack, preserves_flags)) };
+    write_msr(IA32_FS_BASE, base);
 }
 
 /// Drops to ring 3 at `rip` with the stack pointer `rsp` and the four start

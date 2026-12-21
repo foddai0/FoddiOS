@@ -94,6 +94,7 @@ pub const VM_MAP: u64 = 66;
 pub const VCPU_CREATE: u64 = 67;
 pub const VCPU_RUN: u64 = 68;
 pub const VCPU_STATE: u64 = 69;
+pub const SET_FS_BASE: u64 = 70;
 
 /// Error codes, returned as negative numbers in `rax`.
 pub const EPERM: i64 = -1;
@@ -266,6 +267,21 @@ fn unmap(process: &crate::proc::Process, virt: u64) -> Result<(), i64> {
     // Outside the lock: may free the object's frames.
     drop(mapping);
     Ok(())
+}
+
+/// Entry point from `syscall32_entry`: a `syscall` instruction in 32-bit
+/// code, which FoddiOS does not serve. Ends the process (interrupts are
+/// disabled on entry, as for `dispatch`).
+pub extern "C" fn compat_syscall() -> ! {
+    {
+        // In a block: `sched::exit` never returns.
+        let pid = crate::sched::current_pid().unwrap_or(0);
+        let name = crate::sched::current_name();
+        crate::kprintln!("[kernel] process {pid} ({name}) killed: system call from 32-bit code");
+    }
+    crate::proc::record_exit(crate::proc::KILLED);
+    crate::sched::kill_process_threads();
+    crate::sched::exit();
 }
 
 /// Entry point from `syscall_entry` (interrupts disabled on entry).
@@ -1156,6 +1172,14 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EINVAL);
             }
             sched::set_current_gs_base(a0);
+            Ok(0)
+        }
+        SET_FS_BASE => {
+            // As for GS: only user addresses, so `wrmsr` cannot fault.
+            if a0 >= USER_END {
+                return Err(EINVAL);
+            }
+            sched::set_current_fs_base(a0);
             Ok(0)
         }
         SET_FAULT_HANDLER => {

@@ -247,7 +247,7 @@ fn make_font(log: LogFont) -> u64 {
 }
 
 /// A `LOGFONTA`/`LOGFONTW`.
-fn read_logfont(p: u64, unicode: bool) -> LogFont {
+pub(crate) fn read_logfont(p: u64, unicode: bool) -> LogFont {
     let mut face_name = [0u16; 32];
     let name = user::read_text(p + 28, unicode);
     for (d, s) in face_name.iter_mut().zip(name.encode_utf16().take(31)) {

@@ -4,13 +4,17 @@
  * Visual C++ does it: .pdata unwind tables and __C_specific_handler), with
  * RaiseException, and processor exceptions (access violation, division by
  * zero, breakpoint). It needs no C runtime and runs unmodified on Windows.
- * The boot test checks its output and its exit code (51).
+ * The boot test checks its output and its exit code (51). It is also built
+ * for 32-bit x86 (seh32.exe), where clang uses the x86 SEH chain and
+ * _except_handler3 from msvcrt.dll.
  */
 
 typedef unsigned long DWORD;
 typedef int BOOL;
 typedef void *HANDLE;
-typedef unsigned long long ULONG_PTR;
+typedef __UINTPTR_TYPE__ ULONG_PTR;
+/* EXCEPTION_RECORD.ExceptionInformation: after four pointer-sized fields. */
+#define INFO_OFFSET (sizeof(void *) == 8 ? 0x20 : 0x14)
 
 #define WINAPI __stdcall
 #define IMPORT __declspec(dllimport)
@@ -76,7 +80,7 @@ __declspec(noinline) static void level1(void) {
 
 static int filter(DWORD code, struct _EXCEPTION_POINTERS *p) {
     seen_code = code;
-    seen_arg = ((ULONG_PTR *)(((char **)p)[0] + 0x20))[1];
+    seen_arg = ((ULONG_PTR *)(((char **)p)[0] + INFO_OFFSET))[1];
     return code == 0xE0000042 ? EXCEPTION_EXECUTE_HANDLER : EXCEPTION_CONTINUE_SEARCH;
 }
 
@@ -91,7 +95,7 @@ __declspec(noinline) static void breakpoint(void) { __debugbreak(); }
 
 /* Access violation information: [0] is 1 for a write, [1] the address. */
 static int av_filter(struct _EXCEPTION_POINTERS *p) {
-    ULONG_PTR *info = (ULONG_PTR *)(((char **)p)[0] + 0x20);
+    ULONG_PTR *info = (ULONG_PTR *)(((char **)p)[0] + INFO_OFFSET);
     seen_arg = (info[0] == 1 && info[1] == 0) ? 1 : 0;
     return EXCEPTION_EXECUTE_HANDLER;
 }

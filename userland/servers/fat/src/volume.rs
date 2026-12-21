@@ -385,6 +385,27 @@ impl Volume {
         Ok(())
     }
 
+    /// Reads `count` clusters that follow each other on the disk, from
+    /// `cluster`, with one request to the disk driver; at most
+    /// [`Volume::max_run`] of them.
+    pub fn read_run(&mut self, cluster: u32, count: usize) -> Result<&[u8], i64> {
+        if count == 0 || count > self.max_run() || !self.valid(cluster) {
+            return Err(EIO);
+        }
+        let last = cluster.checked_add(count as u32 - 1).ok_or(EIO)?;
+        if !self.valid(last) {
+            return Err(EIO);
+        }
+        let sector = self.cluster_sector(cluster);
+        let spc = self.sectors_per_cluster as usize;
+        self.disk.read(sector, count * spc)
+    }
+
+    /// The most clusters one [`Volume::read_run`] reads.
+    pub fn max_run(&self) -> usize {
+        (self.disk.buf.len() / self.cluster_bytes()).max(1)
+    }
+
     /// Writes one whole cluster from `data` (exactly a cluster long).
     pub fn write_cluster(&mut self, cluster: u32, data: &[u8]) -> Result<(), i64> {
         if !self.valid(cluster) || data.len() != self.cluster_bytes() {

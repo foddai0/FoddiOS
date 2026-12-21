@@ -5,12 +5,16 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod bcrypt;
+pub mod cabinet;
 pub mod choose;
 pub mod com;
 pub mod comctl32;
 pub mod comdlg32;
 pub mod conapi;
 pub mod conio;
+pub mod crtio;
+pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
 pub mod dwm;
@@ -22,10 +26,12 @@ pub mod filemap;
 pub mod folders;
 pub mod fonts;
 pub mod gdi32;
+pub mod gdiplus;
 pub mod iconapi;
 pub mod inet;
 pub mod iphlpapi;
 pub mod kernel32;
+pub mod mmdevapi;
 pub mod msvcrt;
 pub mod nls;
 pub mod ntdll;
@@ -40,6 +46,7 @@ pub mod shellapi;
 pub mod shelllink;
 pub mod synch;
 pub mod sysinfo;
+pub mod thunk32;
 pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;
@@ -47,6 +54,7 @@ pub mod user32;
 pub mod version;
 pub mod winhttp;
 pub mod wininet;
+pub mod winmm;
 pub mod winposapi;
 pub mod winsock;
 
@@ -98,11 +106,17 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "winhttp.dll", lookup: winhttp::lookup },
     Dll { name: "wininet.dll", lookup: wininet::lookup },
     Dll { name: "urlmon.dll", lookup: urlmon::lookup },
+    Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
+    Dll { name: "crypt32.dll", lookup: crypt32::lookup },
+    Dll { name: "cabinet.dll", lookup: cabinet::lookup },
+    Dll { name: "winmm.dll", lookup: winmm::lookup },
+    Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
 ];
 
-/// MSVCRT.dll: the C runtime, its time functions in their own module.
+/// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in
+/// their own modules.
 fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
-    msvcrt::lookup(name).or_else(|| ctime::lookup(name))
+    msvcrt::lookup(name).or_else(|| ctime::lookup(name)).or_else(|| crtio::lookup(name))
 }
 
 /// OLE32.dll (and combase.dll, where Windows 8 moved the COM runtime).
@@ -135,7 +149,7 @@ fn shell32_lookup(name: &[u8]) -> Option<usize> {
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
-    advapi32::lookup(name).or(match name {
+    advapi32::lookup(name).or_else(|| bcrypt::advapi::lookup(name)).or(match name {
         b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
         b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
         _ => None,
@@ -284,6 +298,12 @@ const RAW: &[&str] = &[
     "toupper",
 ];
 
+/// Whether winrun's export `name` runs without the winrun lock (it only
+/// touches the caller's memory, or waits).
+pub fn is_raw(name: &str) -> bool {
+    RAW.contains(&name)
+}
+
 /// What a program gets for the export at `address`: the address itself
 /// for variables and raw functions, else a thunk.
 fn exported(name: &[u8], address: usize) -> Option<u64> {
@@ -298,6 +318,17 @@ fn exported(name: &[u8], address: usize) -> Option<u64> {
 pub fn export(index: usize, name: &[u8]) -> Option<u64> {
     let address = (DLLS[index].lookup)(name)?;
     exported(name, address)
+}
+
+/// The address of export `name` of built-in DLL number `index` as winrun
+/// implements it: no thunk (32-bit programs reach it through their own).
+pub fn raw_export(index: usize, name: &[u8]) -> Option<u64> {
+    (DLLS[index].lookup)(name).map(|a| a as u64)
+}
+
+/// The name of built-in DLL number `index` ("kernel32.dll").
+pub fn dll_name(index: usize) -> &'static str {
+    DLLS[index].name
 }
 
 /// Module handles of the built-in DLLs: distinct, never-mapped addresses.

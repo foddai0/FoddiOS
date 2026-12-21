@@ -305,6 +305,10 @@ struct Net {
     mask: u32,
     gateway: u32,
     frame: [u8; 1600],
+    /// Another test machine on our subnet that pings this one (0: none),
+    /// and whether it has.
+    peer: u32,
+    peer_pinged: bool,
 }
 
 impl Net {
@@ -419,6 +423,9 @@ impl Net {
         put16(&mut m, 2, c);
         let mut mac = [0u8; 6];
         mac.copy_from_slice(&f[6..12]);
+        if self.peer != 0 && be32(&f, 26) == self.peer {
+            self.peer_pinged = true;
+        }
         self.send_ip(mac, be32(&f, 26), 1, &m[..len]);
     }
 
@@ -497,7 +504,8 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
         "guest: network card {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         m[0], m[1], m[2], m[3], m[4], m[5]
     );
-    let mut net = Net { nic, ip: 0, mask: 0, gateway: 0, frame: [0; 1600] };
+    let mut net =
+        Net { nic, ip: 0, mask: 0, gateway: 0, frame: [0; 1600], peer: 0, peer_pinged: false };
     let xid = 0x7667_0000 | m[5] as u32;
     let mut lease = None;
     for _ in 0..5 {
@@ -518,21 +526,37 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
     net.mask = mask;
     net.gateway = gateway;
     println!("guest: DHCP lease {}, gateway {}, netmask {}", Ip(ip), Ip(gateway), Ip(mask));
+    // A second address on our own subnet is another test machine, which
+    // pings this one too: it may still be starting, so it gets more tries,
+    // and this machine stays until that machine has pinged it.
+    let peer = second as u32;
+    let peer = if peer != 0 && peer & mask == ip & mask { peer } else { 0 };
+    net.peer = peer;
     for (i, target) in [gateway, first as u32, second as u32].into_iter().enumerate() {
         if target == 0 {
             continue;
         }
-        let Some(mac) = net.next_hop(target) else {
-            println!("guest: ping {}: no ARP reply", Ip(target));
-            continue;
-        };
-        let ok = (0..5).any(|s| net.ping(mac, target, (i * 5 + s) as u16));
-        println!("guest: ping {}: {}", Ip(target), if ok { "reply" } else { "no reply" });
+        let rounds = if target == peer { 4 } else { 1 };
+        let mut result = "no ARP reply";
+        for r in 0..rounds {
+            let Some(mac) = net.next_hop(target) else { continue };
+            if (0..5).any(|s| net.ping(mac, target, ((i * 4 + r) * 5 + s) as u16)) {
+                result = "reply";
+                break;
+            }
+            result = "no reply";
+        }
+        println!("guest: ping {}: {}", Ip(target), result);
     }
-    // Other machines may still be pinging this one: on a loaded build
-    // machine the last of them can start well after this one, and 5 s
-    // were sometimes not enough.
-    net.wait(20 * SECOND, |_, _| None::<()>);
+    // Other machines may still be pinging this one: answer for 5 seconds,
+    // and until the peer has pinged us. Waiting a fixed time was not
+    // enough on a loaded build machine, where the peer can start late.
+    net.wait(5 * SECOND, |_, _| None::<()>);
+    if peer != 0 && !net.peer_pinged {
+        net.wait(60 * SECOND, |net, _| net.peer_pinged.then_some(()));
+        // Let its last pings be answered too.
+        net.wait(2 * SECOND, |_, _| None::<()>);
+    }
     println!("guest: done");
     halt()
 }

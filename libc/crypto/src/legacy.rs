@@ -1,9 +1,11 @@
-//! MD4 (RFC 1320) and MD5 (RFC 1321).
+//! MD4 (RFC 1320), MD5 (RFC 1321) and SHA-1 (FIPS 180-4).
 //!
-//! Both are broken as general-purpose hashes. They exist only because
-//! NTLM, the authentication Windows file sharing (SMB) still uses, is
-//! built on them: the NT password hash is MD4, and NTLMv2 uses HMAC-MD5.
-//! Do not use them for anything else.
+//! All three are broken as general-purpose hashes. MD4 and MD5 exist
+//! because NTLM, the authentication Windows file sharing (SMB) still
+//! uses, is built on them: the NT password hash is MD4, and NTLMv2 uses
+//! HMAC-MD5. SHA-1 exists for Windows programs that ask `bcrypt` for it
+//! (file checksums, HMAC-SHA1 in older protocols). Do not use them for
+//! anything new.
 
 use crate::hash::Hash;
 
@@ -180,9 +182,107 @@ impl Hash for Md5 {
     }
 }
 
+/// SHA-1 (FIPS 180-4 section 6.1): 64-byte blocks, big-endian words.
+#[derive(Clone)]
+pub struct Sha1 {
+    state: [u32; 5],
+    block: [u8; 64],
+    used: usize,
+    total: u64,
+}
+
+fn sha1_compress(h: &mut [u32; 5], block: &[u8; 64]) {
+    let mut w = [0u32; 80];
+    for (i, c) in block.chunks_exact(4).enumerate() {
+        w[i] = u32::from_be_bytes([c[0], c[1], c[2], c[3]]);
+    }
+    for t in 16..80 {
+        w[t] = (w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16]).rotate_left(1);
+    }
+    let [mut a, mut b, mut c, mut d, mut e] = *h;
+    for (t, wt) in w.iter().enumerate() {
+        let (f, k) = match t {
+            0..=19 => ((b & c) | (!b & d), 0x5a82_7999),
+            20..=39 => (b ^ c ^ d, 0x6ed9_eba1),
+            40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1b_bcdc),
+            _ => (b ^ c ^ d, 0xca62_c1d6),
+        };
+        let tmp =
+            a.rotate_left(5).wrapping_add(f).wrapping_add(e).wrapping_add(k).wrapping_add(*wt);
+        e = d;
+        d = c;
+        c = b.rotate_left(30);
+        b = a;
+        a = tmp;
+    }
+    for (s, v) in h.iter_mut().zip([a, b, c, d, e]) {
+        *s = s.wrapping_add(v);
+    }
+}
+
+impl Hash for Sha1 {
+    const OUT: usize = 20;
+    const BLOCK: usize = 64;
+
+    fn new() -> Self {
+        Sha1 {
+            state: [0x6745_2301, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476, 0xc3d2_e1f0],
+            block: [0; 64],
+            used: 0,
+            total: 0,
+        }
+    }
+
+    fn update(&mut self, mut data: &[u8]) {
+        self.total += data.len() as u64;
+        while !data.is_empty() {
+            let n = (64 - self.used).min(data.len());
+            self.block[self.used..self.used + n].copy_from_slice(&data[..n]);
+            self.used += n;
+            data = &data[n..];
+            if self.used == 64 {
+                sha1_compress(&mut self.state, &self.block);
+                self.used = 0;
+            }
+        }
+    }
+
+    fn finish(mut self, out: &mut [u8]) {
+        let bits = self.total.wrapping_mul(8);
+        self.update(&[0x80]);
+        while self.used != 56 {
+            self.update(&[0]);
+        }
+        self.update(&bits.to_be_bytes());
+        for (chunk, s) in out[..20].chunks_exact_mut(4).zip(self.state) {
+            chunk.copy_from_slice(&s.to_be_bytes());
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sha1_hex(data: &[u8]) -> std::string::String {
+        let mut h = Sha1::new();
+        h.update(data);
+        let mut out = [0u8; 20];
+        h.finish(&mut out);
+        out.iter().map(|b| std::format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn sha1_known_answers() {
+        // FIPS 180-4 examples (NIST CSRC) and the million-'a' message.
+        assert_eq!(sha1_hex(b"abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        assert_eq!(
+            sha1_hex(b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"),
+            "84983e441c3bd26ebaae4aa1f95129e5e54670f1"
+        );
+        assert_eq!(sha1_hex(b""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(sha1_hex(&[b'a'; 1_000_000]), "34aa973cd4c4daa4f61eeb2bdbad27316534016f");
+    }
     use crate::hash::Hmac;
     use crate::testutil::hex;
     extern crate std;

@@ -12,25 +12,61 @@
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-/// A Windows `va_list`: a pointer to consecutive 8-byte argument slots.
-pub struct VaList(*const u64);
+/// A Windows `va_list`: a pointer to consecutive argument slots, 8 bytes
+/// each for x64 programs. For 32-bit programs ([`VaList::new32`]) the
+/// slots are 4 bytes, and 64-bit integers and doubles take two.
+pub struct VaList {
+    at: *const u8,
+    slot: usize,
+}
 
 impl VaList {
+    /// The arguments at `p`, as the running program lays them out: in
+    /// 8-byte slots, or in 4-byte ones for a 32-bit program.
     pub fn new(p: *const u64) -> VaList {
-        VaList(p)
+        if crate::win32::active() {
+            return VaList::new32(p as *const u32);
+        }
+        VaList { at: p as *const u8, slot: 8 }
     }
 
-    pub fn next(&mut self) -> u64 {
+    /// The arguments of a 32-bit program, on its stack.
+    pub fn new32(p: *const u32) -> VaList {
+        VaList { at: p as *const u8, slot: 4 }
+    }
+
+    /// The size of an `int`, pointer or `size_t` argument slot.
+    pub fn word(&self) -> usize {
+        self.slot
+    }
+
+    fn take(&mut self, n: usize) -> u64 {
         // SAFETY: the program passed as many arguments as its format needs;
         // reading past them is the program's error, as on Windows.
-        let v = unsafe { self.0.read_unaligned() };
+        let v = unsafe {
+            if n == 8 {
+                (self.at as *const u64).read_unaligned()
+            } else {
+                (self.at as *const u32).read_unaligned() as u64
+            }
+        };
         // SAFETY: stays within (or one past) the argument area.
-        self.0 = unsafe { self.0.add(1) };
+        self.at = unsafe { self.at.add(n) };
         v
     }
 
+    /// An `int`, pointer or `size_t` argument.
+    pub fn next(&mut self) -> u64 {
+        self.take(self.slot)
+    }
+
+    /// A 64-bit integer argument.
+    pub fn next_wide(&mut self) -> u64 {
+        self.take(8)
+    }
+
     pub fn next_f64(&mut self) -> f64 {
-        f64::from_bits(self.next())
+        f64::from_bits(self.take(8))
     }
 }
 
@@ -350,7 +386,8 @@ pub unsafe fn format(fmt: *const u8, args: &mut VaList, sink: &mut dyn FnMut(&[u
                     }
                 }
                 b'w' => wide = true,
-                b'L' | b'q' | b'z' | b'j' | b't' => size = 8,
+                b'L' | b'q' | b'j' => size = 8,
+                b'z' | b't' => size = args.word(),
                 b'I' => {
                     if f[i + 1..].starts_with(b"64") {
                         i += 2;
@@ -359,7 +396,7 @@ pub unsafe fn format(fmt: *const u8, args: &mut VaList, sink: &mut dyn FnMut(&[u
                         i += 2;
                         size = 4;
                     } else {
-                        size = 8;
+                        size = args.word();
                     }
                 }
                 _ => break,
@@ -371,7 +408,7 @@ pub unsafe fn format(fmt: *const u8, args: &mut VaList, sink: &mut dyn FnMut(&[u
         let mut d = [0u8; 24];
         match conv {
             b'd' | b'i' => {
-                let raw = args.next();
+                let raw = if size == 8 { args.next_wide() } else { args.next() };
                 let v: i64 = match size {
                     1 => raw as i8 as i64,
                     2 => raw as i16 as i64,
@@ -392,7 +429,7 @@ pub unsafe fn format(fmt: *const u8, args: &mut VaList, sink: &mut dyn FnMut(&[u
                 o.field(&s, sign, body, s.precision.is_none());
             }
             b'u' | b'x' | b'X' | b'o' => {
-                let raw = args.next();
+                let raw = if size == 8 { args.next_wide() } else { args.next() };
                 let v = match size {
                     1 => raw as u8 as u64,
                     2 => raw as u16 as u64,
@@ -419,7 +456,9 @@ pub unsafe fn format(fmt: *const u8, args: &mut VaList, sink: &mut dyn FnMut(&[u
                 let n = digits(v, 16, true, &mut d);
                 let mut b = [b'0'; 16];
                 b[16 - n..].copy_from_slice(&d[..n]);
-                o.field(&s, b"", &b, false);
+                // Two digits per byte of a pointer: 16, or 8 in 32-bit code.
+                let width = (args.word() * 2).max(n);
+                o.field(&s, b"", &b[16 - width..], false);
             }
             b'c' | b'C' => {
                 let v = args.next();

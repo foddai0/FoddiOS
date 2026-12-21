@@ -871,6 +871,13 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
         }
         _ => STATUS_ILLEGAL_INSTRUCTION,
     };
+    // 32-bit code (the kernel's record ends with the code segment): the
+    // x86 SEH chain gets it (`seh32`).
+    if f[21] == crate::win32::CODE32 {
+        let info: alloc::vec::Vec<u32> =
+            record.info[..record.count as usize].iter().map(|&v| v as u32).collect();
+        crate::seh32::fault(record.code, record.address as u32, &info, f)
+    }
     // Code the program wrote and now runs, or runs and now rewrites: the
     // page changes side and the instruction runs again (`memory::fault`).
     if vector == 14 && error & 0x12 != 0 && crate::memory::fault(address, error & 0x10 != 0) {

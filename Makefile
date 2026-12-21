@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -38,14 +38,14 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
 
 all: iso
 
@@ -167,6 +167,120 @@ build/win/winhttp.exe: userland/win/fixtures/mingw/winhttp.c userland/win/fixtur
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $^ -o $@ -lwinhttp -lwininet -lurlmon
 
+# A 32-bit program made by hand with nasm (no 32-bit linker needed).
+build/win/calc32.exe: userland/win/fixtures/pe32/calc32.asm
+	mkdir -p build/win
+	nasm -f bin -o $@ $<
+
+# The 32-bit versions of hello.exe and crt.exe, from the same sources,
+# built with MinGW-w64 for i686 (ADR-0081).
+build/win/hello32.exe: userland/win/fixtures/hello.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -nostdlib -ffreestanding -fno-stack-protector -e _start $< -o $@ -lkernel32 -lgcc
+
+# seh.c for 32-bit x86, built by clang as Visual C++ would: the x86 SEH
+# chain and _except_handler3 (import libraries from the .def lists).
+build/win/x86/%.lib: userland/win/fixtures/x86/%.def
+	mkdir -p build/win/x86
+	llvm-dlltool -m i386 -k -d $< -l $@
+
+build/win/seh32.exe: userland/win/fixtures/seh.c build/win/x86/kernel32.lib build/win/x86/msvcrt.lib
+	clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -Wall -Werror -c $< -o build/win/seh32.obj
+	lld-link /nologo /machine:x86 /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/seh32.obj build/win/x86/kernel32.lib build/win/x86/msvcrt.lib
+
+# The C++ exception test of vcxx.exe, built for x86 (__CxxFrameHandler3
+# and _CxxThrowException of 32-bit vcruntime140.dll).
+build/win/cxx32.exe: userland/win/fixtures/vcxx.cpp build/win/x86/kernel32.lib build/win/x86/vcruntime140.lib
+	clang++ --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -fexceptions -fcxx-exceptions -Wall -Werror -c $< -o build/win/cxx32.obj
+	lld-link /nologo /machine:x86 /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/cxx32.obj build/win/x86/kernel32.lib build/win/x86/vcruntime140.lib
+
+# xnote.exe built for x86: the desktop test's second editing run uses it.
+build/win/xnote32.exe: userland/win/fixtures/mingw/xnote/xnote.c userland/win/fixtures/mingw/xnote/xnote.rc userland/win/fixtures/mingw/xnote/xnote.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/xnote/xnote.rc -O coff -o build/win/xnote32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/xnote/xnote.c build/win/xnote32-res.o -o $@ -lcomdlg32 -lshell32 -lgdi32 -luser32
+
+# The dialog and menu tests, built for x86.
+build/win/dialogs32.exe: userland/win/fixtures/mingw/dialogs/dialogs.c userland/win/fixtures/mingw/dialogs/dialogs.rc userland/win/fixtures/mingw/dialogs/dialogs.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/dialogs/dialogs.rc -O coff -o build/win/dialogs32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/dialogs/dialogs.c build/win/dialogs32-res.o -o $@ -lgdi32 -luser32
+
+build/win/menus32.exe: userland/win/fixtures/mingw/menus/menus.c userland/win/fixtures/mingw/menus/menus.rc userland/win/fixtures/mingw/menus/menus.h
+	mkdir -p build/win
+	i686-w64-mingw32-windres userland/win/fixtures/mingw/menus/menus.rc -O coff -o build/win/menus32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows userland/win/fixtures/mingw/menus/menus.c build/win/menus32-res.o -o $@ -lgdi32 -luser32
+
+# The common control tests, built for x86.
+build/win/comctl32.exe: $(COMCTL_DIR)/comctl.c $(COMCTL_DIR)/comctl.rc $(COMCTL_DIR)/comctl.h $(COMCTL_DIR)/toolbar.bmp
+	mkdir -p build/win
+	cd $(COMCTL_DIR) && i686-w64-mingw32-windres comctl.rc -O coff -o ../../../../../build/win/comctl32-res.o
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $(COMCTL_DIR)/comctl.c build/win/comctl32-res.o -o $@ -lcomctl32 -lgdi32 -luser32
+
+build/win/views32.exe: userland/win/fixtures/mingw/views.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lcomctl32 -lgdi32 -luser32
+
+# The installer test (day 25): fnotes.exe and its readme packed into a
+# cabinet, appended to the setup.c stub by our own packer (tools/winpack.py).
+# fnotes.exe has no link time stamp, so the cabinet size checked below is
+# the same on every build.
+INSTALLER_DIR := userland/win/fixtures/mingw/installer
+build/win/fnotes.exe: $(INSTALLER_DIR)/fnotes.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Wl,--no-insert-timestamp $< -o $@
+build/win/fnsetup.exe: $(INSTALLER_DIR)/setup.c build/win/fnotes.exe $(INSTALLER_DIR)/leggimi.txt tools/winpack.py
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $(INSTALLER_DIR)/setup.c -o build/win/fnsetup-stub.exe -lcabinet -ladvapi32 -lshell32 -lole32 -luuid
+	python3 tools/winpack.py cab build/win/fnotes.cab fnotes.exe=build/win/fnotes.exe 'docs\leggimi.txt=$(INSTALLER_DIR)/leggimi.txt'
+	python3 tools/winpack.py setup build/win/fnsetup-stub.exe build/win/fnotes.cab $@
+build/win/installcheck.exe: $(INSTALLER_DIR)/installcheck.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ladvapi32 -lshell32 -lole32 -luuid
+
+# The window test of gui.exe, built for x86 (32-bit user32 and gdi32).
+build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror -mwindows $< -o $@ -lgdi32 -luser32
+
+build/win/threads32.exe: userland/win/fixtures/mingw/threads.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+
+build/win/crt32.exe: userland/win/fixtures/mingw/crt.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+
+# bcrypt, the CryptoAPI and crypt32: known answers, chains, DPAPI.
+build/win/crypto.exe: userland/win/fixtures/mingw/crypto.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lbcrypt -lcrypt32 -ladvapi32
+
+# GDI+: shapes, pictures (two from foddi-image's tests, as resources)
+# and text.
+build/win/gdiplus.exe: userland/win/fixtures/mingw/gdiplus/gdiplus.c userland/win/fixtures/mingw/gdiplus/gdiplus.rc libc/image/tests/data/jpeg-444.jpg libc/image/tests/data/gif-2colors.gif
+	mkdir -p build/win
+	x86_64-w64-mingw32-windres --include-dir libc/image/tests/data userland/win/fixtures/mingw/gdiplus/gdiplus.rc -O coff -o build/win/gdiplus-res.o
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror userland/win/fixtures/mingw/gdiplus/gdiplus.c build/win/gdiplus-res.o -o $@ -lgdiplus -lgdi32
+
+# The real-programs test (ADR-0086): our runner, and the open-source
+# programs it runs, fetched at pinned commits and built by
+# tools/win-apps.sh. They go only onto the test disk, never into the image.
+build/win/winapps.exe: userland/win/fixtures/mingw/winapps/runner.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+WIN_APPS := build/win-apps/lua.exe build/win-apps/example.exe build/win-apps/minigzip.exe build/win-apps/bzip2.exe
+$(WIN_APPS) &: tools/win-apps.sh
+	tools/win-apps.sh build/win-apps
+	touch $(WIN_APPS)
+# Lua's own test files that the runner uses (and two modules they load).
+LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
+
+# winmm and WASAPI: tones and recording for the sound test.
+build/win/winaudio.exe: userland/win/fixtures/mingw/winaudio.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lole32 -lwinmm
+
 # Windows Sockets 2 and iphlpapi: an echo server for the network test.
 build/win/wsserver.exe: userland/win/fixtures/mingw/wsserver.c
 	mkdir -p build/win
@@ -274,6 +388,8 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/winappstest.iso winappstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/vmtest.iso vmtest
@@ -341,7 +457,7 @@ DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
 # The setup saved FoddiOS/profile, so "Progetti" is the fourth row.
 # The window opens at 71,62 here (after About), so its content starts at
 # 72,100.
-FILES_SCRIPT = move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+FILES_SCRIPT = seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:136,173 press release until:files:_created_folder wait:0.5 \
   shift-p r o g e t t i ret until:files:_renamed wait:0.5 \
   move:-2000,-2000 move:366,326 dclick until:files:_open_Disk:/Progetti wait:0.5 \
@@ -460,20 +576,22 @@ WALLPAPER_SCRIPT = move:-2000,-2000 move:643,666 press release until:settings:_p
   $(TASKBAR_SCRIPT)
 
 # Taskbar (ADR-0069), from the Appearance page: open Taskbar, move the bar
-# to the top, make it a floating pill (which also picks one-colour icons)
-# with round icons, then put everything back: bar, coloured rounded
+# to the top, make it floating (which also picks soft icons)
+# with round icons, try the one-colour icons, then put everything back: bar, coloured rounded
 # squares, bottom. The tests after this one click the bar at the bottom.
 TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_page_appearance wait:0.5 \
   move:-2000,-2000 move:953,666 press release until:settings:_page_taskbar wait:0.5 \
   move:-2000,-2000 move:725,280 press release until:shell:_taskbar_top_docked wait:1 \
   dump:build/screen-taskbar-top-$$fw.ppm \
   move:-2000,-2000 move:1023,383 press release until:shell:_taskbar_top_floating wait:0.5 \
-  move:-2000,-2000 move:1023,559 press release until:one-colour_icons,_round_icons wait:1 \
+  move:-2000,-2000 move:1023,559 press release until:soft_icons,_round_icons wait:1 \
   dump:build/screen-taskbar-floating-$$fw.ppm \
-  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_one-colour_icons wait:0.5 \
+  move:-2000,-2000 move:910,559 press release until:taskbar_top_floating,_soft_icons wait:0.5 \
+  move:-2000,-2000 move:1042,471 press release until:taskbar_top_floating,_one-colour_icons wait:1 \
+  dump:build/screen-taskbar-minimal-$$fw.ppm \
   move:-2000,-2000 move:910,471 press release until:settings:_appearance_maestrale_dark,_wallpaper_aurora,_taskbar_top_floating wait:0.5 \
   move:-2000,-2000 move:910,383 press release until:shell:_taskbar_top_docked wait:0.5 \
-  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_buttons_at wait:1 \
+  move:-2000,-2000 move:580,280 press release until:shell:_taskbar_bottom_docked wait:1 \
   dump:build/screen-taskbar-back-$$fw.ppm
 
 # Browser (part of the desktop test, against the test pages of
@@ -502,8 +620,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
-# the window with a key after it ends. Then a Windows GUI program: the last
-# file of System is xnote.exe (a small editor with a menu bar), opened at
+# the window with a key after it ends. Then a Windows GUI program: the file
+# above the last one of System is xnote.exe (a small editor with a menu bar), opened at
 # 278,191: the pointer over its edit control becomes the I-beam; type a
 # line, save it with Ctrl+S, open the font dialog (Ctrl+T) and the
 # colour dialog (Ctrl+K) and accept both with Enter, open the file in the
@@ -511,8 +629,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # open the File menu (on the
 # menu bar at 300,238), choose Save As (at 320,337), save a copy named
 # "copia" from the dialog, and quit with File and Exit (at 320,370).
-# The line was copied (Ctrl+A, Ctrl+C) before: a second xnote.exe, a new
-# process, pastes it from the system clipboard at the start of xnote.txt,
+# The line was copied (Ctrl+A, Ctrl+C) before: xnote32.exe (the same
+# editor built for x86, the last file of System; xnote.exe is the one
+# above it), a new process, pastes it from the system clipboard at the start of xnote.txt,
 # selects the second line with Shift+End and types over it, then adds "!"
 # at the very end (Ctrl+Home, Ctrl+End) and saves. Just before, the
 # keyboard layout is switched to Italian on the taskbar (at 1150,776), so
@@ -520,21 +639,22 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # "Ciao da FoddiOS\r\nfineè@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
-# This second xnote.exe ends with its Ctrl+Q shortcut (where it opens
+# xnote32.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
 # waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
-# during the boot) has ended; otherwise the System row moves down.
+# during the boot) and installcheck.exe (C:\Program Files, C:\ProgramData)
+# have ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
-  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
   move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:Press_an_arrow_key wait:0.5 down until:Key:_vk wait:0.5 \
   x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
   dump:build/screen-console-$$fw.ppm ret until:shell:_winrun_exited \
-  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
+  wait:1 move:-2000,-2000 move:366,278 press release wait:0.5 end up ret until:xnote.exe:_ready wait:1.5 \
   move:-2000,-2000 move:500,450 until:pointer_text wait:0.5 \
   shift-c i a o spc d a spc shift-f o d d i shift-o shift-s ret ctrl-s until:xnote.exe:_saved wait:1 ctrl-a ctrl-c wait:0.5 \
   ctrl-t until:window_'Carattere' wait:1 dump:build/screen-font-$$fw.ppm ret until:xnote.exe:_font_Geist wait:0.5 \
@@ -551,9 +671,9 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
-  l s ret until:terminal:_>_Progetti/ wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_>_/disk/Progetti \
+  l s ret until:terminal:_ls_showed wait:0.5 c d spc shift-p r o g e t t i ret wait:0.5 p w d ret until:terminal:_pwd_showed \
   p i n g spc 1 0 dot 0 dot 2 dot 2 ret until:terminal:_>_Risposta_da_10.0.2.2 wait:0.5 \
-  c a t spc n o t a dot t x t ret wait:0.5 p s ret until:MEMORIA wait:1 \
+  c a t spc n o t a dot t x t ret wait:0.5 c a t spc m a n c a ret until:terminal:_cat_showed wait:0.5 p s ret until:terminal:_ps_showed wait:1 \
   q u a n t i spc f i l e spc h o ret until:terminal:_>_Questo_non wait:0.5 s until:terminal:_answer_done wait:1 dump:build/screen-terminal-$$fw.ppm \
   $(TIME_SCRIPT)
 
@@ -579,14 +699,24 @@ TIME_SCRIPT = wait:1 move:-2000,-2000 move:1224,776 press release until:shell:_c
   move:-2000,-2000 move:918,320 press release until:automatic_time_on until:the_next_one_waits wait:0.5 \
   move:-2000,-2000 move:650,528 press release until:settings:_page_time_zones wait:0.5 \
   dump:build/screen-time-zones-$$fw.ppm \
-  move:-2000,-2000 move:650,330 press release until:timed:_time_zone_Europe/London wait:1
+  move:-2000,-2000 move:650,330 press release until:timed:_time_zone_Europe/London wait:1 \
+  $(MISSING_SCRIPT)
+
+# The missing-function dialog (ADR-0087), last because its windows move
+# where later windows open: Files comes to the front from the taskbar
+# (still in System), "missing" typed selects missing.exe, Enter runs it;
+# its call of a function FoddiOS lacks brings up the dialog, Enter closes
+# it, and a key closes the console window.
+MISSING_SCRIPT = wait:1 move:-2000,-2000 move:596,776 press release wait:1 \
+  move:-2000,-2000 move:366,278 press release wait:0.5 m i s s i n g wait:0.5 ret until:showing_the_missing-function_dialog wait:1 \
+  dump:build/screen-missing-$$fw.ppm ret until:missing-function_dialog_closed until:waits_to_be_closed wait:0.5 ret until:shell:_winrun_exited
 
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
 # still open; connecting Claude says there is no network card.
 BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 mon:system_powerdown
+  move:-2000,-2000 move:475,764 press release until:files:_ready wait:1 mon:system_powerdown
 
 # Games (ADR-0079): a chess move and the computer's reply, the same in
 # Italian draughts, then the drive: Enter starts it, the Up arrow held for
@@ -614,7 +744,7 @@ GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # repository it protects is a throwaway test image.
 BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
 USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
   mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
   move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
@@ -646,12 +776,12 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
 POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:508,776 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:387,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
   esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
-  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:508,776 press release until:shell:_start_menu_open wait:1 \
-  move:-2000,-2000 move:713,724 press release until:shell:_shutting_down_the_computer
+  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:387,764 press release until:shell:_start_menu_open wait:1 \
+  move:-2000,-2000 move:713,710 press release until:shell:_shutting_down_the_computer
 
 # Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
 # app to the stand-in service of tools/nethelper.py. The Calculator (window
@@ -661,7 +791,11 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # hour-by-hour list, saves it with the
 # star, opens the map, switches to the temperature layer, clicks a point
 # and asks for the forecast there; the host then checks the saved place in
-# FoddiOS/weather.conf.
+# FoddiOS/weather.conf. Then the Windows programs (ADR-0082): with
+# C:\fnotes-keep.txt on the disk, installcheck.exe leaves Foddi Notes
+# installed; the Start menu's search opens it (its console window closes
+# with Enter), Settings (at 173,44 after the windows before it) > Apps lists
+# it, and Uninstall, asked twice, removes it.
 APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
   until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
   1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
@@ -675,7 +809,13 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
   move:-2000,-2000 move:226,170 press release until:weather:_layer_Temperature wait:1 \
   move:-2000,-2000 move:636,450 press release until:weather:_point_at wait:1 dump:build/screen-weather-point-$$fw.ppm \
-  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1
+  move:-2000,-2000 move:722,509 press release until:weather:_place_38 until:weather:_forecast_for wait:1 \
+  seen:installed_again_for_the_desktop_test app:notes until:fnotes.exe:_running_from until:waits_to_be_closed wait:1 \
+  ret until:shell:_winrun_exited wait:1 app:settings until:settings:_ready wait:1 \
+  move:-2000,-2000 move:262,360 press release until:settings:_page_apps wait:1 dump:build/screen-winapps-$$fw.ppm \
+  move:-2000,-2000 move:986,242 press release until:asking_before_uninstalling wait:1 dump:build/screen-winapps-confirm-$$fw.ppm \
+  move:-2000,-2000 move:986,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
+  ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
@@ -719,13 +859,19 @@ DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
 SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:519,764 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
   move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
   move:-4000,-4000 move:100,1000 wait:1 dump@2:build/screen-pointer.ppm \
   move:-2000,-2000 move:-2000,-2000 move:693,261 press release wait:0.5 \
   move:-2000,-2000 move:918,542 press release until:primary_at_1280 wait:1 dump@1:build/screen-main.ppm
+
+# The boot tests written before the floating taskbar became the default
+# (ADR-0069) click the docked bar: their disks carry this appearance, so
+# the bar is where their coordinates expect it. The tests without it
+# (bare, power, screens, installer, updates) run with the default bar.
+classic-bar = mmd -i $(1) ::/FoddiOS 2>/dev/null; printf 'taskbar_style=docked\nicon_style=colour\n' | mcopy -o -i $(1) - ::/FoddiOS/appearance
 
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
@@ -762,9 +908,11 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
+	@$(MAKE) --no-print-directory test-audio
+	@$(MAKE) --no-print-directory test-winapps
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
+test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
 
 # The remote desktop client without a window, which the server boot test
 # runs on the host (clients/headless).
@@ -809,10 +957,11 @@ test-boot: test-deps
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
-	  mmd -i build/disk-$$fw.img ::/FoddiOS; \
+	  $(call classic-bar,build/disk-$$fw.img); \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
+	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
@@ -888,6 +1037,7 @@ test-boot: test-deps
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
 	      "winrun: missing.exe: missing USER32.dll!LockWorkStation" "missing.exe: Before the missing function" \
 	      "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe: missing function written to C:\\FoddiOS\\winrun-missing.log" \
 	      "winrun: missing.exe exited with code 3221225785" \
 	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
@@ -1051,13 +1201,87 @@ test-boot: test-deps
 	      "winsock.exe: UDP time server answered (48 bytes)" "winsock.exe: All socket checks passed" "winrun: winsock.exe exited with code 68" \
 	      "winhttp.exe: WinHTTP read 100000 bytes over HTTPS" "winhttp.exe: WinHTTP checks done" "winhttp.exe: WinINet read 100000 bytes over HTTPS" \
 	      "winhttp.exe: WinINet checks done" "winhttp.exe: URLDownloadToFile saved 100000 bytes" "winhttp.exe: All HTTP checks passed" \
-	      "winrun: winhttp.exe exited with code 70" || exit 1; \
-	  ! grep -aq "winsock.exe: FAILED\|winhttp.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: winhttp.exe exited with code 70" \
+	      "crypto.exe: MD5, SHA-1, SHA-2 and HMAC match the known answers" "crypto.exe: AES ECB, CBC, GCM and PBKDF2 match the known answers" \
+	      "crypto.exe: random numbers from bcrypt, CryptGenRandom and RtlGenRandom" "crypto.exe: Base64 and hex text" \
+	      "crypto.exe: the test server's chain verifies for foddios.test only" "crypto.exe: certificate stores, names and chains" \
+	      "crypto.exe: DPAPI protects and unprotects, bound to its entropy" "crypto.exe: All cryptography checks passed" \
+	      "winrun: crypto.exe exited with code 71" \
+	      "winrun: calc32.exe: a 32-bit x86 program" "winrun: calc32.exe: 1 imported functions provided, 0 missing" \
+	      "winrun: calc32.exe: starting 32-bit code" "winrun: calc32.exe exited with code 32" \
+	      "winrun: hello32.exe: a 32-bit x86 program" "hello32.exe: Hello from a Windows program!" \
+	      "hello32.exe: Unicode text: perché così, città" "hello32.exe: Command line: hello32.exe" \
+	      "hello32.exe: Relocated table: red, green, blue" "hello32.exe: Heap sum: 500500" "hello32.exe: VirtualAlloc: 1 MiB ok" \
+	      "hello32.exe: GetProcAddress: ok" "hello32.exe: Missing DLL reported: error 126" "hello32.exe: All checks passed" \
+	      "winrun: hello32.exe exited with code 42" \
+	      "winrun: crt32.exe: a 32-bit x86 program" "winrun: crt32.exe: 4 bytes of thread-local storage, 2 callbacks" \
+	      "crt32.exe: Hello from MinGW: 1 argument(s), argv[0] = crt32.exe" \
+	      "crt32.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
+	      "crt32.exe: Floats: 3.142 1.234568e+04 0.0001 1e+20" "crt32.exe: Sum of 1/n^2 for n <= 100: 1.634984" \
+	      "crt32.exe: FODDIOS RUNS WINDOWS PROGRAMS" "crt32.exe: Sorted: 1 3 5 7 9" "crt32.exe: snprintf: build-0018 (10)" \
+	      "crt32.exe: strtol: 127, atoi: -15" "crt32.exe: Thread-local counter: 42" "crt32.exe: longjmp: back with 5 from depth 0" \
+	      "crt32.exe: This line goes to stderr" "crt32.exe: atexit handler ran" "winrun: crt32.exe exited with code 7" \
+	      "winrun: seh32.exe: a 32-bit x86 program" \
+	      "seh32.exe: finally block ran during the unwind" "seh32.exe: caught exception 0xE0000042" \
+	      "seh32.exe: execution continued after RaiseException" "seh32.exe: outer handler caught 0xE0000002" \
+	      "seh32.exe: caught access violation 0xC0000005" "seh32.exe: caught division by zero 0xC0000094" \
+	      "seh32.exe: caught breakpoint 0x80000003" \
+	      "seh32.exe: All exception checks passed" "winrun: seh32.exe exited with code 51" \
+	      "threads32.exe: WaitOnAddress and _beginthreadex work" "threads32.exe: All thread checks passed" \
+	      "winrun: threads32.exe exited with code 23" \
+	      "winrun: cxx32.exe: a 32-bit x86 program" \
+	      "cxx32.exe: caught 42" "cxx32.exe: FileError by reference to its base" \
+	      "cxx32.exe: caught a copy with code 5" "cxx32.exe: caught the rethrown exception with code 8" \
+	      "cxx32.exe: nested catch sum 137" "cxx32.exe: caught B* with b = 2" \
+	      "cxx32.exe: the second exception replaced the first: 9" "cxx32.exe: longjmp returned 7" \
+	      "cxx32.exe: uncaught exceptions while unwinding: 1" "cxx32.exe: objects destroyed: 19" \
+	      "cxx32.exe: All C++ exception checks passed" "winrun: cxx32.exe exited with code 37" \
+	      "gui32.exe: window created, client area 400x300" "gui32.exe: title: Finestra di prova" \
+	      "gui32.exe: painted and checked the pixels" "gui32.exe: three timer ticks" \
+	      "gui32.exe: the other thread got 42 from SendMessage" "gui32.exe: message loop ended with 43" \
+	      "gui32.exe: All window checks passed" "winrun: gui32.exe exited with code 43" \
+	      "dialogs32.exe: resources: FODDIOS-RCDATA, strings ok" "dialogs32.exe: edit control: Roma! (" \
+	      "dialogs32.exe: notes: 3 lines" "dialogs32.exe: form dialog closed" "dialogs32.exe: modal dialog returned 77" \
+	      "winrun: dialogs32.exe message box 'Domanda': Salvare le modifiche?" \
+	      "dialogs32.exe: All dialog checks passed" "winrun: dialogs32.exe exited with code 45" \
+	      "menus32.exe: menus.exe: menu bar: 3 menus, File has 5 items, '&Salva'" "menus32.exe: menus.exe: menu bar height 22" \
+	      "menus32.exe: menus.exe: accelerators: 2 commands (1201, 1004)" "menus32.exe: menus.exe: All menu checks passed" \
+	      "winrun: menus32.exe exited with code 46" \
+	      "comctl32.exe: comctl.exe: toolbar: 5 buttons 23x22, a click on 102 says 'Button 102' in the status bar" \
+	      "comctl32.exe: comctl.exe: tooltip for 101: 'Open a file', for 104: 'Save the file'" \
+	      "comctl32.exe: comctl.exe: status bar: 3 parts, 'Pronto' first" \
+	      "comctl32.exe: comctl.exe: progress 30 after wrapping, trackbar 0 after a drag, up-down 999" \
+	      "comctl32.exe: comctl.exe: subclasses called newest first (21), mouse leave seen" \
+	      "comctl32.exe: comctl.exe: image lists: 3 masked images, 3 from a bitmap resource, 15 standard ones" \
+	      "comctl32.exe: comctl.exe: All common control checks passed" "winrun: comctl32.exe exited with code 62" \
+	      "views32.exe: views.exe: report view: 5 items, 3 columns, callback text 'Late'" \
+	      "views32.exe: views.exe: sorted by lParam and by text through the callback" \
+	      "views32.exe: views.exe: mouse and keyboard selection: 2, then 3, then 4, then 'Delta' typed" \
+	      "views32.exe: views.exe: column click 1, sub-item hit 2, check box toggled" \
+	      "views32.exe: views.exe: deleted 1 item then all, 5 deletions told" \
+	      "views32.exe: views.exe: owner data: 1000 items, item 500 visible, 'Row 500.0'" \
+	      "views32.exe: views.exe: tree: 7 items, sorted insertion, expansion notified once" \
+	      "views32.exe: views.exe: tree selection by keys and mouse, collapse selected 'Fruit'" \
+	      "installcheck.exe: setup.exe: cabinet of 20267 bytes, 1 folder(s), 2 file(s)" \
+	      "installcheck.exe: setup.exe: extracted 2 file(s) to C:\\Program Files\\Foddi Notes" "installcheck.exe: setup.exe: Uninstall key written" \
+	      "installcheck.exe: installcheck.exe: installed program 'Foddi Notes' (FoddiNotes)" \
+	      "installcheck.exe: installcheck.exe: Start menu shortcut to C:\\Program Files\\Foddi Notes\\fnotes.exe" \
+	      "installcheck.exe: fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe, readme 'Foddi Notes 1.0 - file di prova'" \
+	      "installcheck.exe: uninstall.exe: removed 3 file(s) and C:\\Program Files\\Foddi Notes" \
+	      "installcheck.exe: installcheck.exe: installed, run and uninstalled cleanly" "winrun: installcheck.exe exited with code 72" \
+	      "views32.exe: views.exe: tree sorted by callback ('Cherry' first), 4 deletions told" \
+	      "views32.exe: views.exe: tab 1 picked by mouse after a veto" \
+	      "views32.exe: views.exe: All list and tree checks passed" "winrun: views32.exe exited with code 63" \
+	      "gdiplus.exe: shapes, gradient, hatch, clip and path checked" "gdiplus.exe: saved and loaded PNG and BMP" \
+	      "gdiplus.exe: loaded JPEG and GIF pictures" "gdiplus.exe: LockBits read and wrote pixels" \
+	      "gdiplus.exe: drew on a GDI device context" "gdiplus.exe: text measured and drawn (41 ink pixels)" \
+	      "gdiplus.exe: All GDI+ checks passed" "winrun: gdiplus.exe exited with code 71" || exit 1; \
+	  ! grep -aq "gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
 	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
-	  ! grep -aq "hello.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	  ! grep -aq "hello.exe: FAILED\|installcheck.exe: FAILED\|setup.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
 	  python3 tools/check-screen.py build/screen-delete-$$fw.ppm 680,465=6383c6 596,470=27262b || exit 1; \
@@ -1115,16 +1339,21 @@ test-boot: test-deps
 	      "display: window 'Carattere'" "xnote.exe: font Geist" "display: window 'Colore'" "winrun: xnote.exe colour dialog: #000000" "xnote.exe: text colour 000000" \
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
-	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
-	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: > Progetti/" \
-	      "terminal: $$ cd Progetti" "terminal: > /disk/Progetti" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
-	      "terminal: $$ cat nota.txt" "terminal: cat showed" "terminal: $$ ps" "terminal: >     1  init" \
+	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" \
+	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
+	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
+	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
+	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
 	      "terminal: $$ (a sentence of 14 characters)" "terminal: sentences go to Claude in this session" "terminal: asking Claude" "terminal: answer done (" \
 	      "claude: pasted 15 characters" "shell: calendar open, 20" "shell: calendar Title, " "shell: calendar Cell(2), " "shell: calendar scrolled, " "shell: calendar opens Date & time settings" \
 	      "settings: page time" "settings: time: Synced, server 10.0.2.2:10123, zone Europe/Rome" "timed: sync asked by the user" \
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
-	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" || exit 1; \
+	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" \
+	      "files: running 'missing.exe'" "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
+	      "winrun: missing.exe: showing the missing-function dialog" "display: window 'Funzione non disponibile'" "winrun: missing.exe: missing-function dialog closed" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/winrun-missing.log | grep -c ' missing.exe called USER32.dll!LockWorkStation')" -ge 3 || { echo "FAIL: the missing-function report was not kept"; exit 1; }; \
+	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
 	  python3 tools/check-screen.py build/screen-xnote-$$fw.ppm 420,300=f2f2f2 600,500=ffffff has=cce8ff || exit 1; \
@@ -1155,13 +1384,20 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
-	  cp $(DISK) build/disk-apps-$$fw.img; \
+	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
+	  echo keep | mcopy -i build/disk-apps-$$fw.img - ::/fnotes-keep.txt; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_NET=1 QEMU_DISK=build/disk-apps-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(APPS_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "calculator: ready" "calculator: result 42" "calculator: mode Scientific" "calculator: result 1.021" \
 	      "weather: ready (test server, 0 saved places" "weather: found 2 places for 'cagliari'" "weather: forecast for Cagliari (240 hours, 10 days)" \
 	      "weather: page scrolled to" "weather: place saved" "weather: settings saved (1 places)" "weather: page Map" "weather: map grid 9x7, 48 hours" \
-	      "weather: layer Temperature" "weather: point at" "weather: place 38." || exit 1; \
+	      "weather: layer Temperature" "weather: point at" "weather: place 38." \
+	      "installcheck.exe: installcheck.exe: installed again for the desktop test (0)" "shell: start menu has 1 Windows program(s)" \
+	      "shell: start menu search 'notes' opens Foddi Notes" "shell: opening the Windows program 'Foddi Notes' (/disk/Program Files/Foddi Notes/fnotes.exe)" \
+	      "fnotes.exe: running from C:\\Program Files\\Foddi Notes\\fnotes.exe" "settings: page apps" "settings: Windows programs: 1 installed 'Foddi Notes'" "settings: asking before uninstalling 'Foddi Notes'" \
+	      "settings: uninstalling 'Foddi Notes' with \"C:\\Program Files\\Foddi Notes\\uninstall.exe\" /uninstall" \
+	      "uninstall.exe: Foddi Notes removed" "settings: Windows programs: 0 installed" || exit 1; \
+	  ! mdir -i build/disk-apps-$$fw.img "::/Program Files/Foddi Notes" >/dev/null 2>&1 || { echo "FAIL: Foddi Notes still installed"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calculator-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-$$fw.ppm has=38bdf8 has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-weather-hours-$$fw.ppm has=38bdf8 || exit 1; \
@@ -1189,7 +1425,7 @@ test-boot: test-deps
 	      "smbd: renamed 'Da Windows/archivio.bin' to 'Da Windows/copia.bin'" "smbd: deleted 'Da Windows/copia.bin'" \
 	      "smbd: 'anna' signed in (SMB 3.1.1, encrypted with AES-GCM)" "smbd: 'anna' may not open share 'Disk'" "smbd: 'bruno' may not open share 'Anna'" \
 	      "nfsd: ready, export 10.0.2.15:/Disk" "nfsd: connection from 10.0.2.2 refused" "webadmin: NFS turned on (saved: true)" \
-	      "nfsd: /Disk mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
+	      "nfsd: '/Disk' mounted" "nfsd: created 'Da Linux/nota.txt'" "nfsd: renamed 'Da Linux/nota.txt' to 'Da Linux/leggimi.txt'" \
 	      "nfsd: deleted 'linux.bin'" \
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
@@ -1246,7 +1482,7 @@ test-boot: test-deps
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "url=http://10.0.2.15" || exit 1; \
 	  mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -qx "secure=https://10.0.2.15" || exit 1; \
 	  ! mtype -i build/disk-sata-$$fw.img ::/FoddiOS/server | grep -q setup_code || exit 1; \
-	  cp $(DISK) build/disk-usb-$$fw.img; cp $(USB_DISK) build/usb-$$fw.img; \
+	  cp $(DISK) build/disk-usb-$$fw.img; $(call classic-bar,build/disk-usb-$$fw.img); cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
@@ -1280,10 +1516,10 @@ test-boot: test-deps
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar buttons at 1768,756" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1647,744" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 503,764=6383c6 || exit 1; \
-	    cp $(DISK) build/disk-storage.img; rm -f build/scratch-ui.img build/failing-ui.img; \
+	    python3 tools/check-screen.py build/screen-main.ppm 382,752=6383c6 || exit 1; \
+	    cp $(DISK) build/disk-storage.img; $(call classic-bar,build/disk-storage.img); rm -f build/scratch-ui.img build/failing-ui.img; \
 	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
 	    QEMU_DISK2=build/scratch-ui.img QEMU_DISK2_MODEL="Scratch UI" \
@@ -1354,7 +1590,7 @@ test-boot: test-deps
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
-	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
 	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
@@ -1419,22 +1655,29 @@ test-boot: test-deps
 	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
 	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
-	      move:-2000,-2000 move:856,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      move:-2000,-2000 move:760,383 press release until:form_for_a_new_agent_(custom) wait:1 \
 	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
 	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
 	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1" \
+	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1 \
+	      move:-2000,-2000 move:895,383 press release until:form_for_a_new_agent_(local) wait:1 \
+	      l o c a l e tab t i n y minus l o n g dot g g u f wait:1 dump:build/screen-agent-local-$$fw.ppm \
+	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
+	      move:-2000,-2000 move:722,491 press release until:diagnosis_asks_1_0_2 wait:1" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
 	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
 	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
 	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
-	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" || exit 1; \
+	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
+	    "settings: agents: 3 agent(s), 2 with a key, diagnosis asks 1 0 2" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0$$" || { echo "FAIL: the diagnosis is not assigned to the new agent first"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0 2$$" || { echo "FAIL: the diagnosis is not assigned to the new agents in order"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 2 kind=local name=locale model=tiny-long.gguf$$" || { echo "FAIL: the local model added in Settings is not in agents.conf"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-agent-local-$$fw.ppm 900,560=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -v "^budget " > build/agents-$$fw.conf; mcopy -o -i build/disk-health-$$fw.img build/agents-$$fw.conf ::/FoddiOS/agents.conf; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: asking Secondo for a diagnosis (" \
@@ -1454,7 +1697,16 @@ test-boot: test-deps
 	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
-	  cp $(DISK) build/disk-health-$$fw.img; mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute analysis 2 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
+	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/models; mcopy -o -i build/disk-health-$$fw.img build/llm-long/tiny-long.gguf ::/FoddiOS/models/; \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " \
+	    "claude-d: asking locale for a diagnosis on this computer (" "claude-d: usage diagnosis tiny-long.gguf: " \
+	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
+	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
+	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
@@ -1535,7 +1787,7 @@ test-boot: test-deps
 	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
 	  ( python3 tools/nat-peer.py 47610 & PEER=$$!; trap 'kill $$PEER' EXIT; \
-	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 QEMU_MEM=1G \
 	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
 	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
 	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
@@ -1549,7 +1801,7 @@ test-boot: test-deps
 	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
-	  cp $(DISK) build/test/disk-vmmd-$$fw.img; \
+	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
 	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
@@ -1595,6 +1847,60 @@ test-readonly: $(DISK)
 	    diff -r build/ro-before build/ro-after || { echo "FAIL: the read-only session changed the files on the disk"; exit 1; }; \
 	    echo "    $$fw: the files on the disk are unchanged (OVMF's own NvVars aside)"; \
 	  fi; \
+	done
+
+# Sound (ADR-0083): the HD Audio driver and audiod on QEMU's ICH6 (BIOS)
+# and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two
+# streams that audiod mixes; QEMU records the line out into a WAV file in
+# which tools/wavcheck.py must find both tones, clean. The capture comes
+# from a second codec's line in, which QEMU feeds with silence. Then
+# winaudio.exe (ADR-0084) plays 660 Hz through waveOut, 550 Hz through
+# PlaySound and 880 Hz through WASAPI, each alone, and records through
+# waveIn and WASAPI capture.
+test-audio:
+	@for fw in bios uefi; do \
+	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
+	  QEMU_AUDIO=build/test/audio-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=120 \
+	    tools/qemu-test.sh build/test/audiotest.iso $$fw timeout \
+	    "audio device (HD Audio)" "hda: codec 0: output path pin 3 -> converter 2" \
+	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
+	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
+	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
+	    "audio-check: captured" "audio-check: done" "hda: playback stopped" \
+	    "winaudio.exe: starting" "winaudio.exe: waveOut played 660 Hz" "winaudio.exe: PlaySound played 550 Hz" \
+	    "winaudio.exe: WASAPI played 880 Hz, 72000 frames" "winaudio.exe: waveIn recorded 9600 bytes" \
+	    "winaudio.exe: WASAPI captured frames" "winaudio.exe: All sound checks passed" \
+	    "winrun: winaudio.exe exited with code 70" || exit 1; \
+	  if grep -a "audio-check: FAILED\|winaudio.exe: FAILED" build/test/audiotest-$$fw.log; then exit 1; fi; \
+	  done_at=$$(grep -an "audio-check: played" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
+	  start_at=$$(grep -an "winaudio.exe: starting" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
+	  if [ "$$start_at" -lt "$$done_at" ]; then echo "FAIL: winaudio.exe started before audio-check's tones ended"; exit 1; fi; \
+	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440,1000 660 550 880 || exit 1; \
+	done
+
+# Real open-source Windows programs (ADR-0086): Lua runs 19 of its own
+# test files, zlib's example and minigzip, and bzip2's own `make test`,
+# all started by the runner (winapps.exe) from a copy of the test disk,
+# where each program's licence goes with it (LICENSE.txt).
+test-winapps: $(WIN_APPS) $(DISK)
+	@for fw in bios uefi; do \
+	  img=build/disk-winapps-$$fw.img; cp $(DISK) $$img; \
+	  mmd -i $$img ::/winapps ::/winapps/lua ::/winapps/zlib ::/winapps/bzip2; \
+	  mcopy -i $$img build/win-apps/lua.exe $(addprefix build/win-apps/src/lua/testes/,$(addsuffix .lua,$(LUA_TESTS) bwcoercion tracegc all)) ::/winapps/lua/; \
+	  mcopy -i $$img build/win-apps/example.exe build/win-apps/minigzip.exe ::/winapps/zlib/; \
+	  mcopy -i $$img build/win-apps/bzip2.exe build/win-apps/src/bzip2/sample[123].ref build/win-apps/src/bzip2/sample[123].bz2 ::/winapps/bzip2/; \
+	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
+	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
+	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
+	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
+	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \
+	    "zlib version 1.3.1" "large_inflate(): OK" "inflate with dictionary: hello, hello!" \
+	    "winapps.exe: zlib's example passed and minigzip compressed and restored a file" \
+	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \
+	    "winapps.exe: All real-program checks passed" "winrun: winapps.exe exited with code 72" || exit 1; \
+	  if grep -a "winapps.exe: FAILED" build/test/winappstest-$$fw.log; then exit 1; fi; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
@@ -1648,8 +1954,8 @@ UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
   move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
-  move:-2000,-2000 move:1066,776 press release until:shell:_notification_list_open wait:1 \
-  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,579 press release until:shell:_notifications_cleared wait:1 \
+  move:-2000,-2000 move:706,764 press release until:shell:_notification_list_open wait:1 \
+  dump:build/screen-notices.ppm move:-2000,-2000 move:1194,598 press release until:shell:_notifications_cleared wait:1 \
   app:browser until:browser:_ready wait:1
 
 test-install: $(TEST_KEYS)
@@ -1712,8 +2018,8 @@ test-install: $(TEST_KEYS)
 	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
-	python3 tools/check-screen.py build/screen-update-failed.ppm 906,630=f0a030 1073,768=6383c6 || exit 1; \
-	python3 tools/check-screen.py build/screen-notices.ppm 1000,660!=000000 || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 713,756=6383c6 || exit 1; \
+	python3 tools/check-screen.py build/screen-notices.ppm 1000,679!=000000 || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
 	mtype -i build/install-esp.img ::/foddios/restart | grep -q "^night" || exit 1

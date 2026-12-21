@@ -1,0 +1,9 @@
+; vcruntime140.dll functions the 32-bit clang C++ test program imports.
+LIBRARY vcruntime140.dll
+EXPORTS
+  _CxxThrowException@8
+  __CxxFrameHandler3
+  __current_exception
+  __uncaught_exceptions
+  __intrinsic_setjmp
+  longjmp

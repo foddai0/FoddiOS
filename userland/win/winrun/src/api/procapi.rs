@@ -164,6 +164,11 @@ fn launch(
     if let Some(cap) = net {
         grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
     }
+    // Sound too (bit 61), after the network.
+    let audio = crate::audio_cap();
+    if let Some(cap) = audio {
+        grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
+    }
     // Standard handles that are pipes: capabilities 2, 3... and two bits
     // each in start argument 3 (see `adopt_std_handles`).
     let mut passed = alloc::vec::Vec::new();
@@ -182,6 +187,9 @@ fn launch(
     }
     if net.is_some() {
         bits |= crate::NET_FLAG;
+    }
+    if audio.is_some() {
+        bits |= crate::AUDIO_FLAG;
     }
     let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, bits]);
     let _ = ipc::cap_close(mem);
@@ -332,7 +340,9 @@ fn pumps() -> &'static mut alloc::vec::Vec<(u32, u64)> {
 /// Starts the thread that copies a child's output from the pipe `read`
 /// to this process's console, until every writer has closed it.
 fn share_console(read: u64, pid: u32) {
-    if crate::threads::create(console_pump as *const () as u64, read, 64 << 10, false).is_none() {
+    if crate::threads::create(console_pump as *const () as u64, read, 64 << 10, false, false)
+        .is_none()
+    {
         files::close(read);
     } else {
         pumps().push((pid, read));

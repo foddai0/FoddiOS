@@ -139,9 +139,10 @@ fn centered_label(c: &mut Canvas, font: &Font, r: Rect, label: &str, color: Colo
     font.draw_centered_v(c, x, r.y, r.h, label, color);
 }
 
-/// A push button.
+/// A push button: a pill, its ends half as round as it is tall
+/// (ADR-0080).
 pub fn button(c: &mut Canvas, font: &Font, r: Rect, label: &str, kind: ButtonKind, state: State) {
-    let rad = size::CONTROL_RADIUS;
+    let rad = r.h / 2;
     match kind {
         ButtonKind::Primary => {
             let fill = match state {
@@ -183,13 +184,15 @@ pub fn segmented<const N: usize>(
     selected: usize,
     hover: Option<usize>,
 ) {
-    c.fill_round_rect(r, size::CONTROL_RADIUS + 1, color::nav_fill());
+    // A pill holding pills, like the buttons.
+    c.fill_round_rect(r, r.h / 2, color::nav_fill());
     for (i, seg) in segments::<N>(r).into_iter().enumerate() {
+        let rad = seg.h / 2;
         if i == selected {
-            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::control_border());
-            c.fill_round_rect(seg.inset(1), size::CONTROL_RADIUS - 2, color::surface());
+            c.fill_round_rect(seg, rad, color::control_border());
+            c.fill_round_rect(seg.inset(1), rad - 1, color::surface());
         } else if hover == Some(i) {
-            c.fill_round_rect(seg, size::CONTROL_RADIUS - 1, color::nav_hover());
+            c.fill_round_rect(seg, rad, color::nav_hover());
         }
         let text = if i == selected { color::foreground() } else { color::muted() };
         centered_label(c, font, seg, labels[i], text);
@@ -353,6 +356,40 @@ pub fn app_tile(c: &mut Canvas, r: Rect, radius: i32, fill: Color) {
                 c.blend(x, y, row, cov);
             }
         }
+    }
+}
+
+/// A soft app icon tile (ADR-0069): a faint neutral pane over whatever
+/// is behind it (white in dark mode, black in light mode), with a
+/// slightly stronger hairline around it. The app's colour is in the
+/// glyph, which goes on top in the colour [`soft_ink`] gives.
+pub fn soft_tile(c: &mut Canvas, r: Rect, radius: i32) {
+    let pane = match crate::theme::get().mode {
+        crate::theme::Mode::Dark => Color::hex(0xffffff),
+        crate::theme::Mode::Light => Color::hex(0x000000),
+    };
+    let radius = radius.min(r.w / 2).min(r.h / 2).max(1);
+    let inner = r.inset(1);
+    let area = r.intersect(&c.clip());
+    for y in area.y..area.bottom() {
+        for x in area.x..area.right() {
+            let out = crate::round_rect_coverage(&r, radius, x, y);
+            if out == 0 {
+                continue;
+            }
+            let ins = crate::round_rect_coverage(&inner, radius - 1, x, y).min(out);
+            c.blend(x, y, pane, (ins * 18 + (out - ins) * 40) / 255);
+        }
+    }
+}
+
+/// The glyph colour on a [`soft_tile`] for an app of colour `fill`:
+/// lighter than the colour in dark mode, deeper in light mode, so it
+/// reads on the pane.
+pub fn soft_ink(fill: Color) -> Color {
+    match crate::theme::get().mode {
+        crate::theme::Mode::Dark => Color::hex(0xffffff).over(fill, 90),
+        crate::theme::Mode::Light => Color::hex(0x000000).over(fill, 60),
     }
 }
 

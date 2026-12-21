@@ -78,15 +78,25 @@ impl<'a> Request<'a> {
     }
 
     /// The body length announced by `Content-Length` (0 without one).
-    /// `None` for an unreadable value or a chunked body (not supported).
+    /// `None` for an unreadable value, for several `Content-Length` headers
+    /// that differ (RFC 9112 6.3) or for a chunked body (not supported).
     pub fn content_length(&self) -> Option<u64> {
         if self.header("Transfer-Encoding").is_some() {
             return None;
         }
-        match self.header("Content-Length") {
-            Some(v) => v.parse().ok(),
-            None => Some(0),
+        let mut length = None;
+        for h in self.headers.split("\r\n") {
+            let Some((n, v)) = h.split_once(':') else { continue };
+            if !n.eq_ignore_ascii_case("Content-Length") {
+                continue;
+            }
+            let value: u64 = v.trim().parse().ok()?;
+            if length.is_some_and(|l| l != value) {
+                return None;
+            }
+            length = Some(value);
         }
+        Some(length.unwrap_or(0))
     }
 
     /// The value of cookie `name`.
@@ -345,6 +355,10 @@ mod tests {
         assert_eq!(parse(&[b'a'; MAX_HEAD]).unwrap_err(), Error::TooLarge);
         let chunked = b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n";
         assert_eq!(parse(chunked).unwrap().unwrap().content_length(), None);
+        let twice = b"POST / HTTP/1.1\r\nContent-Length: 3\r\ncontent-length: 3\r\n\r\n";
+        assert_eq!(parse(twice).unwrap().unwrap().content_length(), Some(3));
+        let differ = b"POST / HTTP/1.1\r\nContent-Length: 3\r\nContent-Length: 30\r\n\r\n";
+        assert_eq!(parse(differ).unwrap().unwrap().content_length(), None);
         let close = b"GET / HTTP/1.1\r\nConnection: close\r\n\r\n";
         assert!(!parse(close).unwrap().unwrap().keep_alive());
         let english = b"GET / HTTP/1.1\r\nAccept-Language: en-US,it;q=0.5\r\n\r\n";

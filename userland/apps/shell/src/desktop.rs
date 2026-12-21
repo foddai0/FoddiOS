@@ -32,6 +32,7 @@ use crate::health_card::HealthCard;
 use crate::notify::{Center, Click};
 use crate::profile;
 use crate::setup::Name;
+use crate::winmenu::{self, WinApp};
 use crate::{
     APP_EXIT_SHIFT, POWER_BUTTON, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_UPDATES, TIMER_WALL,
 };
@@ -56,7 +57,7 @@ const CLOCK_W_SLIM: i32 = 132;
 /// percent: docked, and floating (which shows more of the desktop).
 const DOCK_TINT: u32 = 80;
 const FLOAT_TINT: u32 = 58;
-/// A floating bar: space between its round ends and the first and last
+/// A floating bar: space between its round corners and the first and last
 /// button, and between the apps and the tray.
 const FLOAT_PAD: i32 = 10;
 const FLOAT_SPLIT: i32 = 17;
@@ -136,6 +137,19 @@ fn tile_color(c: Color) -> Color {
 }
 
 include!(concat!(env!("OUT_DIR"), "/registry.rs"));
+
+/// Start menu rows: the apps, then the installed Windows programs.
+const MAX_ROWS: usize = APPS.len() + winmenu::MAX;
+/// The tile of a Windows program in the Start menu.
+const WINDOWS_TILE: Color = Color::hex(0x3b82f6);
+/// Where the launch block of a Windows program is mapped while it is
+/// written (one page).
+const LAUNCH_BUF: u64 = 0x1700_0000;
+
+/// The height of the Start menu's panel with `rows` rows.
+const fn menu_height(rows: usize) -> i32 {
+    76 + rows as i32 * ROW_H + 8 + POWER_H
+}
 
 /// Where the taskbar is and how its buttons are laid out (ADR-0069),
 /// worked out from the setting and the main screen's size.
@@ -374,6 +388,9 @@ pub struct Desktop<'a> {
     /// The page the next start of Settings opens on (start argument 0,
     /// bits 24-31; 0 = Home).
     settings_page: u64,
+    /// The Windows programs of the Start menu (`winmenu`).
+    win: [Option<WinApp>; winmenu::MAX],
+    win_count: usize,
 }
 
 impl<'a> Desktop<'a> {
@@ -396,7 +413,12 @@ impl<'a> Desktop<'a> {
         let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h);
         let g = geom.strip;
         let bar = d.create(g.w, g.h, p.x + g.x, p.y + g.y, LAYER_TOP | FLAG_ALPHA, "")?;
-        let menu_h = 76 + APPS.len() as i32 * ROW_H + 8 + POWER_H;
+        let mut win = [None; winmenu::MAX];
+        let win_count = winmenu::scan(&mut disk, &mut win);
+        if win_count > 0 {
+            println!("shell: start menu has {win_count} Windows program(s)");
+        }
+        let menu_h = menu_height(APPS.len() + win_count);
         let m = MENU_MARGIN;
         let (mx, my) = geom.flyout(w, h, MENU_W + 2 * m, menu_h + 2 * m, m, false);
         let menu = d.create(
@@ -434,6 +456,8 @@ impl<'a> Desktop<'a> {
             disk,
             calendar: None,
             settings_page: 0,
+            win,
+            win_count,
         };
         let (cw, ch) = calendar::size();
         let (cx, cy) = geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
@@ -714,23 +738,18 @@ impl<'a> Desktop<'a> {
         let mut c = Canvas::new_argb(self.bar.pixels(), w, h, w as usize);
         c.clear();
         let bar = g.bar;
-        // Highlights are round in a floating bar and with round icons.
+        // Highlights have rounder corners in a floating bar, and are round
+        // with round icons.
         let button_round = if cfg.round_icons { g.button / 2 } else { 6 };
-        let tray_round = if cfg.floating { clock.w.min(clock.h) / 2 } else { 6 };
+        let tray_round = if cfg.floating { 10 } else { 6 };
         if cfg.floating {
-            // A pill of glass: round ends, a soft shadow, a light rim, and
-            // more of the desktop showing through than a docked bar lets.
-            let round = bar.w.min(bar.h) / 2;
+            // A sheet of glass with round corners and a soft shadow, no
+            // rim, and more of the desktop showing through than a docked
+            // bar lets.
+            let round = Taskbar::FLOAT_RADIUS;
             c.drop_shadow(bar, round, 8, 2, color::shadow(), color::shadow_alpha() / 3);
-            c.fill_round_rect_alpha(
-                bar,
-                round,
-                color::taskbar_edge(),
-                3 * color::taskbar_edge_alpha(),
-            );
-            c.clear_round_rect(bar.inset(1), round - 1);
             let alpha = color::taskbar_alpha() * FLOAT_TINT / 100;
-            c.fill_round_rect_alpha(bar.inset(1), round - 1, color::taskbar(), alpha);
+            c.fill_round_rect_alpha(bar, round, color::taskbar(), alpha);
             // A hairline between the apps and the tray.
             let n = PINNED as i32 + 1;
             let at = g.first + n * g.button + (n - 1) * BUTTON_GAP + FLOAT_SPLIT / 2;
@@ -784,6 +803,12 @@ impl<'a> Desktop<'a> {
                 let s = g.glyph + 4;
                 let ink = if ready { color::foreground() } else { color::muted() };
                 icon::draw(&mut c, app.glyph, t.x + (t.w - s) / 2, t.y + (t.h - s) / 2, s, ink);
+            } else if cfg.soft_icons && ready {
+                let fill = tile_color(app.color);
+                ui::soft_tile(&mut c, t, cfg.tile_radius(g.tile));
+                let s = g.glyph + 2;
+                let (ix, iy) = (t.x + (t.w - s) / 2, t.y + (t.h - s) / 2);
+                icon::draw_weight(&mut c, app.glyph, ix, iy, s, ui::soft_ink(fill), 3);
             } else {
                 let fill = if ready { tile_color(app.color) } else { color::tile_disabled() };
                 if ready {
@@ -916,8 +941,7 @@ impl<'a> Desktop<'a> {
             );
         }
         // Glass: the server blurs the desktop below the bar itself.
-        let (glass, round) =
-            if cfg.floating { (bar.inset(1), bar.w.min(bar.h) / 2 - 1) } else { (bar, 0) };
+        let (glass, round) = if cfg.floating { (bar, Taskbar::FLOAT_RADIUS) } else { (bar, 0) };
         let _ = d.set_glass(&self.bar, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.bar);
     }
@@ -937,12 +961,27 @@ impl<'a> Desktop<'a> {
                 .windows(q.len())
                 .any(|w| w.iter().zip(q.bytes()).all(|(a, b)| a.to_ascii_lowercase() == b))
         };
-        has(APPS[i].program) || has(tr(self.lang, APPS[i].title))
+        match self.win_app(i) {
+            Some(w) => has(w.name()),
+            None => has(APPS[i].program) || has(tr(self.lang, APPS[i].title)),
+        }
     }
 
-    /// The app shown in row `row` of the Start menu.
+    /// The Windows program of Start menu entry `i`, if it is one (entries
+    /// past `APPS`).
+    fn win_app(&self, i: usize) -> Option<&WinApp> {
+        i.checked_sub(APPS.len()).and_then(|j| self.win.get(j)?.as_ref())
+    }
+
+    /// Whether Start menu entry `i` can be opened.
+    fn can_open(&self, i: usize) -> bool {
+        self.win_app(i).is_some() || APPS.get(i).is_some_and(|a| !a.program.is_empty())
+    }
+
+    /// The entry (an app, or a Windows program past `APPS`) shown in row
+    /// `row` of the Start menu.
     fn menu_app(&self, row: usize) -> Option<usize> {
-        (0..APPS.len()).filter(|&i| self.matches(i)).nth(row)
+        (0..APPS.len() + self.win_count).filter(|&i| self.matches(i)).nth(row)
     }
 
     /// A key while the Start menu is open: typing searches, Enter opens
@@ -951,14 +990,12 @@ impl<'a> Desktop<'a> {
         match code {
             key::ESCAPE => return self.set_menu(d, false),
             key::ENTER => {
-                if let Some(i) = self.menu_app(0).filter(|&i| !APPS[i].program.is_empty()) {
-                    println!(
-                        "shell: start menu search '{}' opens {}",
-                        self.query(),
-                        APPS[i].program
-                    );
+                if let Some(i) = self.menu_app(0).filter(|&i| self.can_open(i)) {
+                    let what =
+                        self.win_app(i).map_or(APPS.get(i).map_or("", |a| a.program), |w| w.name());
+                    println!("shell: start menu search '{}' opens {}", self.query(), what);
                     self.set_menu(d, false);
-                    self.open_app(d, i);
+                    self.open_entry(d, i);
                 }
                 return;
             }
@@ -973,7 +1010,7 @@ impl<'a> Desktop<'a> {
     }
 
     /// Menu rows in menu-surface coordinates.
-    fn menu_rows(&self) -> [Rect; APPS.len()] {
+    fn menu_rows(&self) -> [Rect; MAX_ROWS] {
         let m = MENU_MARGIN;
         core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
     }
@@ -982,7 +1019,7 @@ impl<'a> Desktop<'a> {
     /// (menu-surface coordinates).
     fn power_rects(&self) -> [Rect; 2] {
         let m = MENU_MARGIN;
-        let y = m + 76 + APPS.len() as i32 * ROW_H + 8 + 10;
+        let y = m + 76 + (APPS.len() + self.win_count) as i32 * ROW_H + 8 + 10;
         let w = (MENU_W - 16 - 8) / 2;
         [Rect::new(m + 8, y, w, 36), Rect::new(m + 8 + w + 8, y, w, 36)]
     }
@@ -991,12 +1028,13 @@ impl<'a> Desktop<'a> {
         let f = self.fonts;
         let m = MENU_MARGIN;
         let (w, h) = (self.menu.width, self.menu.height);
-        let states: [State; APPS.len()] = core::array::from_fn(|row| match self.menu_app(row) {
-            Some(i) if !APPS[i].program.is_empty() => self.state(Target::MenuItem(row)),
+        let states: [State; MAX_ROWS] = core::array::from_fn(|row| match self.menu_app(row) {
+            Some(i) if self.can_open(i) => self.state(Target::MenuItem(row)),
             _ => State::Disabled,
         });
         let rows = self.menu_rows();
-        let visible: [Option<usize>; APPS.len()] = core::array::from_fn(|row| self.menu_app(row));
+        let visible: [Option<usize>; MAX_ROWS] = core::array::from_fn(|row| self.menu_app(row));
+        let win = self.win;
         let (query, query_len) = (self.query, self.query_len);
         let power = self.power_rects();
         let power_states = [self.state(Target::Restart), self.state(Target::ShutDown)];
@@ -1035,6 +1073,19 @@ impl<'a> Desktop<'a> {
         let mut shown = 0;
         for (row, i) in visible.iter().enumerate().filter_map(|(r, i)| Some((r, (*i)?))) {
             shown += 1;
+            if let Some(w) = i.checked_sub(APPS.len()).and_then(|j| win[j].as_ref()) {
+                let r = rows[row];
+                ui::menu_item(
+                    &mut c,
+                    &f.medium14,
+                    r,
+                    WINDOWS_TILE,
+                    icons::APP_WINDOW,
+                    w.name(),
+                    states[row],
+                );
+                continue;
+            }
             let app = &APPS[i];
             let label = tr(lang, app.title);
             let tile = tile_color(app.color);
@@ -1283,12 +1334,8 @@ impl<'a> Desktop<'a> {
         let first = self.start_rect();
         let g = self.geom;
         let (x, y) = (self.origin.0 + g.strip.x + first.x, self.origin.1 + g.strip.y + first.y);
-        if g.cfg == Taskbar::DEFAULT {
-            println!("shell: taskbar buttons at {x},{y}, Start menu above");
-        } else {
-            let style = if g.cfg.floating { "floating" } else { "docked" };
-            println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
-        }
+        let style = if g.cfg.floating { "floating" } else { "docked" };
+        println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
     }
 
     pub fn start_app(&mut self, d: &Display, index: usize) {
@@ -1372,6 +1419,9 @@ impl<'a> Desktop<'a> {
                             Grant::only(crate::SECURITY, rights::SEND),
                             Grant::only(crate::BACKUP, rights::SEND),
                             Grant::only(crate::NVGPU, rights::SEND | rights::GRANT),
+                            // Handle 12: Apps runs and uninstalls Windows
+                            // programs through the shell (ADR-0082).
+                            Grant::only(crate::SHELL_APPS, rights::SEND),
                         ];
                         &settings_grants[..]
                     }
@@ -1504,26 +1554,37 @@ impl<'a> Desktop<'a> {
     fn run_windows(&mut self, d: &Display, path: Handle, len: u64) -> Result<(), i64> {
         let slot = self.running.iter().position(|r| r.is_none()).ok_or(syscall::ENOMEM)?;
         let (cap, client) = d.new_client(false)?;
-        // GRANT: winrun passes the filesystem, the shell and the network
-        // on to the programs it starts. Capability 3 lets ShellExecute
-        // open documents (`SHELL_OPEN_PATH`); capability 4 is netd, with a
-        // badge of its own, for Windows Sockets.
+        // GRANT: winrun passes the filesystem, the shell, the network and
+        // sound on to the programs it starts. Capability 3 lets
+        // ShellExecute open documents (`SHELL_OPEN_PATH`); then netd, with
+        // a badge of its own, for Windows Sockets, and audiod, with a badge
+        // of its own, for winmm and WASAPI.
         self.net_badge += 1;
         let net = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
             .inspect_err(|e| println!("shell: no network capability for winrun: {e}"))
             .ok();
-        let grants = [
-            Grant::only(crate::VFS, rights::SEND | rights::GRANT),
-            Grant::all(path),
-            Grant::all(cap),
-            Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT),
-            Grant::only(net.unwrap_or(crate::VFS), rights::SEND | rights::GRANT),
-        ];
-        // Bit 63 of argument 3: the shell capability is there; bit 62: netd.
-        let (flags, count) = if net.is_some() { (3u64 << 62, 5) } else { (1u64 << 63, 4) };
+        // Playback only: desktop programs may not record yet (backlog AUD3).
+        let audio_badge = self.net_badge & !libfoddi::audio::MAY_CAPTURE;
+        let audio = ipc::cap_mint(crate::AUDIO, rights::SEND | rights::GRANT, audio_badge).ok();
+        let mut grants = [Grant::only(crate::VFS, rights::SEND); 6];
+        grants[0] = Grant::only(crate::VFS, rights::SEND | rights::GRANT);
+        grants[1] = Grant::all(path);
+        grants[2] = Grant::all(cap);
+        grants[3] = Grant::only(crate::SHELL_APPS, rights::SEND | rights::GRANT);
+        // Bit 63 of argument 3: the shell capability is there; bit 62:
+        // netd; bit 61: audiod.
+        let mut flags = 1u64 << 63;
+        let mut count = 4;
+        for (h, bit) in [(net, 62), (audio, 61)] {
+            if let Some(h) = h {
+                grants[count] = Grant::only(h, rights::SEND | rights::GRANT);
+                count += 1;
+                flags |= 1 << bit;
+            }
+        }
         let result = process::spawn("winrun", &grants[..count], [len, self.lang.index(), 1, flags]);
         let _ = ipc::cap_close(cap);
-        if let Some(h) = net {
+        for h in [net, audio].into_iter().flatten() {
             let _ = ipc::cap_close(h);
         }
         match result {
@@ -1639,6 +1700,54 @@ impl<'a> Desktop<'a> {
 
     /// Opens app `i`, or brings its window to the front (hides it if it is
     /// already in front).
+    /// Opens Start menu entry `i`: an app, or a Windows program.
+    fn open_entry(&mut self, d: &Display, i: usize) {
+        let Some(w) = self.win_app(i).copied() else { return self.open_app(d, i) };
+        println!("shell: opening the Windows program '{}' ({})", w.name(), w.path());
+        let result = (|| {
+            let mem = ipc::mem_create(4096)?;
+            let r = (|| {
+                ipc::mem_map(mem, LAUNCH_BUF)?;
+                // SAFETY: the page was just mapped writable at LAUNCH_BUF and
+                // is the shell's alone until it is unmapped below.
+                let page = unsafe { core::slice::from_raw_parts_mut(LAUNCH_BUF as *mut u8, 4096) };
+                let len = w.launch_block(page);
+                let _ = ipc::mem_unmap(LAUNCH_BUF);
+                if len == 0 {
+                    return Err(syscall::EINVAL);
+                }
+                self.run_windows(d, mem, len as u64)
+            })();
+            let _ = ipc::cap_close(mem);
+            r
+        })();
+        if let Err(e) = result {
+            println!("shell: cannot open '{}': error {e}", w.name());
+        }
+    }
+
+    /// Reads the Start menu folder again; when the number of Windows
+    /// programs changed, the menu gets a surface of the new height.
+    fn rescan_windows_programs(&mut self, d: &mut Display) {
+        let before = self.win_count;
+        self.win_count = winmenu::scan(&mut self.disk, &mut self.win);
+        if self.win_count == before {
+            return;
+        }
+        println!("shell: start menu has {} Windows program(s)", self.win_count);
+        let m = MENU_MARGIN;
+        let (w, h) = (MENU_W + 2 * m, menu_height(APPS.len() + self.win_count) + 2 * m);
+        let (mx, my) = self.geom.flyout(self.width, self.height, w, h, m, false);
+        let (ox, oy) = self.origin;
+        match d.create(w, h, ox + mx, oy + my, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "") {
+            Ok(new) => {
+                let old = core::mem::replace(&mut self.menu, new);
+                let _ = d.destroy(old);
+            }
+            Err(e) => println!("shell: cannot resize the Start menu: error {e}"),
+        }
+    }
+
     fn open_app(&mut self, d: &Display, i: usize) {
         if APPS[i].program.is_empty() {
             return;
@@ -1651,11 +1760,14 @@ impl<'a> Desktop<'a> {
         self.start_app(d, i);
     }
 
-    fn activate(&mut self, d: &Display, t: Target) {
+    fn activate(&mut self, d: &mut Display, t: Target) {
         match t {
             Target::Start => {
                 let open = !self.menu_open;
                 self.set_calendar(d, false);
+                if open {
+                    self.rescan_windows_programs(d);
+                }
                 self.set_menu(d, open);
             }
             Target::TrayClock => {
@@ -1688,9 +1800,9 @@ impl<'a> Desktop<'a> {
                 self.draw_bar(d);
             }
             Target::MenuItem(row) => {
-                if let Some(i) = self.menu_app(row).filter(|&i| !APPS[i].program.is_empty()) {
+                if let Some(i) = self.menu_app(row).filter(|&i| self.can_open(i)) {
                     self.set_menu(d, false);
-                    self.open_app(d, i);
+                    self.open_entry(d, i);
                 }
             }
             Target::Restart => {
@@ -1724,6 +1836,9 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::Key) && e.code == key::OPEN_START {
             println!("shell: Ctrl+Escape, start menu");
             let open = !self.menu_open;
+            if open {
+                self.rescan_windows_programs(d);
+            }
             return self.set_menu(d, open);
         }
         if e.is(EventKind::Key) && self.menu_open && e.surface == self.menu.id {

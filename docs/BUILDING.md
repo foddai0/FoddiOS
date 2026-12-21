@@ -6,14 +6,15 @@ Linux (or WSL2 on Windows) with:
 
 - Rust via `rustup` (the exact toolchain is pinned in `rust-toolchain.toml` and installed automatically)
 - `make`, `curl`, `clang`, `lld`, `llvm`, `nasm`, `mtools`, `xorriso` (to build Limine and the ISO)
-- `gcc-mingw-w64-x86-64-win32` and `g++-mingw-w64-x86-64-win32` (MinGW-w64, to build the Windows test programs)
+- `gcc-mingw-w64-x86-64-win32` and `g++-mingw-w64-x86-64-win32` (MinGW-w64, to build the Windows test programs), and `gcc-mingw-w64-i686-win32` for the 32-bit ones
+- `git` and access to github.com and gitlab.com the first time `make test` runs: `tools/win-apps.sh` fetches the open-source programs of the real-programs test (ADR-0086)
 - `qemu-system-x86_64` and `ovmf` (to run and test), `openssl` (its test server, for the AES-GCM TLS test)
 - `flex`, `bison`, `bc`, `libelf-dev`, `libssl-dev`, `cpio` (to build the small Linux kernel the virtual machine test runs as a guest; `tools/mklinux-guest.sh` downloads its source from the Ubuntu archive once and caches it in `~/.cache/foddios`)
 
 On Ubuntu/Debian:
 
 ```sh
-sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf openssl gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 gdisk dosfstools smbclient libnfs-utils flex bison bc libelf-dev libssl-dev cpio
+sudo apt install build-essential curl clang lld llvm nasm mtools xorriso qemu-system-x86 ovmf openssl gcc-mingw-w64-x86-64-win32 g++-mingw-w64-x86-64-win32 gcc-mingw-w64-i686-win32 gdisk dosfstools smbclient libnfs-utils flex bison bc libelf-dev libssl-dev cpio
 curl https://sh.rustup.rs -sSf | sh
 ```
 

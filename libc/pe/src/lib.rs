@@ -1,4 +1,5 @@
-//! Reader for Windows PE32+ (x86-64) executables and DLLs, without a heap.
+//! Reader for Windows PE32+ (x86-64) and PE32 (x86) executables and DLLs,
+//! without a heap.
 //!
 //! Written from Microsoft's published "PE Format" specification. It only
 //! reads structures; the Windows subsystem (`userland/win/winrun`) decides
@@ -31,8 +32,12 @@ pub enum Error {
 
 /// Machine type of x86-64 images.
 pub const MACHINE_AMD64: u16 = 0x8664;
+/// Machine type of 32-bit x86 images.
+pub const MACHINE_I386: u16 = 0x14c;
 /// Optional header magic of PE32+ images.
 pub const MAGIC_PE32_PLUS: u16 = 0x20b;
+/// Optional header magic of PE32 images.
+pub const MAGIC_PE32: u16 = 0x10b;
 
 /// COFF characteristics.
 pub const FILE_EXECUTABLE_IMAGE: u16 = 0x0002;
@@ -136,10 +141,13 @@ impl Section {
     }
 }
 
-/// The headers of a PE32+ file.
+/// The headers of a PE32+ (or, from [`Image::parse_any`], PE32) file.
 #[derive(Clone, Copy, Debug)]
 pub struct Image<'a> {
     file: &'a [u8],
+    /// A 32-bit x86 image (PE32): 4-byte import entries, `HIGHLOW`
+    /// relocations, an image base below 4 GiB.
+    pub pe32: bool,
     pub characteristics: u16,
     pub entry_point: u32,
     pub image_base: u64,
@@ -156,8 +164,18 @@ pub struct Image<'a> {
 }
 
 impl<'a> Image<'a> {
-    /// Reads and checks the headers of `file`.
+    /// Reads and checks the headers of a PE32+ (x86-64) `file`; a 32-bit
+    /// image is [`Error::NotX64`].
     pub fn parse(file: &'a [u8]) -> Result<Image<'a>, Error> {
+        let img = Self::parse_any(file)?;
+        if img.pe32 {
+            return Err(Error::NotX64);
+        }
+        Ok(img)
+    }
+
+    /// Reads and checks the headers of a PE32+ or PE32 `file`.
+    pub fn parse_any(file: &'a [u8]) -> Result<Image<'a>, Error> {
         if file.get(..2) != Some(b"MZ") {
             return Err(Error::NotPe);
         }
@@ -166,46 +184,60 @@ impl<'a> Image<'a> {
             return Err(Error::NotPe);
         }
         let coff = pe + 4;
-        if u16_at(file, coff)? != MACHINE_AMD64 {
-            return Err(Error::NotX64);
-        }
+        let machine = u16_at(file, coff)?;
         let section_count = u16_at(file, coff + 2)?;
         let optional_size = u16_at(file, coff + 16)? as usize;
         let characteristics = u16_at(file, coff + 18)?;
         let opt = coff + 20;
-        if u16_at(file, opt)? != MAGIC_PE32_PLUS {
-            return Err(Error::NotX64);
-        }
-        if section_count == 0 || section_count > MAX_SECTIONS || optional_size < 112 {
+        let pe32 = match (machine, u16_at(file, opt)?) {
+            (MACHINE_AMD64, MAGIC_PE32_PLUS) => false,
+            (MACHINE_I386, MAGIC_PE32) => true,
+            _ => return Err(Error::NotX64),
+        };
+        // PE32 has BaseOfData and 32-bit sizes: its data directories start
+        // at 96 instead of 112.
+        let dirs = if pe32 { 96 } else { 112 };
+        if section_count == 0 || section_count > MAX_SECTIONS || optional_size < dirs {
             return Err(Error::Malformed);
         }
-        let dir_count = u32_at(file, opt + 108)?;
-        if dir_count > MAX_DIRECTORIES || 112 + dir_count as usize * 8 > optional_size {
+        let dir_count = u32_at(file, opt + dirs - 4)?;
+        if dir_count > MAX_DIRECTORIES || dirs + dir_count as usize * 8 > optional_size {
             return Err(Error::Malformed);
         }
         let mut directories = [Directory::default(); MAX_DIRECTORIES as usize];
         for (i, d) in directories.iter_mut().enumerate().take(dir_count as usize) {
-            let at = opt + 112 + i * 8;
+            let at = opt + dirs + i * 8;
             *d = Directory { rva: u32_at(file, at)?, size: u32_at(file, at + 4)? };
         }
+        let (image_base, stack_reserve, stack_commit) = if pe32 {
+            (
+                u32_at(file, opt + 28)? as u64,
+                u32_at(file, opt + 72)? as u64,
+                u32_at(file, opt + 76)? as u64,
+            )
+        } else {
+            (u64_at(file, opt + 24)?, u64_at(file, opt + 72)?, u64_at(file, opt + 80)?)
+        };
         let image = Image {
             file,
+            pe32,
             characteristics,
             entry_point: u32_at(file, opt + 16)?,
-            image_base: u64_at(file, opt + 24)?,
+            image_base,
             section_alignment: u32_at(file, opt + 32)?,
             size_of_image: u32_at(file, opt + 56)?,
             size_of_headers: u32_at(file, opt + 60)?,
             subsystem: u16_at(file, opt + 68)?,
             dll_characteristics: u16_at(file, opt + 70)?,
-            stack_reserve: u64_at(file, opt + 72)?,
-            stack_commit: u64_at(file, opt + 80)?,
+            stack_reserve,
+            stack_commit,
             directories,
             section_table: opt + optional_size,
             section_count,
         };
         if image.section_alignment == 0
             || !image.section_alignment.is_power_of_two()
+            || (pe32 && image.image_base + image.size_of_image as u64 > 1 << 32)
             || image.size_of_image == 0
             || image.size_of_headers > image.size_of_image
             || image.size_of_headers as usize > file.len()
@@ -311,6 +343,8 @@ pub struct ImportedDll<'a> {
     pub dll: &'a [u8],
     lookup_rva: u32,
     iat_rva: u32,
+    /// 4-byte entries (PE32) instead of 8.
+    pe32: bool,
 }
 
 const MAX_IMPORTS_PER_DLL: u32 = 1 << 16;
@@ -322,12 +356,24 @@ impl<'a> ImportedDll<'a> {
         let image = self.image;
         let lookup = self.lookup_rva;
         let iat = self.iat_rva;
+        let pe32 = self.pe32;
+        let size = if pe32 { 4 } else { 8 };
         let mut done = false;
         (0..MAX_IMPORTS_PER_DLL).map_while(move |i| {
             if done {
                 return None;
             }
-            let entry = match u64_at(image, lookup as usize + i as usize * 8) {
+            let at = lookup as usize + i as usize * size;
+            let read = if pe32 {
+                // The ordinal flag moves from bit 63 to bit 31.
+                u32_at(image, at).map(|e| {
+                    let e = e as u64;
+                    if e & 1 << 31 != 0 { (e & 0x7fff_ffff) | 1 << 63 } else { e }
+                })
+            } else {
+                u64_at(image, at)
+            };
+            let entry = match read {
                 Ok(0) => return None,
                 Ok(e) => e,
                 Err(e) => {
@@ -335,7 +381,7 @@ impl<'a> ImportedDll<'a> {
                     return Some(Err(e));
                 }
             };
-            let iat_rva = iat + i * 8;
+            let iat_rva = iat + i * size as u32;
             let name = if entry & (1 << 63) != 0 {
                 Ok(ImportName::Ordinal(entry as u16))
             } else {
@@ -354,10 +400,20 @@ impl<'a> ImportedDll<'a> {
     }
 }
 
-/// The DLLs named in the import directory of a loaded `image`.
+/// The DLLs named in the import directory of a loaded PE32+ `image`.
 pub fn imports<'a>(
     image: &'a [u8],
     dir: Directory,
+) -> impl Iterator<Item = Result<ImportedDll<'a>, Error>> + 'a {
+    imports_of(image, dir, false)
+}
+
+/// The DLLs named in the import directory of a loaded image, PE32
+/// (`pe32`) or PE32+.
+pub fn imports_of<'a>(
+    image: &'a [u8],
+    dir: Directory,
+    pe32: bool,
 ) -> impl Iterator<Item = Result<ImportedDll<'a>, Error>> + 'a {
     let mut done = dir.size == 0;
     (0..4096usize).map_while(move |i| {
@@ -380,6 +436,7 @@ pub fn imports<'a>(
                 dll: cstr_at(image, name as usize)?,
                 lookup_rva: lookup,
                 iat_rva: iat,
+                pe32,
             }))
         };
         match read() {
@@ -673,7 +730,7 @@ mod tests {
 
     /// Lays the file out as the loader does.
     fn load(file: &[u8]) -> Vec<u8> {
-        let img = Image::parse(file).unwrap();
+        let img = Image::parse_any(file).unwrap();
         let mut mem = vec![0u8; img.size_of_image as usize];
         mem[..img.headers().len()].copy_from_slice(img.headers());
         for s in img.sections() {
@@ -742,6 +799,98 @@ mod tests {
         assert_eq!(ex.by_ordinal(5), Ok(Some(Export::Rva(0x1000))));
         assert_eq!(ex.by_ordinal(4), Ok(None));
         assert_eq!(ex.by_ordinal(7), Ok(None));
+    }
+
+    /// A PE32 image: `.text` at 0x1000 holding a pointer that needs a
+    /// HIGHLOW relocation, imports at 0x2000 (by name and by ordinal),
+    /// relocations at 0x3000.
+    fn sample32() -> Vec<u8> {
+        let mut f = vec![0u8; 0x200 * 4];
+        f[0..2].copy_from_slice(b"MZ");
+        put32(&mut f, 0x3c, 0x80);
+        f[0x80..0x84].copy_from_slice(b"PE\0\0");
+        let coff = 0x84;
+        put16(&mut f, coff, MACHINE_I386);
+        put16(&mut f, coff + 2, 3);
+        put16(&mut f, coff + 16, 224);
+        put16(&mut f, coff + 18, FILE_EXECUTABLE_IMAGE);
+        let opt = coff + 20;
+        put16(&mut f, opt, MAGIC_PE32);
+        put32(&mut f, opt + 16, 0x1000);
+        put32(&mut f, opt + 28, 0x40_0000);
+        put32(&mut f, opt + 32, 0x1000);
+        put32(&mut f, opt + 36, 0x200);
+        put32(&mut f, opt + 56, 0x4000);
+        put32(&mut f, opt + 60, 0x200);
+        put16(&mut f, opt + 68, SUBSYSTEM_WINDOWS_CUI);
+        put32(&mut f, opt + 72, 0x2_0000);
+        put32(&mut f, opt + 76, 0x1000);
+        put32(&mut f, opt + 92, 16);
+        let dir = |i: usize| opt + 96 + i * 8;
+        put32(&mut f, dir(DIR_IMPORT), 0x2000);
+        put32(&mut f, dir(DIR_IMPORT) + 4, 40);
+        put32(&mut f, dir(DIR_BASERELOC), 0x3000);
+        put32(&mut f, dir(DIR_BASERELOC) + 4, 12);
+        let sections: [(&[u8], u32, u32); 3] =
+            [(b".text", 0x1000, 0x200), (b".idata", 0x2000, 0x400), (b".reloc", 0x3000, 0x600)];
+        for (i, (name, va, raw)) in sections.iter().enumerate() {
+            let at = opt + 224 + i * 40;
+            f[at..at + name.len()].copy_from_slice(name);
+            put32(&mut f, at + 8, 0x100);
+            put32(&mut f, at + 12, *va);
+            put32(&mut f, at + 16, 0x200);
+            put32(&mut f, at + 20, *raw);
+            put32(&mut f, at + 36, SCN_MEM_READ);
+        }
+        put32(&mut f, 0x200 + 0x10, 0x40_1000);
+        let rva = |r: u32| 0x400 + (r - 0x2000) as usize;
+        put32(&mut f, rva(0x2000), 0x2040);
+        put32(&mut f, rva(0x2000) + 12, 0x20a0);
+        put32(&mut f, rva(0x2000) + 16, 0x2060);
+        put32(&mut f, rva(0x2040), 0x2080);
+        put32(&mut f, rva(0x2044), (1 << 31) | 9);
+        put32(&mut f, rva(0x2060), 0x2080);
+        put32(&mut f, rva(0x2064), (1 << 31) | 9);
+        put16(&mut f, rva(0x2080), 1);
+        f[rva(0x2082)..rva(0x2082) + 12].copy_from_slice(b"ExitProcess\0");
+        f[rva(0x20a0)..rva(0x20a0) + 13].copy_from_slice(b"KERNEL32.dll\0");
+        put32(&mut f, 0x600, 0x1000);
+        put32(&mut f, 0x604, 12);
+        put16(&mut f, 0x608, (REL_HIGHLOW as u16) << 12 | 0x10);
+        f
+    }
+
+    #[test]
+    fn reads_pe32_images() {
+        let f = sample32();
+        assert_eq!(Image::parse(&f).err(), Some(Error::NotX64));
+        let img = Image::parse_any(&f).unwrap();
+        assert!(img.pe32);
+        assert_eq!(img.image_base, 0x40_0000);
+        assert_eq!((img.stack_reserve, img.stack_commit), (0x2_0000, 0x1000));
+        assert_eq!(img.directory(DIR_IMPORT).rva, 0x2000);
+        let mut mem = load(&f);
+        let dlls: Vec<_> = imports_of(&mem, img.directory(DIR_IMPORT), true).collect();
+        assert_eq!(dlls.len(), 1);
+        let d = dlls[0].unwrap();
+        assert_eq!(d.dll, b"KERNEL32.dll");
+        let fns: Vec<_> = d.functions().map(Result::unwrap).collect();
+        assert_eq!(
+            fns,
+            [
+                Import {
+                    iat_rva: 0x2060,
+                    name: ImportName::Name { hint: 1, name: b"ExitProcess" }
+                },
+                Import { iat_rva: 0x2064, name: ImportName::Ordinal(9) },
+            ]
+        );
+        assert_eq!(relocate(&mut mem, img.directory(DIR_BASERELOC), 0x10_0000), Ok(1));
+        assert_eq!(u32_at(&mem, 0x1010), Ok(0x50_1000));
+        // A 32-bit image must fit below 4 GiB.
+        let mut f = sample32();
+        put32(&mut f, 0x84 + 20 + 28, 0xffff_f000);
+        assert_eq!(Image::parse_any(&f).err(), Some(Error::Malformed));
     }
 
     #[test]
