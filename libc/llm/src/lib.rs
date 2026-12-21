@@ -11,6 +11,8 @@
 
 extern crate alloc;
 
+#[cfg(target_arch = "x86_64")]
+mod avx2;
 pub mod chat;
 pub mod gguf;
 #[cfg(target_arch = "x86_64")]
