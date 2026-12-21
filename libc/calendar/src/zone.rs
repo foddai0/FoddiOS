@@ -2,8 +2,8 @@
 //! wall-clock time everywhere), one of the zones FoddiOS knows, or one the
 //! file itself describes (`VTIMEZONE`).
 
-use alloc::sync::Arc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use foddi_locale::time::{Dst, Zone};
 

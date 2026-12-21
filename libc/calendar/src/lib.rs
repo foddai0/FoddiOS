@@ -13,6 +13,7 @@
 extern crate alloc;
 
 pub mod caldav;
+pub mod form;
 pub mod graph;
 pub mod ics;
 pub mod rule;

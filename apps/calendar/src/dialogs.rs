@@ -8,10 +8,10 @@ use foddi_gfx::ui::{self, ButtonKind, color, size};
 use foddi_gfx::{Color, Rect, icons};
 use foddi_locale::tr_fmt;
 
-use crate::form::{ALARMS, Drop as List, Form, REPEATS, Repeat};
 use crate::store::Kind;
 use crate::view::{self, Painter};
 use crate::{COLORS, Connecting, Dialog, Field, Found, Picked, SERVICES, Service, Target};
+use foddi_calendar::form::{ALARMS, Drop as List, Form, REPEATS, Repeat};
 
 const PAD: i32 = 24;
 const FIELD_H: i32 = size::FIELD_HEIGHT;
@@ -117,7 +117,10 @@ fn card(p: &mut Painter, e: &Picked) {
     let when = view::when_text(app, e.event.all_day, e.start, e.end);
     let mut rows: Vec<(Icon, String)> = alloc::vec![(icons::CLOCK, when)];
     if e.series() {
-        rows.push((icons::REFRESH_CW, String::from(repeat_text(p, crate::form::repeat_of(&e.event)))));
+        rows.push((
+            icons::REFRESH_CW,
+            String::from(repeat_text(p, foddi_calendar::form::repeat_of(&e.event))),
+        ));
     }
     if !e.event.location.is_empty() {
         rows.push((icons::MAP_PIN, e.event.location.clone()));
@@ -136,8 +139,7 @@ fn card(p: &mut Painter, e: &Picked) {
         rows.push((icons::FILE_TEXT, notes));
     }
     if let Some(c) = calendar.filter(|c| !c.writable()) {
-        let key =
-            if c.account == 0 { "calendar.damaged" } else { "calendar.read_only" };
+        let key = if c.account == 0 { "calendar.damaged" } else { "calendar.read_only" };
         rows.push((icons::LOCK, String::from(p.tr(key))));
     }
     let name = if e.event.title.is_empty() { p.tr("calendar.untitled") } else { &e.event.title };
@@ -260,8 +262,17 @@ fn form(p: &mut Painter, form: &Form) {
     // changed from one of its days.
     let single = form.editing.as_ref().is_some_and(|e| e.only.is_some())
         || (form.editing.is_some() && kind == Some(Kind::Microsoft));
-    let h = 2 * PAD + 36 + 44 + 34 + 60 + 60 + 60 + 100 + guests_h
-        + problem_height(p, inner) + BUTTON_H;
+    let h = 2 * PAD
+        + 36
+        + 44
+        + 34
+        + 60
+        + 60
+        + 60
+        + 100
+        + guests_h
+        + problem_height(p, inner)
+        + BUTTON_H;
     let r = panel(p, w, h);
     let t = p.tr(if form.editing.is_some() { "calendar.form.edit" } else { "calendar.form.new" });
     title(p, r, t);
@@ -400,9 +411,7 @@ fn list(p: &mut Painter, form: &Form, l: List, at: Rect) {
             .iter()
             .map(|r| (String::from(repeat_text(p, *r)), None, *r == form.repeat))
             .collect(),
-        List::Alarm => {
-            ALARMS.iter().map(|a| (alarm_text(p, *a), None, *a == form.alarm)).collect()
-        }
+        List::Alarm => ALARMS.iter().map(|a| (alarm_text(p, *a), None, *a == form.alarm)).collect(),
         _ => {
             let good = app.store.calendars.iter().filter(|c| c.writable());
             good.map(|c| {
@@ -450,10 +459,13 @@ fn popup(p: &mut Painter, r: Rect) {
     p.c.drop_shadow(r, size::MENU_RADIUS, 16, 6, color::shadow(), color::shadow_alpha());
     ui::menu_background(p.c, r);
     // Between the rows nothing happens; what is below is covered.
-    p.hit(r, Target::Open(p.app.dialog.as_ref().map_or(List::Repeat, |d| match d {
-        Dialog::Form(f) => f.open.unwrap_or(List::Repeat),
-        _ => List::Repeat,
-    })));
+    p.hit(
+        r,
+        Target::Open(p.app.dialog.as_ref().map_or(List::Repeat, |d| match d {
+            Dialog::Form(f) => f.open.unwrap_or(List::Repeat),
+            _ => List::Repeat,
+        })),
+    );
 }
 
 fn service_name(p: &Painter, s: Service) -> &'static str {
@@ -530,8 +542,14 @@ fn connect(p: &mut Painter, c: &Connecting) {
         _ => &[(Field::Address, "calendar.connect.address", "https://")],
     };
     let how_h = lines(p, &how, inner) + 12;
-    let h = 2 * PAD + 36 + how_h + fields.len() as i32 * 62 + lines(p, kept, inner) + 14
-        + problem_height(p, inner) + BUTTON_H;
+    let h = 2 * PAD
+        + 36
+        + how_h
+        + fields.len() as i32 * 62
+        + lines(p, kept, inner)
+        + 14
+        + problem_height(p, inner)
+        + BUTTON_H;
     let r = panel(p, w, h);
     let t = service_name(p, c.service);
     title(p, r, t);
@@ -560,8 +578,16 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let inner = w - 2 * PAD;
     let how = p.tr("calendar.code.how");
     let company = p.tr("calendar.code.company");
-    let h = 2 * PAD + 36 + lines(p, how, inner) + 12 + 172 + 12 + lines(p, company, inner)
-        + 12 + problem_height(p, inner) + BUTTON_H;
+    let h = 2 * PAD
+        + 36
+        + lines(p, how, inner)
+        + 12
+        + 172
+        + 12
+        + lines(p, company, inner)
+        + 12
+        + problem_height(p, inner)
+        + BUTTON_H;
     let r = panel(p, w, h);
     let t = service_name(p, Service::Microsoft);
     title(p, r, t);
@@ -606,10 +632,11 @@ fn import(p: &mut Painter, files: &[Found]) {
     let f = p.f;
     let w = 520;
     let inner = w - 2 * PAD;
-    let about = p.tr(if files.is_empty() { "calendar.import.none" } else { "calendar.import.pick" });
+    let about =
+        p.tr(if files.is_empty() { "calendar.import.none" } else { "calendar.import.pick" });
     let shown = files.len().min(10);
-    let h = 2 * PAD + 36 + lines(p, about, inner) + 10 + shown as i32 * 36
-        + problem_height(p, inner);
+    let h =
+        2 * PAD + 36 + lines(p, about, inner) + 10 + shown as i32 * 36 + problem_height(p, inner);
     let r = panel(p, w, h);
     let t = p.tr("calendar.import.title");
     title(p, r, t);

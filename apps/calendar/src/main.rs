@@ -22,12 +22,12 @@
 extern crate alloc;
 
 mod dialogs;
-mod form;
 mod secrets;
 mod store;
 mod view;
 mod work;
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -44,7 +44,7 @@ use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle};
 use libfoddi::{println, syscall};
 
-use form::{Drop as List, Form};
+use foddi_calendar::form::{self, Drop as List, Form};
 use secrets::Secrets;
 use store::{Account, Cal, Kind, Store};
 use work::{Change, Done, Job, Login};
@@ -185,7 +185,7 @@ pub struct Shown {
 #[derive(Clone)]
 pub struct Picked {
     pub calendar: u32,
-    pub event: Event,
+    pub event: Box<Event>,
     pub start: i64,
     pub end: i64,
     pub own: i64,
@@ -211,15 +211,27 @@ pub struct Connecting {
 pub enum Dialog {
     Card(Picked),
     /// Only this one, or the whole series?
-    Which { of: Picked, delete: bool },
-    Form(alloc::boxed::Box<Form>),
+    Which {
+        of: Picked,
+        delete: bool,
+    },
+    Form(Box<Form>),
     /// The services to choose from.
     Add,
     Connect(Connecting),
     /// Waiting for the user to type the code on Microsoft's page.
-    Code { again: Option<u32>, url: String, code: String, qr: Option<QrCode> },
+    Code {
+        again: Option<u32>,
+        url: String,
+        code: String,
+        qr: Option<Box<QrCode>>,
+    },
     Import(Vec<Found>),
-    Calendar { id: u32, name: String, sure: bool },
+    Calendar {
+        id: u32,
+        name: String,
+        sure: bool,
+    },
 }
 
 /// A calendar file on a disk.
@@ -285,7 +297,7 @@ pub struct Layout {
 
 enum After {
     Put { calendar: u32, events: Vec<Event> },
-    Delete { calendar: u32, event: Event },
+    Delete { calendar: u32, uid: String },
 }
 
 /// The six weeks around a month, from a Monday.
@@ -465,7 +477,7 @@ impl App {
     }
 
     fn open_form(&mut self, f: Form) {
-        self.open(Dialog::Form(alloc::boxed::Box::new(f)));
+        self.open(Dialog::Form(Box::new(f)));
         self.focus = Some(Field::Title);
     }
 
@@ -604,8 +616,7 @@ impl App {
             again: Some(id),
             busy: false,
         }));
-        self.focus =
-            Some(if a.kind == Kind::Link { Field::Address } else { Field::Password });
+        self.focus = Some(if a.kind == Kind::Link { Field::Address } else { Field::Password });
     }
 
     /// The calendars of the account being connected arrived.
@@ -647,13 +658,8 @@ impl App {
         println!("calendar: account connected, {count} calendars");
         self.store.save();
         self.close_dialog();
-        let ids: Vec<u32> = self
-            .store
-            .calendars
-            .iter()
-            .filter(|c| c.account == account)
-            .map(|c| c.id)
-            .collect();
+        let ids: Vec<u32> =
+            self.store.calendars.iter().filter(|c| c.account == account).map(|c| c.id).collect();
         ids.into_iter().for_each(|id| self.sync_one(id));
         self.recompute();
     }
@@ -663,7 +669,7 @@ impl App {
         match d {
             Done::Code { url, code } => {
                 if let Some(Dialog::Code { url: u, code: c, qr, .. }) = &mut self.dialog {
-                    *qr = QrCode::encode(url.as_bytes());
+                    *qr = QrCode::encode(url.as_bytes()).map(Box::new);
                     (*u, *c) = (url, code);
                     println!("calendar: a sign-in code is shown");
                 }
@@ -752,9 +758,9 @@ impl App {
                 println!("calendar: change saved online in calendar {calendar}");
                 match after {
                     Some(After::Put { calendar, events }) => self.put_here(calendar, events),
-                    Some(After::Delete { calendar, event }) => {
+                    Some(After::Delete { calendar, uid }) => {
                         if let Some(c) = self.store.calendar_mut(calendar) {
-                            c.data.remove(&event.uid);
+                            c.data.remove(&uid);
                             self.changed(calendar);
                         }
                     }
@@ -814,7 +820,7 @@ impl App {
     }
 
     /// Saves the parts of an event, online first when its calendar is.
-    fn put(&mut self, calendar: u32, events: Vec<Event>, old: Option<Event>) {
+    fn put(&mut self, calendar: u32, events: Vec<Event>, old: Option<Box<Event>>) {
         // One change at a time.
         if self.saving || self.after.is_some() {
             return;
@@ -852,7 +858,7 @@ impl App {
                 return;
             }
         };
-        let (calendar, old) = (f.calendar, f.editing.as_ref().map(|e| e.old.clone()));
+        let (calendar, old) = (f.calendar, f.editing.as_ref().map(|e| Box::new(e.old.clone())));
         let Some(c) = self.store.calendar(calendar) else { return };
         let events = form::resource(&c.data, &new, &self.zone);
         self.put(calendar, events, old);
@@ -896,7 +902,7 @@ impl App {
             }
             Ok(Some((login, remote))) => {
                 self.saving = true;
-                self.after = Some(After::Delete { calendar: p.calendar, event: p.event.clone() });
+                self.after = Some(After::Delete { calendar: p.calendar, uid: p.event.uid.clone() });
                 let change = Change::Delete(p.event);
                 work::ask(Job::Save { login, calendar: p.calendar, remote, change });
             }
@@ -956,10 +962,11 @@ impl App {
             None => {
                 let name = file.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or(name);
                 // The same calendar exported again is brought up to date.
-                let old =
-                    self.store.calendars.iter().find(|c| {
-                        c.account == 0 && c.writable() && c.name == store::clean(&name)
-                    });
+                let old = self
+                    .store
+                    .calendars
+                    .iter()
+                    .find(|c| c.account == 0 && c.writable() && c.name == store::clean(&name));
                 match old {
                     Some(c) => c.id,
                     None => self.new_calendar(&name),
@@ -1214,11 +1221,7 @@ impl App {
             Target::Mode(m) => self.set_mode(m),
             Target::New => {
                 let slot = form::next_slot(self.wall());
-                let at = if self.day == self.today() {
-                    slot
-                } else {
-                    self.day * DAY + 9 * 3600
-                };
+                let at = if self.day == self.today() { slot } else { self.day * DAY + 9 * 3600 };
                 self.new_event(at, false);
             }
             Target::MiniPrev => {
@@ -1257,7 +1260,7 @@ impl App {
                 let Some(s) = self.shown.get(i).cloned() else { return };
                 let event =
                     self.store.calendar(s.calendar).and_then(|c| c.data.events.get(s.event));
-                if let Some(event) = event.cloned() {
+                if let Some(event) = event.cloned().map(Box::new) {
                     self.open(Dialog::Card(Picked {
                         calendar: s.calendar,
                         event,
@@ -1325,8 +1328,7 @@ impl App {
                     again: None,
                     busy: false,
                 }));
-                self.focus =
-                    Some(if s == Service::ICloud { Field::User } else { Field::Address });
+                self.focus = Some(if s == Service::ICloud { Field::User } else { Field::Address });
             }
             Target::SignIn => self.sign_in(None),
             Target::Connect => self.connect(),

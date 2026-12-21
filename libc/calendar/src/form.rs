@@ -4,7 +4,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use foddi_calendar::{Calendar, DAY, Event, Freq, Rule, Tz, zone_from_utc};
+use crate::{Calendar, DAY, Event, Freq, Rule, Tz, zone_from_utc};
 use foddi_locale::time::{Zone, weekday};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -21,17 +21,8 @@ pub enum Repeat {
 pub const REPEATS: [Repeat; 5] =
     [Repeat::Never, Repeat::Daily, Repeat::Weekly, Repeat::Monthly, Repeat::Yearly];
 /// Minutes before the start.
-pub const ALARMS: [Option<i32>; 9] = [
-    None,
-    Some(0),
-    Some(5),
-    Some(10),
-    Some(15),
-    Some(30),
-    Some(60),
-    Some(120),
-    Some(24 * 60),
-];
+pub const ALARMS: [Option<i32>; 9] =
+    [None, Some(0), Some(5), Some(10), Some(15), Some(30), Some(60), Some(120), Some(24 * 60)];
 
 /// The list a field of the form opens.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -146,7 +137,8 @@ impl Form {
         f.location = e.location.clone();
         f.notes = e.notes.clone();
         // A whole day ends at the midnight after it.
-        f.end_day = if e.all_day { (t - 1).div_euclid(DAY).max(f.start_day) } else { t.div_euclid(DAY) };
+        f.end_day =
+            if e.all_day { (t - 1).div_euclid(DAY).max(f.start_day) } else { t.div_euclid(DAY) };
         if !e.all_day {
             f.end_time = time_text(t);
         }
@@ -204,9 +196,9 @@ impl Form {
             .editing
             .as_ref()
             .and_then(|ed| Form::edit(&ed.old, ed.only, 0, here).span().ok().map(|s| (s, ed)));
-        let same = before.as_ref().is_some_and(|(s, ed)| {
-            *s == (start, end) && ed.old.all_day == self.all_day
-        });
+        let same = before
+            .as_ref()
+            .is_some_and(|(s, ed)| *s == (start, end) && ed.old.all_day == self.all_day);
         if !same {
             if let Some(((old, _), _)) = before
                 && e.rule.is_some()
@@ -219,7 +211,10 @@ impl Form {
         }
         match self.repeat {
             Repeat::Other => {}
-            r if self.editing.as_ref().is_some_and(|ed| ed.only.is_none() && repeat_of(&ed.old) == r) => {}
+            r if self
+                .editing
+                .as_ref()
+                .is_some_and(|ed| ed.only.is_none() && repeat_of(&ed.old) == r) => {}
             r => {
                 e.rule = rule_of(r);
                 e.except.clear();
@@ -278,9 +273,9 @@ pub fn repeat_of(e: &Event) -> Repeat {
 /// file. The series, if any, comes first.
 pub fn resource(have: &Calendar, new: &Event, here: &Zone) -> Vec<Event> {
     let key = |e: &Event| {
-        e.instead_of.as_ref().map(|(t, tz)| {
-            if e.all_day { t.div_euclid(DAY) * DAY } else { tz.to_utc(*t, here) }
-        })
+        e.instead_of
+            .as_ref()
+            .map(|(t, tz)| if e.all_day { t.div_euclid(DAY) * DAY } else { tz.to_utc(*t, here) })
     };
     let mut all: Vec<Event> =
         have.resource(&new.uid).filter(|e| key(e) != key(new)).cloned().collect();
@@ -305,4 +300,131 @@ pub fn resource(have: &Calendar, new: &Event, here: &Zone) -> Vec<Event> {
 /// The next half hour from now, for a new event.
 pub fn next_slot(now_wall: i64) -> i64 {
     (now_wall + 1800 - 1).div_euclid(1800) * 1800
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alloc::string::ToString;
+    use alloc::vec;
+    use foddi_locale::time::days_from_civil;
+
+    fn at(y: i64, m: u32, d: u32, h: i64) -> i64 {
+        days_from_civil(y, m, d) * DAY + h * 3600
+    }
+
+    fn rome() -> Zone {
+        Zone::by_name("Europe/Rome").unwrap()
+    }
+
+    #[test]
+    fn times_as_people_type_them() {
+        for (s, t) in [
+            ("9", 9 * 3600),
+            ("930", 9 * 3600 + 1800),
+            ("15:05", 15 * 3600 + 300),
+            ("15.30", 15 * 3600 + 1800),
+            (" 3pm ", 15 * 3600),
+            ("12am", 0),
+            ("12:15 PM", 12 * 3600 + 900),
+        ] {
+            assert_eq!(parse_time(s), Some(t), "{s}");
+        }
+        for s in ["", "24", "9:5", "9:60", "13pm", "0am", "-1", "+9", "a", "1234:00", "è", "9è"] {
+            assert_eq!(parse_time(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn a_new_event() {
+        let here = rome();
+        let mut f = Form::new(at(2026, 12, 21, 15), false, 1);
+        f.title = " Dentist ".to_string();
+        let e = f.event(|| "u".to_string(), &here).unwrap();
+        assert_eq!((e.title.as_str(), e.uid.as_str()), ("Dentist", "u"));
+        assert_eq!((e.start, e.end), (at(2026, 12, 21, 15), at(2026, 12, 21, 16)));
+        f.end_time = "14".to_string();
+        assert_eq!(f.event(String::new, &here), Err(Problem::Order));
+        f.end_time = "x".to_string();
+        assert_eq!(f.event(String::new, &here), Err(Problem::Time));
+        // The last day of whole days is included.
+        f.all_day = true;
+        f.end_day += 1;
+        let e = f.event(String::new, &here).unwrap();
+        assert_eq!((e.end - e.start, e.all_day), (2 * DAY, true));
+        assert_eq!(Form::edit(&e, None, 1, &here).end_day, f.end_day);
+    }
+
+    fn weekly() -> Event {
+        // Mondays at 10 in Rome.
+        Event {
+            uid: "w".to_string(),
+            start: at(2026, 12, 21, 10),
+            end: at(2026, 12, 21, 11),
+            tz: Tz::Zone(rome()),
+            rule: Some(Rule::new(Freq::Weekly)),
+            except: vec![(at(2026, 12, 28, 10), Tz::Zone(rome()))],
+            ..Event::default()
+        }
+    }
+
+    #[test]
+    fn a_new_title_changes_nothing_else() {
+        let here = Zone::by_name("Europe/London").unwrap();
+        let old = weekly();
+        let mut f = Form::edit(&old, None, 1, &here);
+        assert_eq!(f.start_time, "09:00");
+        f.title = "New".to_string();
+        let e = f.event(String::new, &here).unwrap();
+        let same = Event { title: "New".to_string(), sequence: 1, ..old };
+        assert_eq!(e, same);
+    }
+
+    #[test]
+    fn a_moved_series_takes_its_exceptions_along() {
+        let here = rome();
+        let mut f = Form::edit(&weekly(), None, 1, &here);
+        f.set_start_day(f.start_day + 1);
+        f.start_time = "12".to_string();
+        f.end_time = "13".to_string();
+        let e = f.event(String::new, &here).unwrap();
+        let c = Calendar { events: vec![e] };
+        let days: Vec<i64> = c
+            .occurrences(at(2026, 12, 20, 0), at(2027, 1, 10, 0), &here)
+            .iter()
+            .map(|o| o.start)
+            .collect();
+        assert_eq!(days, [at(2026, 12, 22, 12), at(2027, 1, 5, 12)]);
+    }
+
+    #[test]
+    fn one_day_of_a_series() {
+        let here = rome();
+        let mut c = Calendar { events: vec![weekly()] };
+        let own = at(2027, 1, 4, 10);
+        let mut f = Form::edit(&c.events[0], Some(own), 1, &here);
+        f.start_time = "16".to_string();
+        f.end_time = "17".to_string();
+        let e = f.event(String::new, &here).unwrap();
+        c.events = resource(&c, &e, &here);
+        assert_eq!(c.events.len(), 2);
+        assert!(c.events[0].rule.is_some());
+        let starts = |c: &Calendar| -> Vec<i64> {
+            let all = c.occurrences(at(2026, 12, 20, 0), at(2027, 1, 12, 0), &here);
+            all.iter().map(|o| o.start).collect()
+        };
+        assert_eq!(starts(&c), [at(2026, 12, 21, 10), at(2027, 1, 4, 16), at(2027, 1, 11, 10)]);
+        // Changing that day again keeps one copy of it.
+        let mut f = Form::edit(&c.events[1], None, 1, &here);
+        f.title = "Again".to_string();
+        let e = f.event(String::new, &here).unwrap();
+        c.events = resource(&c, &e, &here);
+        assert_eq!((c.events.len(), c.events[1].title.as_str()), (2, "Again"));
+        // The series no longer repeats: the changed day goes with it.
+        let mut f = Form::edit(&c.events[0], None, 1, &here);
+        f.repeat = Repeat::Never;
+        let e = f.event(String::new, &here).unwrap();
+        c.events = resource(&c, &e, &here);
+        assert_eq!(starts(&c), [at(2026, 12, 21, 10)]);
+    }
 }

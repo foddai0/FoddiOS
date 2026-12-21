@@ -13,8 +13,8 @@ use foddi_gfx::{Canvas, Color, Font, Rect, icons};
 use foddi_locale::time::{civil_from_days, weekday};
 use foddi_locale::tr_dyn;
 
-use crate::form::time_text;
 use crate::{App, Field, Layout, Mode, Shown, Target, dialogs, month_start};
+use foddi_calendar::form::time_text;
 
 pub const TOP_H: i32 = 60;
 pub const SIDE_W: i32 = 244;
@@ -319,7 +319,12 @@ impl Painter<'_, '_> {
         let modes = [Mode::Day, Mode::Week, Mode::Month];
         let seg = Rect::new(app.w - 16 - 264, y, 264, h);
         let title = self.title();
-        self.text(&f.semibold18, Rect::new(x, 0, seg.x - x - 12, TOP_H), &title, color::foreground());
+        self.text(
+            &f.semibold18,
+            Rect::new(x, 0, seg.x - x - 12, TOP_H),
+            &title,
+            color::foreground(),
+        );
         let labels = ["calendar.day", "calendar.week", "calendar.month"].map(|k| self.tr(k));
         let at = modes.iter().position(|m| *m == app.mode).unwrap_or(0);
         let hover = modes.iter().position(|m| app.hover == Some(Target::Mode(*m)));
@@ -482,11 +487,7 @@ impl Painter<'_, '_> {
         let bar = Rect::new(0, app.h - NOTE_H, SIDE_W - 1, NOTE_H);
         self.c.fill_rect(Rect::new(0, bar.y, bar.w, 1), color::separator());
         let online = !app.store.accounts.is_empty();
-        let text = if app.syncing > 0 {
-            self.tr("calendar.updating")
-        } else {
-            app.note.as_str()
-        };
+        let text = if app.syncing > 0 { self.tr("calendar.updating") } else { app.note.as_str() };
         self.text(
             &f.regular14,
             Rect::new(20, bar.y, bar.w - if online { 60 } else { 32 }, bar.h),
@@ -623,12 +624,7 @@ impl Painter<'_, '_> {
                 let mut buf = [0u8; 64];
                 let n = alloc::format!("{n}");
                 let text = foddi_locale::tr_fmt(app.lang, "calendar.more", &n, &mut buf);
-                self.text(
-                    &f.medium14,
-                    Rect::new(r.x + 6, r.y, r.w - 8, r.h),
-                    text,
-                    color::muted(),
-                );
+                self.text(&f.medium14, Rect::new(r.x + 6, r.y, r.w - 8, r.h), text, color::muted());
                 self.hit(r, Target::DayNumber(start + at));
             }
         }

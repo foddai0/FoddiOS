@@ -1,8 +1,8 @@
 //! The iCalendar text format (RFC 5545): unfolding and folding, content
 //! lines with parameters, escaped text, dates.
 
-use alloc::sync::Arc;
 use alloc::string::String;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::fmt::Write;
 use foddi_locale::time::{Zone, civil_from_days, days_from_civil, month_days};

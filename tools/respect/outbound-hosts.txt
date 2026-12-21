@@ -25,6 +25,9 @@ ntp1.inrim.it          timed      clock synchronisation, only when picked in Set
 time.windows.com       timed      clock synchronisation, only when picked in Settings > Date and time
 api.open-meteo.com     weather    when the Weather app opens and every 30 minutes while it is open; sends the place's coordinates rounded to about 1 km
 geocoding-api.open-meteo.com  weather  when the user searches a place in the Weather app; sends the typed name
+graph.microsoft.com    calendar   only after the user connects a Microsoft account in the Calendar app: when the app opens, every 15 minutes while it is open and when the user changes an event; reads the account's calendars and sends the changes
+login.microsoftonline.com  calendar  only when the user connects a Microsoft account in the Calendar app, and then for a new access token about once an hour while the app is open
+caldav.icloud.com      calendar   only after the user connects iCloud in the Calendar app; Apple then names the account's own server (pNN-caldav.icloud.com), which gets the same requests
 lite.duckduckgo.com    browser    web search, only when the user types words (not an address) in the address field; also a link on the browser's home page
 en.wikipedia.org       browser    a link on the browser's home page, contacted only when the user opens it
 it.wikipedia.org       browser    a link on the browser's home page, contacted only when the user opens it
@@ -33,6 +36,7 @@ gitlab.com             nvgpu      downloads NVIDIA's GSP firmware (NVIDIA's lice
 registry-1.docker.io   oci        library only, used by no service yet: will be contacted when the user pulls a container image without naming a registry; Docker Hub then also sends the client to its token server (auth.docker.io) and a download host
 
 # Names in the code that are not contacted
+apple.com              calendar   part of an XML name (the colour of a CalDAV calendar)
 console.anthropic.com  claude     a link shown in the Claude app to create a key
 docker.io              oci        the default registry name in container image references
 index.docker.io        oci        an alias of docker.io accepted in image references

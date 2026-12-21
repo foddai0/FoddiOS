@@ -2,6 +2,7 @@
 //! saves changes on their servers, one job after the other, while the
 //! window keeps answering.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -10,8 +11,8 @@ use foddi_calendar::caldav::{self, Remote};
 use foddi_calendar::{Calendar, DAY, Error, Event, graph, ics};
 use foddi_online::net::Online;
 use foddi_online::oauth::{self, Access, Poll, Provider, SignIn};
-use foddi_online::worker::{self, Queue};
 use foddi_online::wipe;
+use foddi_online::worker::{self, Queue};
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
 use libfoddi::syscall;
@@ -45,8 +46,11 @@ impl Drop for Login {
 pub enum Change {
     /// The new state of an event with all its parts; the old one for
     /// services that take only what differs.
-    Put { events: Vec<Event>, old: Option<Event> },
-    Delete(Event),
+    Put {
+        events: Vec<Event>,
+        old: Option<Box<Event>>,
+    },
+    Delete(Box<Event>),
 }
 
 pub enum Job {
@@ -55,20 +59,46 @@ pub enum Job {
     /// The calendars of an account.
     Discover(Login),
     /// Brings a calendar up to date.
-    Sync { login: Login, calendar: u32, remote: String, etag: String, have: Vec<Event> },
-    Save { login: Login, calendar: u32, remote: String, change: Change },
+    Sync {
+        login: Login,
+        calendar: u32,
+        remote: String,
+        etag: String,
+        have: Vec<Event>,
+    },
+    Save {
+        login: Login,
+        calendar: u32,
+        remote: String,
+        change: Change,
+    },
 }
 
 pub enum Done {
     /// The page to open and the code to type.
-    Code { url: String, code: String },
+    Code {
+        url: String,
+        code: String,
+    },
     SignedIn(Result<String, Error>),
-    Found { account: u32, result: Result<Vec<Remote>, Error> },
+    Found {
+        account: u32,
+        result: Result<Vec<Remote>, Error>,
+    },
     /// `None` when nothing changed.
-    Synced { calendar: u32, result: Result<Option<(Vec<Event>, String)>, Error> },
-    Saved { calendar: u32, result: Result<(), Error> },
+    Synced {
+        calendar: u32,
+        result: Result<Option<(Vec<Event>, String)>, Error>,
+    },
+    Saved {
+        calendar: u32,
+        result: Result<(), Error>,
+    },
     /// The account's token was replaced.
-    Token { account: u32, token: String },
+    Token {
+        account: u32,
+        token: String,
+    },
 }
 
 static JOBS: Queue<Job> = Queue::new();

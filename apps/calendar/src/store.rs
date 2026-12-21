@@ -349,11 +349,8 @@ pub fn find_files(m: &mut Mount) -> Vec<String> {
             if name.starts_with('.') {
                 continue;
             }
-            let p = if dir.is_empty() {
-                String::from(name)
-            } else {
-                alloc::format!("{dir}/{name}")
-            };
+            let p =
+                if dir.is_empty() { String::from(name) } else { alloc::format!("{dir}/{name}") };
             if e.is_dir {
                 let system = ["FoddiOS", "Windows", "Program Files", "Program Files (x86)"]
                     .iter()

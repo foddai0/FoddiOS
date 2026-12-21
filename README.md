@@ -142,6 +142,14 @@ The Weather app sends Open-Meteo.com only the names you search for, the
 places you save or open, and the area of the map you are looking at (as
 coordinates rounded to about a kilometre); it never looks up where you are. Open-Meteo sees your internet address and, by its own
 policy, keeps request logs for up to 90 days.
+The Calendar app contacts only the calendar servers you add, over an
+encrypted connection, when it opens, every 15 minutes while it is open and
+when you change an event there: your account's service (for Microsoft
+accounts login.microsoftonline.com and graph.microsoft.com, for iCloud
+Apple's CalDAV servers) gets your sign-in, the events you change and your
+internet address, under its own privacy policy. FoddiOS sends your calendars to nobody
+else. The copies on your disk are not encrypted; passwords are never written
+to it.
 If you download a model in the Local models app, FoddiOS fetches it from the
 publisher's repository on Hugging Face (huggingface.co, a US company, and its
 storage servers). Like any web request, Hugging Face sees your internet

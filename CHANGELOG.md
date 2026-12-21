@@ -9,6 +9,12 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Calendar (ADR-0092): a new app with day, week and month views, events
+  with repeats and reminders, import and export of `.ics` files, and
+  several accounts at once: Microsoft (personal and work, in builds
+  registered with Microsoft), iCloud and other CalDAV servers, and
+  published calendars such as Google's private address, which can be read.
+  Reminders show on the desktop also while the app is closed.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
