@@ -19,6 +19,24 @@ release moves it under its version when `develop` is merged into `main`.
   system warning or error, so a diagnosis does not send it to an AI service.
 - Display server: a key event says which key it was, and a window can ask
   for the keys without a key code (F1, F3 to F12, Insert).
+- AI agents for every task (ADR-0064): the chat, the terminal's questions,
+  the storage optimization and the diagnoses each go to the agents you chose
+  in Settings > AI agents, in your order: Claude, OpenAI, Kimi, another
+  compatible service or a model on this computer.
+- Weekly security review (off by default): an AI agent reads the Security
+  Center's and health reports once a week and writes its advice into the
+  day's report. Claude does it as a batch at half the price, deleted as soon
+  as the answer is read.
+- Your own price for an AI service, so its cost shows in "Usage and budget",
+  and a notification when the spending limit stops the system's AI work.
+- The assistant can hand simple work, such as summarizing a file, to a model
+  on this computer; it gets the model's answer, not the file.
+- An API for other programs to the local models, in the OpenAI-compatible
+  form, on this computer only (`http://127.0.0.1:11435/v1`). Off until you
+  turn it on in the Models app.
+- Local models answer faster on processors with AVX2; programs may use AVX.
+- TCP connections between programs of the same computer (127.0.0.1 and ::1),
+  also for Windows programs.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function
@@ -47,6 +65,8 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- The assistant uses Claude Opus 5.6, which requires Anthropic to keep the
+  requests for 30 days; the storage optimization uses Claude Sonnet 5.6.
 - The taskbar floats by default, at the bottom, with soft icons
   (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
   a taskbar style keeps it; one saved before the taskbar settings
