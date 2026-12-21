@@ -2012,10 +2012,11 @@ impl<'a> Desktop<'a> {
                     }
                 }
                 self.arm_clock(d);
-                if let Some(n) = &mut self.notices
-                    && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
-                {
-                    self.draw_bar(d);
+                if let Some(n) = &mut self.notices {
+                    let backup = n.check_backup(&mut self.disk, d, self.fonts, self.lang);
+                    if n.check_budget(&mut self.disk, d, self.fonts, self.lang) || backup {
+                        self.draw_bar(d);
+                    }
                 }
             }
             if bits & TIMER_WALL != 0 {

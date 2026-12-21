@@ -11,3 +11,4 @@ foddi-gfx = { path = "../../../libc/gfx" }
 foddi-locale = { path = "../../../libc/locale" }
 foddi-keymap = { path = "../../../libc/keymap" }
 foddi-winapps = { path = "../../../libc/winapps" }
+foddi-events = { path = "../../../libc/events" }

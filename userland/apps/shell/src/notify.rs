@@ -6,7 +6,9 @@
 //! bit on the shell's display notification; the shell then asks them for
 //! their state and turns what changed into a notification. Once a minute
 //! the shell also reads how the last backup went (the state file `backupd`
-//! writes after each run, ADR-0058) and tells a failed run once.
+//! writes after each run, ADR-0058) and tells a failed run once, and
+//! whether the user's spending limit stopped the system's AI work (the file
+//! `claude-d` writes then, ADR-0064).
 //!
 //! A new notification shows as a card (a toast) above the right end of the
 //! taskbar. A click on the card opens Settings; its × closes it. Every
@@ -43,6 +45,8 @@ const LIST_H: i32 = HEADER_H + KEEP as i32 * ROW_H + 8;
 /// backupd's plan and the state of its last run (ADR-0058).
 const BACKUP_PLAN: &str = "FoddiOS/backup/plan";
 const BACKUP_STATE: &str = "FoddiOS/backup/state";
+/// Which spending limit stopped the system's AI work, and since which day.
+const BUDGET_STOP: &str = "FoddiOS/ai-budget-stop";
 
 /// What a notification is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -57,6 +61,9 @@ pub enum Kind {
     UpdateReady(Short),
     /// The last backup run failed (or reached none of its destinations).
     BackupFailed,
+    /// The limit the user set stopped the system's AI work: until tomorrow,
+    /// or (true) until next month.
+    BudgetStopped(bool),
 }
 
 /// A short name (a version) that fits in a notification.
@@ -94,16 +101,20 @@ impl Kind {
     fn accent(self) -> Color {
         match self {
             Kind::DiskFailing(_) => color::danger(),
-            Kind::DiskAttention(_) | Kind::UpdateFailed | Kind::BackupFailed => color::warning(),
+            Kind::DiskAttention(_)
+            | Kind::UpdateFailed
+            | Kind::BackupFailed
+            | Kind::BudgetStopped(_) => color::warning(),
             Kind::UpdateReady(_) => color::primary(),
         }
     }
 
     fn glyph(self) -> Icon {
         match self {
-            Kind::DiskFailing(_) | Kind::DiskAttention(_) | Kind::BackupFailed => {
-                icons::CIRCLE_ALERT
-            }
+            Kind::DiskFailing(_)
+            | Kind::DiskAttention(_)
+            | Kind::BackupFailed
+            | Kind::BudgetStopped(_) => icons::CIRCLE_ALERT,
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
         }
     }
@@ -131,6 +142,12 @@ impl Kind {
             Kind::BackupFailed => {
                 (tr(lang, "notice.backup.failed"), tr(lang, "notice.backup.failed.text"))
             }
+            Kind::BudgetStopped(false) => {
+                (tr(lang, "notice.budget"), tr(lang, "notice.budget.day.text"))
+            }
+            Kind::BudgetStopped(true) => {
+                (tr(lang, "notice.budget"), tr(lang, "notice.budget.month.text"))
+            }
         }
     }
 
@@ -143,6 +160,7 @@ impl Kind {
             Kind::UpdateFailed => ("update check failed", "", ""),
             Kind::UpdateReady(_) => ("update ready", "", ""),
             Kind::BackupFailed => ("the last backup failed", "", ""),
+            Kind::BudgetStopped(_) => ("AI budget used up", "", ""),
         };
         let mut len = 0;
         for part in [head, arg, tail] {
@@ -190,6 +208,8 @@ pub struct Center {
     update_state: Option<update::State>,
     /// The end time of the failed backup run already told.
     backup_told: u64,
+    /// The AI spending stop already told: monthly or daily, and its day.
+    budget_told: (bool, i64),
     hover_clear: bool,
     /// Uptime (ms) when a click outside closed the list: a click on the
     /// bell closes it this way, and must not open it again.
@@ -246,6 +266,7 @@ impl Center {
             told: (0, 0),
             update_state: None,
             backup_told: 0,
+            budget_told: (false, 0),
             hover_clear: false,
             dismissed_ms: 0,
         })
@@ -353,6 +374,36 @@ impl Center {
         }
         self.backup_told = last;
         self.push(d, f, lang, Kind::BackupFailed);
+        true
+    }
+
+    /// Reads whether the user's spending limit stopped the system's AI work
+    /// today or this month, and tells it once; returns true when the list
+    /// changed.
+    pub fn check_budget(
+        &mut self,
+        disk: &mut Option<Mount>,
+        d: &Display,
+        f: &Fonts,
+        lang: Lang,
+    ) -> bool {
+        let Some(m) = disk.as_mut() else { return false };
+        let mut buf = [0u8; 64];
+        let n = m.read_file(BUDGET_STOP, &mut buf).unwrap_or(0);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let field =
+            |name: &str| text.split_whitespace().find_map(|w| w.strip_prefix(name)).unwrap_or("");
+        let monthly = field("stopped=") == "monthly";
+        let since = field("since=").parse::<i64>().unwrap_or(0);
+        // A stop of an earlier day or month is over.
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+        let first = if monthly { 1 } else { t.day };
+        let current = foddi_events::day_number(t.year as u32, t.month, first);
+        if since == 0 || since != current || self.budget_told == (monthly, since) {
+            return false;
+        }
+        self.budget_told = (monthly, since);
+        self.push(d, f, lang, Kind::BudgetStopped(monthly));
         true
     }
 

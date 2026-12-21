@@ -9,7 +9,9 @@
 //! saved key the app shows the "Connect Claude" screen: a QR code that
 //! opens the API keys page of the Anthropic console on a phone, and a field
 //! for the key. Then it shows the chat: answers stream in piece by piece,
-//! with a note while Claude searches the web.
+//! with a note while Claude searches the web. When the user gave the chat
+//! to another agent in Settings, the chat shows its name instead, and works
+//! without a Claude key.
 
 #![no_std]
 #![no_main]
@@ -170,6 +172,9 @@ struct App<'f> {
     /// The window (taken out while it is drawn).
     win: Option<Surface>,
     screen: Screen,
+    /// Who answers: Claude, or another agent the user chose for the chat
+    /// (ADR-0064).
+    agent: Option<AgentName>,
     hover: Option<Target>,
     pressed: Option<Target>,
     caret: bool,
@@ -220,6 +225,7 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_SYSTEM_HEALTH, _) => "claude.action.system_health",
         (ACTION_SECURITY_STATUS, _) => "claude.action.security_status",
         (ACTION_BACKUP_STATUS, _) => "claude.action.backup_status",
+        (ACTION_LOCAL_MODEL, _) => "claude.action.local_model",
         (ACTION_NETWORK_DEVICES, _) => "claude.action.network_devices",
         (ACTION_NAME_DEVICE, _) => "claude.action.name_device",
         _ => "claude.action.other",
@@ -306,6 +312,25 @@ mod chat_layout {
 }
 
 impl<'f> App<'f> {
+    fn is_claude(&self) -> bool {
+        self.agent.is_none_or(|a| a.kind == AGENT_CLAUDE)
+    }
+
+    /// The name of who answers.
+    fn who(&self) -> &str {
+        match &self.agent {
+            Some(a) => a.as_str(),
+            None => "Claude",
+        }
+    }
+
+    /// Asks claude-d who answers now, and shows the chat or, when nobody
+    /// is ready, the screen that connects Claude.
+    fn find_agent(&mut self) {
+        self.agent = self.claude.chat_agent().ok().flatten();
+        self.screen = if self.agent.is_some() { Screen::Chat } else { Screen::Connect };
+    }
+
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
         let hit = |r: Rect, t: Target| r.contains(x, y).then_some(t);
         match self.screen {
@@ -320,8 +345,10 @@ impl<'f> App<'f> {
                 hit(chat_layout::field(), Target::Field)
                     .or_else(|| hit(chat_layout::send(), Target::Send))
                     .or_else(|| hit(chat_layout::web(), Target::WebSearch))
+                    .filter(|&t| t != Target::WebSearch || self.is_claude())
                     .or_else(|| hit(new, Target::NewChat))
                     .or_else(|| hit(disconnect, Target::Disconnect))
+                    .filter(|&t| t != Target::Disconnect || self.is_claude())
             }
         }
     }
@@ -377,7 +404,7 @@ impl<'f> App<'f> {
                 );
                 self.key_unsaved = !saved;
                 self.key.clear();
-                self.screen = Screen::Chat;
+                self.find_agent();
                 KeyStatus::None
             }
             Err(EACCES) => KeyStatus::Refused,
@@ -399,7 +426,7 @@ impl<'f> App<'f> {
         println!("claude: disconnected");
         self.chat.clear();
         self.input.clear();
-        self.screen = Screen::Connect;
+        self.find_agent();
         self.present(d);
     }
 
@@ -420,16 +447,23 @@ impl<'f> App<'f> {
         let asked = self.claude.ask(&turns[..n], self.web_search);
         println!("claude: asked ({} turns)", n);
         match asked {
-            Ok(()) => self.stream(d),
+            Ok(agent) => {
+                if self.agent != Some(agent) {
+                    println!("claude: {} answers", agent.as_str());
+                }
+                self.agent = Some(agent);
+                self.stream(d);
+            }
             Err(e) => {
                 let note = match e {
                     EACCES => tr(self.lang, "claude.error.key"),
-                    ENOENT => tr(self.lang, "claude.error.key"),
+                    ENOENT => tr(self.lang, "claude.error.none"),
                     ENODEV => tr(self.lang, "claude.key.no_network"),
                     _ => tr(self.lang, "claude.error.network"),
                 };
                 println!("claude: cannot ask: error {e}");
-                self.chat.fail(note);
+                let note = fill(note, self.who(), "");
+                self.chat.fail(note.as_str());
                 self.busy = Busy::Idle;
                 self.present(d);
             }
@@ -449,6 +483,8 @@ impl<'f> App<'f> {
             }
             let piece = self.claude.next();
             let done = match piece {
+                // A local model still reading the question.
+                Ok(Piece::Text("")) => false,
                 Ok(Piece::Text(t)) => {
                     self.chat.append(t);
                     self.busy = Busy::Writing;
@@ -461,7 +497,8 @@ impl<'f> App<'f> {
                 }
                 Ok(Piece::Done(stop)) => {
                     if stop == STOP_REFUSAL {
-                        self.chat.fail(tr(self.lang, "claude.refused"));
+                        let note = fill(tr(self.lang, "claude.refused"), self.who(), "");
+                        self.chat.fail(note.as_str());
                     } else if stop == STOP_MAX_TOKENS {
                         self.chat.note(tr(self.lang, "claude.cut"));
                     }
@@ -518,17 +555,20 @@ impl<'f> App<'f> {
                 }
                 // Only optimization sessions get tool calls to run.
                 Ok(Piece::Tool(..)) => {
-                    self.chat.fail(tr(self.lang, "claude.error.api"));
+                    let note = fill(tr(self.lang, "claude.error.api"), self.who(), "");
+                    self.chat.fail(note.as_str());
                     true
                 }
                 Ok(Piece::Error(t)) => {
                     println!("claude: the API reported an error: {t}");
-                    self.chat.fail(tr(self.lang, "claude.error.api"));
+                    let note = fill(tr(self.lang, "claude.error.api"), self.who(), "");
+                    self.chat.fail(note.as_str());
                     true
                 }
                 Err(e) => {
                     println!("claude: answer broken off: error {e}");
-                    self.chat.fail(tr(self.lang, "claude.error.network"));
+                    let note = fill(tr(self.lang, "claude.error.network"), self.who(), "");
+                    self.chat.fail(note.as_str());
                     true
                 }
             };
@@ -697,18 +737,21 @@ impl<'f> App<'f> {
 
 // ---- the Connect screen ---------------------------------------------------
 
-/// Claude's mark: an indigo disc with a "C".
-fn mark(c: &mut Canvas, f: &Fonts, x: i32, y: i32, d: i32) {
+/// The assistant's mark: an indigo disc with the first letter of its name.
+fn mark(c: &mut Canvas, f: &Fonts, who: &str, x: i32, y: i32, d: i32) {
     c.fill_circle(x + d / 2, y + d / 2, d / 2, CLAUDE);
     let font = if d >= 40 { &f.medium20 } else { &f.medium14 };
-    let gw = font.width("C");
-    font.draw_centered_v(c, x + (d - gw) / 2, y, d, "C", color::on_tile());
+    let mut utf8 = [0u8; 4];
+    let letter = who.chars().next().unwrap_or('?').to_ascii_uppercase();
+    let letter: &str = letter.encode_utf8(&mut utf8);
+    let gw = font.width(letter);
+    font.draw_centered_v(c, x + (d - gw) / 2, y, d, letter, color::on_tile());
 }
 
 fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
     use connect_layout::*;
     let lang = app.lang;
-    mark(c, f, PAD, HEADER_Y, 48);
+    mark(c, f, "Claude", PAD, HEADER_Y, 48);
     f.medium20.draw(
         c,
         PAD + 64,
@@ -827,8 +870,9 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     let old = c.set_clip(list());
     if app.chat.is_empty() {
         let cy = list().y + list().h / 2 - 50;
-        mark(c, f, (win_w() - 56) / 2, cy - 56, 56);
-        let title = tr(lang, "claude.empty.title");
+        mark(c, f, app.who(), (win_w() - 56) / 2, cy - 56, 56);
+        let title = fill(tr(lang, "claude.empty.title"), app.who(), "");
+        let title = title.as_str();
         f.medium20.draw(
             c,
             (win_w() - f.medium20.width(title)) / 2,
@@ -857,14 +901,23 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
 
     // Top bar.
     c.fill_rect(Rect::new(0, 0, win_w(), TOP_H), color::canvas());
-    mark(c, f, PAD - 8, (TOP_H - 28) / 2, 28);
-    f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, "Claude", color::foreground());
+    mark(c, f, app.who(), PAD - 8, (TOP_H - 28) / 2, 28);
+    f.semibold16.draw_centered_v(c, PAD + 30, 0, TOP_H, app.who(), color::foreground());
+    if app.agent.is_some_and(|a| a.kind == AGENT_LOCAL) {
+        let x = PAD + 30 + f.semibold16.width(app.who()) + 10;
+        let text = tr(lang, "claude.local");
+        f.regular14.draw_centered_v(c, x, 0, TOP_H, text, color::muted());
+    }
     let (new, disconnect) = top_buttons(f, lang);
     let idle = app.busy == Busy::Idle;
     let s = app.state(Target::NewChat, idle && !app.chat.is_empty());
     ui::button(c, &f.medium14, new, tr(lang, "claude.new"), ButtonKind::Secondary, s);
-    let s = app.state(Target::Disconnect, idle);
-    ui::button(c, &f.medium14, disconnect, tr(lang, "claude.disconnect"), ButtonKind::Secondary, s);
+    // The key behind this button is Claude's; the others are in Settings.
+    if app.is_claude() {
+        let s = app.state(Target::Disconnect, idle);
+        let label = tr(lang, "claude.disconnect");
+        ui::button(c, &f.medium14, disconnect, label, ButtonKind::Secondary, s);
+    }
     c.fill_rect(Rect::new(0, TOP_H - 1, win_w(), 1), color::separator());
 
     // Input row, or the confirmation question.
@@ -890,18 +943,21 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         return;
     }
     let shown = text::tail_that_fits(&f.regular14, app.input.as_str(), field().w - 24);
-    let placeholder = tr(lang, "claude.input.placeholder");
-    ui::text_field(c, &f.regular14, field(), shown, placeholder, true, app.caret);
-    let ty = web().y + (web().h - ui::TOGGLE_H) / 2;
-    ui::toggle(c, web().x, ty, app.web_search, app.state(Target::WebSearch, true));
-    f.regular14.draw_centered_v(
-        c,
-        web().x + ui::TOGGLE_W + 8,
-        web().y,
-        web().h,
-        tr(lang, "claude.web"),
-        color::foreground(),
-    );
+    let placeholder = fill(tr(lang, "claude.input.placeholder"), app.who(), "");
+    ui::text_field(c, &f.regular14, field(), shown, placeholder.as_str(), true, app.caret);
+    // Only Claude can search the web.
+    if app.is_claude() {
+        let ty = web().y + (web().h - ui::TOGGLE_H) / 2;
+        ui::toggle(c, web().x, ty, app.web_search, app.state(Target::WebSearch, true));
+        f.regular14.draw_centered_v(
+            c,
+            web().x + ui::TOGGLE_W + 8,
+            web().y,
+            web().h,
+            tr(lang, "claude.web"),
+            color::foreground(),
+        );
+    }
     let s = app.state(Target::Send, idle && app.input.len > 0);
     ui::button(c, &f.medium14, send(), tr(lang, "claude.send"), ButtonKind::Primary, s);
 }
@@ -962,7 +1018,7 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
             let col = if m.failed { color::danger() } else { color::foreground() };
             // An answer that goes on after an action keeps the mark above.
             if let Some(c) = c.as_deref_mut().filter(|_| !continued) {
-                mark(c, f, PAD, y - 3, 24);
+                mark(c, f, app.who(), PAD, y - 3, 24);
             }
             let text = if m.text.is_empty() { "" } else { m.text };
             text::wrap(body, text, text_w(), |l: Line| {
@@ -981,6 +1037,8 @@ fn layout(f: &Fonts, app: &App, mut c: Option<&mut Canvas>, top: i32) -> i32 {
                     Busy::Thinking => tr(app.lang, "claude.thinking"),
                     _ => "",
                 };
+                let note = fill(note, app.who(), "");
+                let note = note.as_str();
                 if !note.is_empty() {
                     if let Some(c) = c.as_deref_mut() {
                         text::draw(body, c, TEXT_X, ly, note, color::muted());
@@ -1044,6 +1102,7 @@ fn main() -> i32 {
         claude,
         win: Some(win),
         screen: Screen::Connect,
+        agent: None,
         hover: None,
         pressed: None,
         caret: true,
@@ -1060,16 +1119,18 @@ fn main() -> i32 {
         confirm: None,
         decision: None,
     };
-    let connected = app.claude.connected().unwrap_or(false);
-    if connected {
-        app.screen = Screen::Chat;
-    }
+    app.find_agent();
     app.present(&d);
     if let Some(win) = &app.win {
         let _ = d.show(win, true);
     }
     let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
-    println!("claude: ready, {}", if connected { "connected" } else { "not connected yet" });
+    let ready = match &app.agent {
+        Some(a) if a.kind != AGENT_CLAUDE => a.as_str(),
+        Some(_) => "connected",
+        None => "not connected yet",
+    };
+    println!("claude: ready, {ready}");
 
     loop {
         let Ok(bits) = d.wait() else { return 1 };

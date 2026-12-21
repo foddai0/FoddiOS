@@ -560,8 +560,8 @@ def start_usage(request, k):
 
 
 # What FoddiOS must send for each kind of work (ADR-0064): the assistant
-# on Claude Opus 5.5 with the prompt cache, the storage optimization on
-# Claude Sonnet 5.5 at low effort with the cache, a diagnosis on Claude
+# on Claude Opus 5.6 with the prompt cache, the storage optimization on
+# Claude Sonnet 5.6 at low effort with the cache, a diagnosis on Claude
 # Haiku 5.5 at low effort, with a small answer limit, without the cache
 # and without the fallbacks field.
 def bad_request(request, tools):
@@ -575,10 +575,35 @@ def bad_request(request, tools):
               and request.get("max_tokens", 0) <= 2048)
         return None if ok else "diagnosis: wrong model or settings"
     if "trim_volume" in tools:
-        ok = model == "claude-sonnet-5-5" and effort == "low" and cached and request.get("fallbacks") == "default"
+        ok = model == "claude-sonnet-5-6" and effort == "low" and cached and request.get("fallbacks") == "default"
         return None if ok else "optimization: wrong model or settings"
-    ok = model == "claude-opus-5-5" and cached and request.get("fallbacks") == "default"
+    ok = model == "claude-opus-5-6" and cached and request.get("fallbacks") == "default"
     return None if ok else "chat: wrong model or settings"
+
+
+BATCHES = "/v1/messages/batches"
+batches = {}
+REVIEW_TEXT = "Review (stand-in): the computer looks safe. Il computer sembra al sicuro."
+
+
+def bad_review(request):
+    """What is wrong with the batch of the weekly security review: one
+    request on Claude Sonnet 5.6, neither streamed nor with fallbacks, and
+    without the user's name, whole MAC addresses or the network map."""
+    entries = request.get("requests") or []
+    if len(entries) != 1 or not entries[0].get("custom_id"):
+        return "batch: one request expected"
+    params = entries[0].get("params", {})
+    if (params.get("model") != "claude-sonnet-5-6" or "stream" in params or "fallbacks" in params
+            or "tools" in params or "security reviewer" not in str(params.get("system"))):
+        return "review: wrong model or settings"
+    question = str(params["messages"][0]["content"])
+    if len(params["messages"]) != 1 or "FoddiOS security report" not in question \
+            or "FoddiOS health report" not in question or "Recent warnings and errors" not in question:
+        return "review: incomplete question"
+    if "network map" in question or "Valerio" in question or re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question):
+        return "review: personal data in the question"
+    return None
 
 
 class ClaudeHandler(http.server.BaseHTTPRequestHandler):
@@ -607,7 +632,57 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return
-        self.reply_json(200, {"data": [{"type": "model", "id": "claude-opus-5-5"}], "has_more": False})
+        if self.path.startswith(BATCHES + "/"):
+            return self.batch_get(self.path[len(BATCHES) + 1:])
+        self.reply_json(200, {"data": [{"type": "model", "id": "claude-opus-5-6"}], "has_more": False})
+
+    def refuse(self, status, message):
+        self.reply_json(status, {"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+
+    # The Message Batches API, for the weekly security review (ADR-0064):
+    # a batch is still in progress the first time it is asked after, then
+    # it has ended; it can be deleted only after that.
+    def batch_create(self, request):
+        why = bad_review(request)
+        if why:
+            return self.refuse(400, why)
+        bid = f"msgbatch_test{len(batches) + 1}"
+        batches[bid] = {"asked": 0}
+        self.reply_json(200, {"id": bid, "type": "message_batch", "processing_status": "in_progress",
+                              "results_url": None})
+
+    def batch_get(self, rest):
+        bid, _, what = rest.partition("/")
+        batch = batches.get(bid)
+        if batch is None:
+            return self.reply_json(404, {"type": "error", "error": {"type": "not_found_error", "message": "no such batch"}})
+        if what == "results":
+            message = {"id": "msg_batch", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6",
+                       "content": [{"type": "thinking", "thinking": "", "signature": "s"},
+                                   {"type": "text", "text": REVIEW_TEXT}],
+                       "stop_reason": "end_turn", "usage": {"input_tokens": 900, "output_tokens": 100}}
+            line = {"custom_id": "foddios", "result": {"type": "succeeded", "message": message}}
+            body = (json.dumps(line) + "\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-jsonl")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+            return
+        batch["asked"] += 1
+        self.reply_json(200, {"id": bid, "type": "message_batch",
+                              "processing_status": "ended" if batch["asked"] > 1 else "in_progress"})
+
+    def do_DELETE(self):
+        if not self.authorized():
+            return
+        bid = self.path[len(BATCHES) + 1:]
+        if self.path.startswith(BATCHES + "/") and batches.get(bid, {}).get("asked", 0) > 1:
+            del batches[bid]
+            return self.reply_json(200, {"id": bid, "type": "message_batch_deleted"})
+        self.refuse(400, "this batch cannot be deleted")
 
     def event(self, obj):
         data = f"event: {obj['type']}\ndata: {json.dumps(obj)}\n\n".encode()
@@ -629,17 +704,49 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return refuse(400, "the Claude key was sent to another service")
         messages = request.get("messages") or []
         if (request.get("model") != "second-model" or request.get("stream") is not True
-                or request.get("stream_options") != {"include_usage": True}
-                or request.get("max_tokens") != 2048 or len(messages) != 2
+                or request.get("stream_options") != {"include_usage": True} or len(messages) < 2
                 or messages[0].get("role") != "system" or messages[1].get("role") != "user"):
             return refuse(400, "bad chat completions request")
-        question = messages[1]["content"]
+        system, calls = messages[0]["content"], None
+        question = [m["content"] for m in messages if m.get("role") == "user"][-1]
+        if "appunti che restano qui" in json.dumps(messages):
+            return refuse(400, "a file for the local model was sent to a service")
+        tools = [t["function"]["name"] for t in request.get("tools", []) if t.get("type") == "function"]
+        if "diagnosis service" not in system:
+            # The assistant or the optimization (ADR-0064), with its tools.
+            # The first round calls one of them, the second one reports
+            # its result.
+            if "Claude" in system or "You are the AI assistant" not in system:
+                return refuse(400, "the prompt is not for another service's assistant")
+            optimize = "trim_volume" in tools
+            if (optimize and "disk" not in question.lower()) or (not optimize and "list_folder" not in tools):
+                return refuse(400, "bad tools")
+            if request.get("max_tokens") != 8192:
+                return refuse(400, "bad token limit")
+            name, args = ("trim_volume", '{"volume":0}') if optimize else ("list_folder", '{"path":""}')
+            if "riassumi" in question:
+                name, args = "ask_local_model", '{"instructions":"Riassumi in una riga.","path":"docs/nota.txt"}'
+            call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": args}}
+            last = messages[-1]
+            if last["role"] == "tool":
+                sent = messages[-2]
+                if last.get("tool_call_id") != "call_1" or sent.get("tool_calls") != [call] \
+                        or sent.get("content") != "Un momento. ":
+                    return refuse(400, "the tool call was not sent back as it came")
+                answer = "Fatto dal secondo agente: " + str(last["content"])[:200]
+            else:
+                answer, calls = "Un momento. ", call
+        elif request.get("max_tokens") != 2048 or len(messages) != 2 or tools:
+            return refuse(400, "bad chat completions request")
+        else:
+            answer = None
         ok = ("diagnosis service" in messages[0]["content"]
               and "Incident found by the health monitor" in question
               and "FoddiOS health report" in question and "Recent warnings and errors" in question
               and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
-        answer = ("Diagnosis (second stand-in): a leak; ending the program was right."
-                  if ok else "Diagnosis request malformed.")
+        if answer is None:
+            answer = ("Diagnosis (second stand-in): a leak; ending the program was right."
+                      if ok else "Diagnosis request malformed.")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -655,7 +762,14 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         chunk(piece({"role": "assistant", "content": ""}))
         for i in range(0, len(answer), 12):
             chunk(piece({"content": answer[i:i + 12]}))
-        chunk(piece({}, "stop"))
+        if calls:
+            # The call comes in pieces, like the text.
+            f = calls["function"]
+            chunk(piece({"tool_calls": [{"index": 0, "id": calls["id"], "type": "function",
+                                         "function": {"name": f["name"], "arguments": ""}}]}))
+            for i in range(0, len(f["arguments"]), 4):
+                chunk(piece({"tool_calls": [{"index": 0, "function": {"arguments": f["arguments"][i:i + 4]}}]}))
+        chunk(piece({}, "tool_calls" if calls else "stop"))
         chunk({"id": "chatcmpl-test", "object": "chat.completion.chunk", "model": "second-model", "choices": [],
                "usage": {"prompt_tokens": 210, "completion_tokens": 25, "total_tokens": 235,
                          "prompt_tokens_details": {"cached_tokens": 0}}})
@@ -670,6 +784,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return self.chat_completions(request)
         if not self.authorized():
             return
+        if self.path == BATCHES:
+            return self.batch_create(request)
         if not request.get("stream") or not request.get("model") or not request.get("messages"):
             self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "bad request"}})
             return

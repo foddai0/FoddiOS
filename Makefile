@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd llmapi containersd models \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-agents
 
 all: iso
 
@@ -387,6 +387,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/agentstest.iso agentstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/winappstest.iso winappstest
@@ -919,6 +920,7 @@ $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.tx
 test: test-deps
 	@$(MAKE) --no-print-directory test-host
 	@$(MAKE) --no-print-directory test-boot
+	@$(MAKE) --no-print-directory test-agents
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
@@ -983,7 +985,7 @@ test-boot: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
 	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "Registers for programs: x87 and SSE" "llm-check: kernels for SSE2" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: performance record ok" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
@@ -1014,9 +1016,9 @@ test-boot: test-deps
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page agents" "optimd: ready, on at 03:00 every 1 day(s), suggestions only" \
 	      "optimd: rules changed: on, suggestions only, every 1 day(s), TRIM true, defragmentation true, Claude true" \
 	      "settings: page optimization" "claude-d: optimization session (" "claude-d: optimization tool trim_volume" \
-	      "claude-d: budget of the system's AI work: " "claude-d: usage chat claude-opus-5-5: 1310 input (0 cached, 1200 written to the cache), 30 output" \
-	      "claude-d: usage optimization claude-sonnet-5-5: 1310 input (0 cached, 1200 written to the cache), 20 output" \
-	      "claude-d: usage optimization claude-sonnet-5-5: 1330 input (1200 cached, 0 written to the cache), 20 output" \
+	      "claude-d: budget of the system's AI work: " "claude-d: usage chat claude-opus-5-6: 1310 input (0 cached, 1200 written to the cache), 30 output" \
+	      "claude-d: usage optimization claude-sonnet-5-6: 1310 input (0 cached, 1200 written to the cache), 20 output" \
+	      "claude-d: usage optimization claude-sonnet-5-6: 1330 input (1200 cached, 0 written to the cache), 20 output" \
 	      "settings: page usage" "settings: usage this month: system " "claude-d: budget set to 50 cent(s) a day, 300 a month" "settings: AI budget 50 cent(s) a day, 300 a month" \
 	      "fat: trimmed " "optimd: proposal: defragment_volume 0 (this volume is on flash or a disk that gets TRIM instead)" \
 	      "optimd: run finished (with Claude): 1 action(s), 1 proposal(s), 1 finding(s)" "settings: optimization finished: 1 action(s), 1 proposal(s)" \
@@ -1348,7 +1350,7 @@ test-boot: test-deps
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
 	  QEMU_IDLE_TIMEOUT=260 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
-	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
+	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with an AI agent" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
@@ -1588,7 +1590,7 @@ test-boot: test-deps
 	      "gpu-check: corrupted firmware file refused" "nvgpu: firmware 570.144 downloaded and verified (315096 bytes in 4 files)" "gpu-check: done" \
 	      "wsserver.exe: adapter 'Ethernet' ({F0DD1050-0000-4000-8000-000000000001}), MAC 52-54-00-12-34-56, IPv4 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "wsserver.exe: adapter info: 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" "wsserver.exe: interface 1 'Ethernet', connected, traffic in both directions 1" \
-	      "wsserver.exe: adapter checks passed" "wsserver.exe: echo server listening on port 7007" \
+	      "wsserver.exe: adapter checks passed" "wsserver.exe: 40000 bytes over 127.0.0.1" "wsserver.exe: echo server listening on port 7007" \
 	      "wsserver.exe: served 3 connections, 120000 bytes echoed, 3 IPv4-mapped" "wsserver.exe: WSAPoll checks done" \
 	      "wsserver.exe: All server checks passed" "winrun: wsserver.exe exited with code 69" \
 	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups/" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
@@ -1630,7 +1632,7 @@ test-boot: test-deps
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
 	    "healthd: history: memory-growth action saved in FoddiOS/actions.log" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: asking for a diagnosis (" \
+	    "healthd: the memory-growth incident waits for a diagnosis" "claude-d: asking for a diagnosis (" \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
 	    "claude-d: usage diagnosis claude-haiku-5-5: 110 input (0 cached, 0 written to the cache), 30 output" \
 	    "healthd: notice: incident over: memory-growth: leak" \
@@ -1671,22 +1673,26 @@ test-boot: test-deps
 	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
 	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
-	      move:-2000,-2000 move:760,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      move:-2000,-2000 move:760,363 press release until:form_for_a_new_agent_(custom) wait:1 \
 	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
-	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1 \
-	      move:-2000,-2000 move:895,383 press release until:form_for_a_new_agent_(local) wait:1 \
+	      move:-2000,-2000 move:681,482 press release until:diagnosis_asks_0_1 wait:1 \
+	      move:-2000,-2000 move:578,482 press release until:agents:_diagnosis_asks_1 wait:1 \
+	      move:-2000,-2000 move:578,482 press release until:diagnosis_asks_1_0 wait:1 \
+	      move:-2000,-2000 move:895,363 press release until:form_for_a_new_agent_(local) wait:1 \
 	      l o c a l e tab t i n y minus l o n g dot g g u f wait:1 dump:build/screen-agent-local-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
-	      move:-2000,-2000 move:722,491 press release until:diagnosis_asks_1_0_2 wait:1" \
+	      move:-2000,-2000 move:784,482 press release until:diagnosis_asks_1_0_2 wait:1 \
+	      move:-2000,-2000 move:920,612 press release until:security_review_on wait:1 dump:build/screen-agents-$$fw.ppm \
+	      move:-2000,-2000 move:694,207 press release until:details_of_agent_1 wait:1 dump:build/screen-agent-details-$$fw.ppm \
+	      until:AI_budget_used_up wait:1 dump:build/screen-budget-stop-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
-	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
+	    "healthd: the memory-growth incident waits for a diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
+	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, security review off" "settings: agents: diagnosis asks 0" "settings: agents: optimization asks 0" "settings: agents: form for a new agent (custom)" \
 	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
-	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
-	    "settings: agents: 3 agent(s), 2 with a key, diagnosis asks 1 0 2" || exit 1; \
+	    "settings: agents: 2 agent(s), 2 with a key, security review off" "settings: agents: diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
+	    "settings: agents: 3 agent(s), 2 with a key, security review on" "settings: agents: diagnosis asks 1 0 2" \
+	    "claude-d: the AI budget for this month is used up: the security review is not sent" "shell: notification: AI budget used up" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
@@ -1710,7 +1716,7 @@ test-boot: test-deps
 	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
-	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
+	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not give a diagnosis: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute analysis 2 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
@@ -1897,6 +1903,69 @@ test-audio:
 	  start_at=$$(grep -an "winaudio.exe: starting" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
 	  if [ "$$start_at" -lt "$$done_at" ]; then echo "FAIL: winaudio.exe started before audio-check's tones ended"; exit 1; fi; \
 	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440,1000 660 550 880 || exit 1; \
+	done
+
+# The AI agents (ADR-0064) besides Claude, with the stand-in services of
+# tools/nethelper.py. First boot: the chat and the storage optimization go
+# to a second service with an OpenAI-compatible API, tools included (one of
+# them hands a file to a model on this computer), and the
+# weekly security review goes to Claude as a batch, deleted once read.
+# Second boot, from a new disk and with a processor that has AVX2 (the
+# other boots have SSE2 only): the engine check runs with the wide
+# registers, a program asks the models through their API on the loopback
+# address, and the chat goes to a model on this computer, with no Claude
+# key and no request leaving the machine.
+test-agents: $(DISK) $(TEST_KEYS) $(LLM_FIXTURES)
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-agents-$$fw.img; log=build/test/agentstest-$$fw.log; \
+	  cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
+	  mmd -i $$img ::/FoddiOS/agent-keys; mcopy -o -i $$img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
+	  mmd -i $$img ::/FoddiOS/models; mcopy -o -i $$img build/llm-long/tiny-long.gguf ::/FoddiOS/models/; \
+	  echo 'appunti che restano qui' | mcopy -o -i $$img - ::/docs/nota.txt; \
+	  printf 'review weekly\nprovider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1 price=600000/2500000\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute chat 1 0\nroute optimization 1 0\n' | mcopy -o -i $$img - ::/FoddiOS/agents.conf; \
+	  printf 'rules=167838493\nlast_run=0\n' | mcopy -o -i $$img - ::/FoddiOS/optimization.conf; \
+	  QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=180 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:security_review_was_deleted wait:1 \
+	      ctrl-spc until:claude:_ready wait:1 c i a o ret until:claude:_answer_done wait:0.5 r i a s s u m i ret until:claude:_answer_done wait:1 dump:build/screen-claude-second-$$fw.ppm \
+	      app:settings until:settings:_ready wait:1 move:-2000,-2000 move:146,509 press release until:settings:_page_optimization wait:1 \
+	      move:-2000,-2000 move:906,197 press release until:settings:_optimization_finished wait:1" \
+	    tools/qemu-test.sh build/test/agentstest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
+	    "claude-d: security review sent as a batch (" "claude-d: usage security claude-sonnet-5-6: 900 input (0 cached, 0 written to the cache), 100 output" \
+	    "claude-d: security review written to FoddiOS/reports/" "claude-d: the batch of the security review was deleted" \
+	    "claude: ready, Secondo" "claude-d: asking Secondo (1 turns, round 0)" "claude-d: tool list  (ok)" "claude-d: asking Secondo (1 turns, round 1)" \
+	    "claude-d: usage chat second-model: 210 input (0 cached, 0 written to the cache), 25 output" "claude-d: answer finished (0, 1 tool rounds)" "claude: answer done" \
+	    "claude-d: locale works on this computer for the assistant (" "claude-d: tool local model docs/nota.txt (ok)" "claude-d: usage chat tiny-long.gguf: " \
+	    "claude-d: optimization tool trim_volume" "claude-d: usage optimization second-model: " "optimd: run finished (with Secondo): " "settings: optimization finished: " || exit 1; \
+	  ! grep -q "claude-d: asking (" $$log || { echo "FAIL: a question of the user's went to Claude, not to the agent of the chat"; exit 1; }; \
+	  ! grep -q "$$(cat build/test-keys/second-agent-key)" $$log || { echo "FAIL: a key in the serial log"; exit 1; }; \
+	  report=$$(mdir -b -i $$img ::/FoddiOS/reports | grep '\.TXT$$\|\.txt$$' | head -1); \
+	  mtype -i $$img "$$report" | grep -q "^== [0-9:]* security-review" || { echo "FAIL: no security review in the day's report"; exit 1; }; \
+	  mtype -i $$img "$$report" | grep -q "^Review (stand-in): the computer looks safe" || { echo "FAIL: the answer of the batch is not in the report"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* security anthropic claude-sonnet-5-6 1 900 0 0 100 1400000 0$$" || { echo "FAIL: the review is not in the ledger at half the price"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat custom second-model 4 840 0 0 100 754000 0$$" || { echo "FAIL: the chat is not in the ledger at the user's price"; exit 1; }; \
+	  ! mtype -i $$img ::/FoddiOS/ai-review | grep -q batch || { echo "FAIL: the batch is still remembered"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/optimization-report.txt | grep -q "^== Done (with Secondo) ==" || exit 1; \
+	  cp $(DISK) $$img; $(call classic-bar,$$img); mmd -i $$img ::/FoddiOS/models; \
+	  mcopy -o -i $$img build/llm-long/tiny-long.gguf build/llm/tiny-qwen2-k.gguf ::/FoddiOS/models/; \
+	  mmd -i $$img ::/FoddiOS/llm-test; mcopy -i $$img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute chat 0 2\n' | mcopy -o -i $$img - ::/FoddiOS/agents.conf; \
+	  echo on | mcopy -o -i $$img - ::/FoddiOS/llm-api; \
+	  QEMU_CPU=Haswell-noTSX QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_desktop_ready until:llm-check:_done wait:1 ctrl-spc until:claude:_ready wait:1 c i a o ret until:claude:_answer_done wait:1 dump:build/screen-claude-local-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/agentstest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, no key yet" \
+	    "Registers for programs: x87, SSE and AVX" "llm-check: kernels for AVX2" "llm-check: the wide registers of two threads are kept" \
+	    "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
+	    "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llm-check: llmd answered as the reference" "llm-check: done" \
+	    "llmapi: on at http://127.0.0.1:11435/v1" "llm-check: API: lists the models" "llm-check: API: answered as the reference" "llm-check: API: streamed as the reference" \
+	    "llm-check: API: a web page and another host name are refused" "llm-check: API: waits while the user talks to a model" \
+	    "claude: ready, locale" "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " "claude-d: asking locale on this computer (1 turns, " \
+	    "claude-d: usage chat tiny-long.gguf: " "claude: answer done" || exit 1; \
+	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local chat is not in the ledger at no cost"; exit 1; }; \
 	done
 
 # Real open-source Windows programs (ADR-0086): Lua runs 19 of its own

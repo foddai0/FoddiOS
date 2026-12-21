@@ -426,7 +426,7 @@ impl State {
             match self.diagnoses.iter_mut().find(|d| d.is_none()) {
                 Some(slot) => {
                     *slot = Some(d);
-                    println!("healthd: the {} incident waits for Claude's diagnosis", i.family());
+                    println!("healthd: the {} incident waits for a diagnosis", i.family());
                     if let Some((n, bits)) = self.diagnosis_watcher {
                         let _ = ipc::notify_signal(n, bits);
                     }

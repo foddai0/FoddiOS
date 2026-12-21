@@ -75,6 +75,7 @@ path = "src/audio_check.rs"
 
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
+foddi-json = { path = "../../libc/json" }
 foddi-tls = { path = "../../libc/tls" }
 foddi-smb = { path = "../../libc/smb" }
 foddi-llm = { path = "../../libc/llm" }
