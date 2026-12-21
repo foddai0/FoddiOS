@@ -11,6 +11,8 @@
 #![no_std]
 
 pub mod history;
+pub mod report;
+pub mod signs;
 
 use core::fmt;
 
@@ -121,6 +123,11 @@ pub enum Kind {
     /// A desktop program with no window shown for `hidden_ms` holds
     /// `memory` bytes.
     IdleMemory { memory: u64, hidden_ms: u64 },
+    /// A service was restarted three times in `over_ms`, or init gave up on
+    /// it (see [`signs`]).
+    RestartLoop { over_ms: u64, gave_up: bool },
+    /// No network link, or no address, for `for_ms`.
+    NetworkDown { no_link: bool, for_ms: u64 },
 }
 
 /// An incident starting or ending.
@@ -147,6 +154,8 @@ impl Incident {
             Kind::LowMemory { .. } => "low-memory",
             Kind::LowDisk { .. } => "low-disk",
             Kind::IdleMemory { .. } => "idle-memory",
+            Kind::RestartLoop { .. } => "restart-loop",
+            Kind::NetworkDown { .. } => "network-down",
         }
     }
 }
@@ -202,6 +211,23 @@ impl fmt::Display for Incident {
                 self.pid,
                 memory / MIB,
                 hidden_ms / 1000
+            ),
+            Kind::RestartLoop { over_ms, gave_up } => {
+                write!(f, "{state}: incident {over}restart-loop: {} ", self.name())?;
+                match (self.started, gave_up) {
+                    (false, _) => write!(f, "runs again"),
+                    (_, true) => write!(f, "failed too often and no longer runs"),
+                    _ => write!(f, "was restarted 3 times in {} s", over_ms / 1000),
+                }
+            }
+            Kind::NetworkDown { for_ms, .. } if !self.started => {
+                write!(f, "{state}: incident {over}network-down: back after {} s", for_ms / 1000)
+            }
+            Kind::NetworkDown { no_link, for_ms } => write!(
+                f,
+                "{state}: incident {over}network-down: no network {} for {} s",
+                if no_link { "link" } else { "address" },
+                for_ms / 1000
             ),
         }
     }
@@ -605,6 +631,20 @@ pub const FAMILIES: [&str; 7] = [
     "suspicious-file",
     "exposed-service",
 ];
+
+/// Every family an incident can have: the ones with a repair, then the ones
+/// that are only reported. healthd names a diagnosis' family by its place here.
+pub const INCIDENTS: [&str; FAMILIES.len() + 2] = {
+    let mut all = [""; FAMILIES.len() + 2];
+    let mut i = 0;
+    while i < FAMILIES.len() {
+        all[i] = FAMILIES[i];
+        i += 1;
+    }
+    all[i] = "restart-loop";
+    all[i + 1] = "network-down";
+    all
+};
 
 /// The user's repair rules, one mode per family, and whether Claude is
 /// asked to explain incidents. Saved as lines `family=mode` and

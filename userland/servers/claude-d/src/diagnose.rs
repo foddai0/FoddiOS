@@ -34,7 +34,7 @@ use foddi_agents::keys::KEY_MAX;
 pub const MAX_PER_DAY: u32 = 12;
 /// The part of the journal sent along, at most.
 const EVENTS_MAX: usize = 6 * 1024;
-const REPORTS_DIR: &str = "FoddiOS/reports";
+const REPORTS_DIR: &str = foddi_health::report::DIR;
 
 const SYSTEM: &str = "You are the diagnosis service of FoddiOS, an operating system written from \
 scratch. FoddiOS's health monitor found an incident on the user's computer. From the incident, the \
@@ -90,7 +90,7 @@ static mut TEXT: [u8; 6 * 1024] = [0; 6 * 1024];
 /// The answer stream of an OpenAI-compatible service.
 static mut CHAT: chatapi::Answer = chatapi::Answer::new();
 
-const FAMILY_NAMES: [&str; foddi_health::FAMILIES.len()] = foddi_health::FAMILIES;
+const FAMILY_NAMES: [&str; foddi_health::INCIDENTS.len()] = foddi_health::INCIDENTS;
 
 /// Diagnoses every incident that waits in healthd.
 ///

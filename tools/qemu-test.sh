@@ -30,6 +30,13 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}"
     -serial "file:$LOG" -display none -no-reboot
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
+# QEMU_REBOOT=1 lets the machine restart (the monitor's system_reset keeps
+# its memory) instead of ending QEMU.
+if [[ -n "${QEMU_REBOOT:-}" ]]; then
+    for i in "${!QEMU_ARGS[@]}"; do
+        [[ "${QEMU_ARGS[i]}" == -no-reboot ]] && unset "QEMU_ARGS[i]"
+    done
+fi
 # QEMU_R710=1: as close to a Dell PowerEdge R710 as QEMU gets: two
 # Westmere sockets of 4 cores and 2 threads each, two NUMA nodes, more
 # memory (QEMU_MEM, default 4G), and QEMU_DISK on a MegaRAID controller

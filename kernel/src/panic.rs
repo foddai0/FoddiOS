@@ -24,10 +24,20 @@ fn panic(info: &PanicInfo) -> ! {
     }
 
     let location = info.location();
+    let log_end = SERIAL.lock().written();
     let _ = writeln!(SERIAL.lock(), "\n*** KERNEL PANIC ***");
     let _ = writeln!(SERIAL.lock(), "{}", info.message());
     if let Some(loc) = location {
         let _ = writeln!(SERIAL.lock(), "at {}:{}:{}", loc.file(), loc.line(), loc.column());
+    }
+
+    // For the next start (ADR-0088).
+    match location {
+        Some(loc) => crate::panic_record::save(
+            format_args!("{} at {}:{}", info.message(), loc.file(), loc.line()),
+            log_end,
+        ),
+        None => crate::panic_record::save(format_args!("{}", info.message()), log_end),
     }
 
     crate::console::with_forced(|c| {
@@ -39,6 +49,10 @@ fn panic(info: &PanicInfo) -> ! {
             let _ = writeln!(c, "  at {}:{}:{}", loc.file(), loc.line(), loc.column());
         }
         let _ = writeln!(c, "  The system has been halted.");
+        let _ = writeln!(
+            c,
+            "  Restart it with the reset button: the system journal then keeps this error."
+        );
     });
 
     if crate::test_mode() {

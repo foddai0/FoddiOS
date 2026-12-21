@@ -43,6 +43,8 @@ pub const fn align_up(value: u64, align: u64) -> u64 {
 pub struct MemoryInfo {
     pub usable_bytes: u64,
     pub free_frames: usize,
+    /// The last start ended in a panic and left a record.
+    pub panic_record: bool,
 }
 
 /// Initializes the frame allocator, the kernel page-table helpers and the heap.
@@ -52,7 +54,8 @@ pub fn init() -> MemoryInfo {
 
     let map = crate::boot::MEMORY_MAP.response().expect("bootloader did not provide a memory map");
     let usable_bytes = frame::init(map.entries());
+    let panic_record = crate::panic_record::init(map.entries());
     paging::init();
     heap::init();
-    MemoryInfo { usable_bytes, free_frames: frame::free_count() }
+    MemoryInfo { usable_bytes, free_frames: frame::free_count(), panic_record }
 }

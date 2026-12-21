@@ -109,6 +109,11 @@ fn severity(line: &str, source: &str, text: &str) -> Severity {
     {
         return Severity::Info;
     }
+    // The kernel repeats the end of the log of a start that panicked
+    // (ADR-0088): those lines were judged then.
+    if source == "kernel" && text.starts_with("before the panic: ") {
+        return Severity::Info;
+    }
     // Explicit tags win.
     for s in Severity::ALL.into_iter().rev() {
         let tag = s.name();
@@ -260,6 +265,11 @@ mod tests {
             Severity::Notice
         );
         assert_eq!(sev("*** KERNEL PANIC ***"), Severity::Critical);
+        assert_eq!(
+            sev("[kernel] critical: the last session ended in a kernel panic: x at y:1"),
+            Severity::Critical
+        );
+        assert_eq!(sev("[kernel] before the panic: netd: error: x"), Severity::Info);
     }
 
     #[test]

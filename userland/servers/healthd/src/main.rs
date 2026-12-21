@@ -30,8 +30,9 @@
 use core::fmt::{self, Write};
 
 use foddi_health::history::{self, How as History};
+use foddi_health::signs::Signs;
 use foddi_health::{
-    FAMILIES, Incident, Limits, Mode, Monitor, Proc, Repair, Rules, Sample, protected,
+    FAMILIES, Incident, Kind, Limits, Mode, Monitor, Proc, Repair, Rules, Sample, protected,
 };
 use foddi_locale::time;
 use libfoddi::fs::Mount;
@@ -104,6 +105,11 @@ struct Recent {
 
 struct State {
     monitor: Monitor,
+    signs: Signs,
+    /// How far the system log was read, and a line still being read.
+    log_at: u64,
+    log_line: [u8; 200],
+    log_len: usize,
     procs: [system::Process; 256],
     count: usize,
     last_info: Option<system::Info>,
@@ -131,6 +137,10 @@ struct State {
 
 static mut STATE: State = State {
     monitor: Monitor::new(Limits::DEFAULT),
+    signs: Signs::new(),
+    log_at: 0,
+    log_line: [0; 200],
+    log_len: 0,
     procs: [system::Process::EMPTY; 256],
     count: 0,
     last_info: None,
@@ -257,10 +267,50 @@ impl State {
         for i in found.iter().flatten() {
             self.incident(i);
         }
+        self.read_log(now);
         self.forget_ended();
         self.status.incidents = self.monitor.active().count() as u64
             + u64::from(self.monitor.low_memory())
-            + u64::from(self.monitor.low_disk());
+            + u64::from(self.monitor.low_disk())
+            + self.signs.failing().count() as u64
+            + u64::from(self.signs.network_down());
+    }
+
+    /// Looks for incidents in what the log got since the last sample.
+    fn read_log(&mut self, now: u64) {
+        let mut found = [None; 8];
+        let mut k = 0;
+        let mut report = |i| {
+            if k < found.len() {
+                found[k] = Some(i);
+                k += 1;
+            }
+        };
+        let mut chunk = [0u8; 4000];
+        while let Ok((start, n)) = system::log_read(SYSTEM, self.log_at, &mut chunk) {
+            if start != self.log_at {
+                // Lines were lost: the piece kept belongs to one of them.
+                self.log_len = 0;
+            }
+            for &b in &chunk[..n] {
+                if b == b'\n' {
+                    let line = core::str::from_utf8(&self.log_line[..self.log_len]).unwrap_or("");
+                    self.signs.line(now, line, &mut report);
+                    self.log_len = 0;
+                } else if self.log_len < self.log_line.len() {
+                    self.log_line[self.log_len] = b;
+                    self.log_len += 1;
+                }
+            }
+            self.log_at = start + n as u64;
+            if n < chunk.len() {
+                break;
+            }
+        }
+        self.signs.tick(now, &mut report);
+        for i in found.iter().flatten() {
+            self.incident(i);
+        }
     }
 
     /// Reads the repair rules from the disk (the defaults when missing).
@@ -508,11 +558,18 @@ impl State {
         if i.started {
             self.repair(i, &mut a);
         }
-        let action_len = a.len;
         let t = time::local(syscall::time_zone(), syscall::time_now_ms());
-        if i.started && self.rules.diagnose {
+        // Without a network nobody can be asked: that incident is explained
+        // once it is over.
+        let ask = i.started != matches!(i.kind, Kind::NetworkDown { .. });
+        if !i.started && ask {
+            let _ = write!(a, "none was needed");
+        }
+        let action_len = a.len;
+        if ask && self.rules.diagnose {
             let mut d = Diagnosis { text: [0; 400], len: 0, family: 0 };
-            d.family = FAMILIES.iter().position(|f| *f == i.family()).unwrap_or(0) as u64;
+            d.family =
+                foddi_health::INCIDENTS.iter().position(|f| *f == i.family()).unwrap_or(0) as u64;
             let mut out = Out { buf: &mut d.text, len: 0 };
             let _ = write!(
                 out,
@@ -590,6 +647,15 @@ impl State {
         }
         if self.monitor.low_disk() {
             let _ = writeln!(out, "incident now: the disk is almost full");
+            active += 1;
+        }
+        for (name, gave_up) in self.signs.failing() {
+            let what = if gave_up { "failed too often, not running" } else { "keeps restarting" };
+            let _ = writeln!(out, "incident now: service {name}: {what}");
+            active += 1;
+        }
+        if self.signs.network_down() {
+            let _ = writeln!(out, "incident now: the network is not available");
             active += 1;
         }
         if active == 0 {

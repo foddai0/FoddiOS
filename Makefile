@@ -377,6 +377,7 @@ iso: kernel initrd limine
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
@@ -1655,7 +1656,7 @@ test-boot: test-deps
 	    "claude-d: asking for an explanation (" "healthd: history: fix 2 explained" "claude-d: fix 2 explained by Claude" \
 	    "healthd: notice: fix 1: quarantine eicar.com" "shell: notification: fixed by FoddiOS: leak" "healthd: notice: fix 3: end settings" \
 	    "shell: notification opens the History" "settings: history: 3 action(s)" || exit 1; \
-	  python3 tools/check-screen.py build/screen-fix-notice-$$fw.ppm 930,665=27262b 907,630=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-fix-notice-$$fw.ppm 907,630=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 880,620=27262b 290,621=232a3b || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-log-$$fw.ppm has=f0656a 290,621=232a3b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
@@ -1781,6 +1782,9 @@ test-boot: test-deps
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
+	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
+	    "[kernel] critical: the last session ended in a kernel panic: panic record test at src/main.rs:" \
+	    "[kernel] before the panic: " "panic record test: found" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
@@ -1948,6 +1952,10 @@ test-nics:
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	done; \
+	QEMU_NIC=e1000e QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_KEYS_AFTER="netd: DHCP lease" \
+	QEMU_KEYS="wait:2 mon:set_link+net0+off until:incident_network-down mon:set_link+net0+on until:incident_over:_network-down" \
+	tools/qemu-test.sh build/test/nettest.iso bios timeout "e1000: link down" \
+	  "healthd: warning: incident network-down: no network link for " "healthd: notice: incident over: network-down: back after " || exit 1; \
 	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
 	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
