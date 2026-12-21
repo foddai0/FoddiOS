@@ -235,6 +235,9 @@ pub const PROC_TERMINATE: u64 = 50;
 pub const IRQ_LINE: u64 = 51;
 /// Read the kernel log ring (see `system::log_read`).
 pub const LOG_READ: u64 = 52;
+/// Read and write the firmware's boot entries (see `system::firmware_get`).
+pub const FIRMWARE_GET: u64 = 61;
+pub const FIRMWARE_SET: u64 = 62;
 pub const EAGAIN: i64 = -11;
 
 pub const CAP_MINT: u64 = 18;

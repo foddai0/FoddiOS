@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/efiboot libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
 
 all: iso
 
@@ -936,6 +936,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-boot-vms
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-install-alongside
 	@$(MAKE) --no-print-directory test-nics
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
@@ -2299,6 +2300,98 @@ test-install-disks: $(DISK)
 	    "fat: FAT32 volume mounted" "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" \
 	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
 	fsck.fat -n build/disk-nvme.img
+
+# Next to another system (ADR-0098): a disk with a stand-in for one (its
+# own partitions, boot sector, EFI program and firmware boot entry) and
+# free space. The installer proposes the free space by itself; afterwards
+# the other partitions must have the same bytes, FoddiOS must start, and
+# the other system must start from the start-up menu. Under UEFI (boot
+# entries in the firmware's variables, kept in a file), then under BIOS
+# (boot sector), then with a disk that fails in the middle of the
+# installation, which must leave the disk as it was, and with a disk that
+# starts in UEFI mode under BIOS, which must be refused.
+INSTALL_BESIDE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:$(1)-choice.ppm ret wait:1 dump:$(1)-confirm.ppm ret until:installer:_$(2) wait:1 dump:$(1)-end.ppm
+REFUSED_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:build/screen-beside-refused.ppm esc until:installer:_closed
+# In the start-up menu: the entry below FoddiOS.
+CHOOSE_OTHER = down wait:0.5 ret
+BESIDE := build/test/beside
+
+test-install-alongside:
+	@$(MAKE) --no-print-directory -j4 test-beside-uefi test-beside-bios test-beside-fail test-beside-refused
+
+# The disk and the names of the logs of one of them.
+beside-files = mkdir -p build/test && tools/mkother.sh $(BESIDE)-$(1).img $(2) && for n in "" -start -other; do ln -f $(ISO) $(BESIDE)-$(1)$$n.iso; done
+
+# UEFI.
+test-beside-uefi:
+	$(call beside-files,uefi)
+	cp /usr/share/OVMF/OVMF_VARS_4M.fd $(BESIDE)-vars.fd
+	# The other system starts once and registers itself.
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_BOOT_DISK=firmware QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh $(BESIDE)-uefi-other.iso uefi timeout "OTHER: boot entry added" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-uefi.img > $(BESIDE)-uefi.sums
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call INSTALL_BESIDE_SCRIPT,build/screen-beside-uefi,done_next)" \
+	  tools/qemu-test.sh $(BESIDE)-uefi.iso uefi timeout "Firmware: UEFI" "installer: disk holds Some(Windows), free Ok(7501824)" \
+	    "installer: next to another system: boot 681984..1730559, data 1730560..8183807 of 8388608 sectors" \
+	    "installer: start-up menu: Other OS (firmware entry)" "added, first in order" "installer: done next to another system"
+	tools/partsums.py $(BESIDE)-uefi.img | diff $(BESIDE)-uefi.sums -
+	sgdisk -v $(BESIDE)-uefi.img | grep -q "No problems found"
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_BOOT_DISK=firmware QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh $(BESIDE)-uefi-start.iso uefi timeout 'Command line: "slot=a"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "shell: ready"
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_BOOT_DISK=firmware QEMU_REBOOT=1 QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="Other OS" QEMU_KEYS="$(CHOOSE_OTHER)" \
+	  tools/qemu-test.sh $(BESIDE)-uefi-other.iso uefi timeout "OTHER: its boot entry is there" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-uefi.img | diff $(BESIDE)-uefi.sums -
+	rm -f $(BESIDE)-uefi.img
+
+# BIOS.
+test-beside-bios:
+	$(call beside-files,bios,bios)
+	QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img \
+	  tools/qemu-test.sh $(BESIDE)-bios-other.iso bios timeout "OTHER: boot code running" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-bios.img > $(BESIDE)-bios.sums
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call INSTALL_BESIDE_SCRIPT,build/screen-beside-bios,done_next)" \
+	  tools/qemu-test.sh $(BESIDE)-bios.iso bios timeout "Firmware: BIOS" \
+	    "installer: next to another system: boot 684032..1732607, data 1732608..8183807 of 8388608 sectors" \
+	    "installer: disk holds Some(Linux), free Ok(7501824)" "installer: start-up menu: Linux (boot sector)" "installer: done next to another system"
+	tools/partsums.py $(BESIDE)-bios.img | diff $(BESIDE)-bios.sums -
+	sgdisk -v $(BESIDE)-bios.img | grep -q "No problems found"
+	QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh $(BESIDE)-bios-start.iso bios timeout 'Command line: "slot=a"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "shell: ready"
+	QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="Linux" QEMU_KEYS="$(CHOOSE_OTHER)" \
+	  tools/qemu-test.sh $(BESIDE)-bios-other.iso bios timeout "OTHER: boot code running" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-bios.img | diff $(BESIDE)-bios.sums -
+	rm -f $(BESIDE)-bios.img
+
+# A write error in FoddiOS's data partition: everything goes back.
+test-beside-fail:
+	$(call beside-files,fail,bios)
+	tools/partsums.py $(BESIDE)-fail.img --all > $(BESIDE)-fail.sums
+	QEMU_FAIL_WRITE=1732608 QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-fail.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call INSTALL_BESIDE_SCRIPT,build/screen-beside-fail,failed_during)" \
+	  tools/qemu-test.sh $(BESIDE)-fail.iso bios timeout "installer: partition table put back as it was" "installer: failed during Format"
+	tools/partsums.py $(BESIDE)-fail.img --all | diff $(BESIDE)-fail.sums -
+	rm -f $(BESIDE)-fail.img
+
+# A disk whose system starts in UEFI mode, on a computer started in BIOS
+# mode: the start-up menu could not start it, so the installer refuses.
+test-beside-refused:
+	$(call beside-files,refused)
+	tools/partsums.py $(BESIDE)-refused.img --all > $(BESIDE)-refused.sums
+	QEMU_IDLE_TIMEOUT=200 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-refused.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(REFUSED_SCRIPT)" \
+	  tools/qemu-test.sh $(BESIDE)-refused.iso bios timeout "installer: disk holds Some(Windows), free Err(StartsUefi)" "installer: closed"
+	tools/partsums.py $(BESIDE)-refused.img --all | diff $(BESIDE)-refused.sums -
+	rm -f $(BESIDE)-refused.img
 
 # Dell PowerEdge R710 (ADR-0037), as close as QEMU gets: two Westmere
 # sockets with 16 threads, two NUMA nodes, 6 GiB (so that memory above

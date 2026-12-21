@@ -10,6 +10,12 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Added
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
+- Installing next to another system (M36, ADR-0098): on a disk that already
+  holds Windows, Linux or another system and has at least 1 GiB of free
+  space, the installer can use that space and leave the other partitions as
+  they are. A menu at start-up chooses between FoddiOS and the other system.
+  If the installation fails, the partition table goes back to what it was.
+  Tried on virtual disks only so far: back up important files first.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.

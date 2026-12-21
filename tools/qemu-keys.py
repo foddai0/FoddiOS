@@ -35,6 +35,7 @@ monitor commands are never repeated: sending them twice would change
 what the test checks.
 """
 import os
+import re
 import socket
 import sys
 import time
@@ -82,6 +83,16 @@ RESET_STEP = 200
 # that appears several times (such as "created folder") is waited for anew.
 seen = 0
 
+# The terminal codes of the start-up menu: UEFI's serial console puts one
+# before every letter, so its words are found only without them.
+TERMINAL_CODES = re.compile(rb"\x1b\[[0-9;=?]*[A-Za-z]")
+
+
+def read_log():
+    """The serial log so far, without terminal codes."""
+    with open(log_path, "rb") as f:
+        return TERMINAL_CODES.sub(b"", f.read())
+
 
 def wait_for(text, seconds):
     """Waits for `text` after the previous match; True if it appeared."""
@@ -89,8 +100,7 @@ def wait_for(text, seconds):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with open(log_path, "rb") as f:
-                log = f.read()
+            log = read_log()
             at = log.find(text.encode(), seen)
             if at >= 0:
                 seen = at + len(text)
@@ -117,9 +127,8 @@ def seen_anywhere(text, seconds):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with open(log_path, "rb") as f:
-                if text.encode() in f.read():
-                    return True
+            if text.encode() in read_log():
+                return True
         except FileNotFoundError:
             pass
         time.sleep(0.2)

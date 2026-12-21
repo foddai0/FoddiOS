@@ -119,6 +119,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | D8 | Notifications (toasts and a list), system tray icons (network, volume, updates) | A failed update shows a notification | S | done (branch `d8-notifications`: card, list and bell; update and disk notices; network and volume icons not yet) |
 | D9 | Date and time: clock set automatically from internet time servers (SNTP over IPv4/IPv6), time zones with daylight saving, Settings > Date & time (automatic on/off, server, zone, sync now), calendar flyout from the taskbar clock (asked by Valerio on 2026-12-17, ADR-0045) | The boot test syncs with a stand-in time server 300 s ahead, opens the calendar from the clock, opens Settings from it and changes the zone to London | S | done (ADR-0045) |
 | D10 | Moving wallpapers (ADR-0068): pause them while a maximized or full-screen window hides the wallpaper (the display server tells the shell what is visible), and skip covered surfaces when composing | With a maximized window the shell draws no wallpaper frames | S | todo |
+| D11 | Installing next to another system, next steps (ADR-0098): remove FoddiOS from such a disk (its partitions, its firmware entry, the old first sector back); put FoddiOS back in the start-up after the other system replaced it; a first try on a real computer with Windows, on a spare disk | On the disk of `make test-install-alongside`, removal gives back the free space and the old start-up | M | todo |
 
 ## Tier 3 — drivers and real hardware
 
