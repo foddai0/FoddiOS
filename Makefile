@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf

@@ -8,6 +8,8 @@ publish = false
 [dependencies]
 foddi-winapps = { path = "../../../libc/winapps" }
 libfoddi = { path = "../../../libc/libfoddi" }
+foddi-math = { path = "../../../libc/math" }
+foddi-sound = { path = "../../../libc/sound" }
 foddi-gfx = { path = "../../../libc/gfx" }
 foddi-locale = { path = "../../../libc/locale" }
 foddi-lan = { path = "../../../libc/lan" }

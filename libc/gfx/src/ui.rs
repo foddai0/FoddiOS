@@ -331,6 +331,38 @@ pub fn toggle(c: &mut Canvas, x: i32, y: i32, on: bool, state: State) {
     c.fill_circle(cx, r.y + rad, d / 2, knob);
 }
 
+/// Room at both ends of a [`slider`]'s track for half its knob.
+const SLIDER_PAD: i32 = 9;
+
+/// The position of the knob of a slider `r` that stands at `value`.
+fn slider_knob(r: Rect, value: i32) -> i32 {
+    r.x + SLIDER_PAD + (r.w - 2 * SLIDER_PAD) * value.clamp(0, 100) / 100
+}
+
+/// The value (0-100) that a pointer at `x` chooses on the slider `r`.
+pub fn slider_value(r: Rect, x: i32) -> i32 {
+    let track = (r.w - 2 * SLIDER_PAD).max(1);
+    ((x - r.x - SLIDER_PAD) * 100 + track / 2).div_euclid(track).clamp(0, 100)
+}
+
+/// A slider standing at `value` (0-100): a thin track in the middle of
+/// `r`, filled up to the knob; grey when what it sets is `off` (muted
+/// sound, say).
+pub fn slider(c: &mut Canvas, r: Rect, value: i32, off: bool, state: State) {
+    let knob = slider_knob(r, value);
+    let y = r.y + r.h / 2;
+    let track = Rect::new(r.x + SLIDER_PAD, y - 2, r.w - 2 * SLIDER_PAD, 4);
+    c.fill_round_rect(track, 2, color::control_border());
+    let fill = match (off, state) {
+        (true, _) => color::muted(),
+        (_, State::Hover | State::Pressed) => color::primary_hover(),
+        _ => color::primary(),
+    };
+    c.fill_round_rect(Rect::new(track.x, track.y, knob - track.x, track.h), 2, fill);
+    c.fill_circle(knob, y, if state == State::Normal { 7 } else { 8 }, fill);
+    c.fill_circle(knob, y, 3, color::surface());
+}
+
 /// The corner radius of an icon tile `size` pixels wide outside the
 /// taskbar: `usual`, or a full circle when the user asked for round icons
 /// everywhere (Settings > Appearance > Taskbar).
@@ -474,5 +506,47 @@ pub fn chevron(c: &mut Canvas, x: i32, y: i32, col: Color) {
     for i in 0..6 {
         c.fill_rect(Rect::new(x + i, y + i, 2, 1), col);
         c.fill_rect(Rect::new(x + i, y + 10 - i, 2, 1), col);
+    }
+}
+
+/// `text` cut in the middle with "..." to fit `max` pixels: the start and
+/// the end of a file name (with its extension) both stay visible.
+pub fn shorten<'a>(f: &Font, text: &'a str, max: i32, out: &'a mut [u8]) -> &'a str {
+    if f.width(text) <= max {
+        return text;
+    }
+    let mut keep = text.chars().count().min(out.len() / 8);
+    while keep > 1 {
+        keep -= 1;
+        let (head, tail) = (keep.div_ceil(2), keep / 2);
+        let a = text.char_indices().nth(head).map_or(text.len(), |c| c.0);
+        let b = text.char_indices().rev().nth(tail.max(1) - 1).map_or(0, |c| c.0);
+        let mut n = 0;
+        for part in [&text[..a], "...", &text[b..]] {
+            let Some(to) = out.get_mut(n..n + part.len()) else { return "..." };
+            to.copy_from_slice(part.as_bytes());
+            n += part.len();
+        }
+        if core::str::from_utf8(&out[..n]).is_ok_and(|s| f.width(s) <= max) {
+            return core::str::from_utf8(&out[..n]).unwrap_or("...");
+        }
+    }
+    "..."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_slider_gives_back_the_value_under_its_knob() {
+        for w in [60, 137, 196, 400] {
+            let r = Rect::new(23, 5, w, 36);
+            for value in [0, 25, 50, 75, 100] {
+                let back = slider_value(r, slider_knob(r, value));
+                assert!((back - value).abs() <= 2, "{value} came back as {back} at width {w}");
+            }
+            assert_eq!((slider_value(r, -500), slider_value(r, 5000)), (0, 100));
+        }
     }
 }

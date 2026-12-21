@@ -46,6 +46,7 @@ exports! {
 // MMRESULT values.
 pub const MMSYSERR_NOERROR: u32 = 0;
 const MMSYSERR_ERROR: u32 = 1;
+const MMSYSERR_NOTENABLED: u32 = 3;
 const MMSYSERR_BADDEVICEID: u32 = 2;
 const MMSYSERR_INVALHANDLE: u32 = 5;
 const MMSYSERR_NODRIVER: u32 = 6;
@@ -150,7 +151,9 @@ impl State {
     }
 
     pub fn can_capture(&self) -> bool {
-        self.info.is_some_and(|i| i.flags & audio::CAN_CAPTURE != 0)
+        // An input the user has not allowed yet counts as a device: opening
+        // it makes the desktop ask (ADR-0090).
+        self.info.is_some_and(|i| i.flags & (audio::CAN_CAPTURE | audio::ASK_CAPTURE) != 0)
     }
 }
 
@@ -1006,6 +1009,7 @@ extern "win64" fn waveInStart(h: u64) -> u32 {
         let Some(a) = state().audio.as_mut() else { return MMSYSERR_NODRIVER };
         match a.open(audio::CAPTURE) {
             Ok(s) => d.stream = Some(s),
+            Err(libfoddi::syscall::EACCES) => return MMSYSERR_NOTENABLED,
             Err(_) => return MMSYSERR_ERROR,
         }
     }
