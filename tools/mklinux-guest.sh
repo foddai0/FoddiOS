@@ -61,6 +61,10 @@ mkdir -p "$STAGE/root/bin" "$STAGE/root/etc" "$STAGE/root/usr/share/udhcpc" "$ST
 cp "$STAGE/deb/usr/bin/busybox" "$STAGE/root/bin/busybox"
 cp "$ROOT/tools/linux-guest/init" "$STAGE/root/init"
 cp "$ROOT/tools/linux-guest/udhcpc.script" "$STAGE/root/usr/share/udhcpc/default.script"
+# What acpid runs when the power button is pressed.
+mkdir -p "$STAGE/root/etc/acpi/PWRF"
+cp "$ROOT/tools/linux-guest/power-button" "$STAGE/root/etc/acpi/PWRF/00000080"
+chmod 755 "$STAGE/root/etc/acpi/PWRF/00000080"
 chmod 755 "$STAGE/root/init" "$STAGE/root/usr/share/udhcpc/default.script"
 # Built into temporary files and moved into place only when complete,
 # bzImage (make's target) last: a failed step leaves no half-made guest

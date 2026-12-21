@@ -2,12 +2,15 @@
 //! V5), in the style of a hypervisor manager. On the left the list of
 //! machines with their state; on the right the selected machine's
 //! settings (guest, network switch, memory, start with FoddiOS) and its
-//! Start and Stop buttons. "New machine" creates a machine with a free
+//! power buttons: Start; while it runs, Shut down (Linux: the guest is
+//! asked to turn itself off) and Force stop, which asks for confirmation
+//! first, or just Stop for the test guest, which has nothing to lose.
+//! Rename (or F2) changes the name of a machine that is off. "New machine" creates a machine with a free
 //! name and the defaults (test guest, NAT, 64 MiB). Settings change at
 //! once and are saved by `vmmd`; a running machine's settings are locked.
 //! "Show screen" opens a second window with the machine's screen, redrawn
-//! ten times a second while it is open; closing it leaves the machine
-//! running.
+//! ten times a second while it is open; what is typed there goes to the
+//! machine's keyboard, and closing it leaves the machine running.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 =
 //! `vmmd` (SEND). Start arguments: as for the welcome app (language in
@@ -20,12 +23,15 @@ use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State as Look, color, size};
-use foddi_gfx::{Canvas, Rect};
+use foddi_gfx::{Canvas, Color, Rect};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
-use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface};
+use libfoddi::display::{
+    Display, Event, EventKind, FLAG_ALL_KEYS, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface,
+    key,
+};
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
-use libfoddi::syscall::EBUSY;
+use libfoddi::syscall::{EBUSY, EEXIST};
 use libfoddi::vmsvc::*;
 
 libfoddi::entry!(main);
@@ -57,9 +63,14 @@ enum Hit {
     Less,
     More,
     Autostart,
-    Start,
-    Stop,
+    /// Start, Shut down or Stop: what the machine's state allows.
+    Power,
+    ForceStop,
     Show,
+    Rename,
+    /// The buttons of the confirmation.
+    Confirm,
+    Cancel,
 }
 
 /// The open screen window: the machine's name, its screen object (mapped
@@ -103,6 +114,10 @@ struct App<'a> {
     note: Option<&'static str>,
     service: bool,
     screen: Option<ScreenWindow>,
+    /// The new name being typed.
+    renaming: Option<Text<NAME_MAX>>,
+    /// Asking whether to stop this machine by force.
+    confirm: Option<Info>,
 }
 
 fn close_screen(d: &Display, s: ScreenWindow) {
@@ -149,16 +164,58 @@ impl App<'_> {
         Rect::new(c.x, c.y + (c.h - ui::TOGGLE_H) / 2, ui::TOGGLE_W, ui::TOGGLE_H)
     }
 
-    fn power_buttons(&self) -> [Rect; 3] {
+    fn width(&self, key: &'static str) -> i32 {
+        ui::button_width(&self.f.medium14, tr(self.lang, key))
+    }
+
+    /// The label of the first power button for machine `m`.
+    fn power_label(m: &Info) -> &'static str {
+        match (m.state, m.guest) {
+            (State::Running, Guest::Linux) => "vms.shut_down",
+            (State::Running, Guest::Test) => "vms.stop",
+            _ => "vms.start",
+        }
+    }
+
+    /// Whether `m` has a Force stop button.
+    fn can_force(m: &Info) -> bool {
+        m.state == State::Running && m.guest == Guest::Linux
+    }
+
+    /// The power button, Force stop and Show screen for machine `m`.
+    fn power_buttons(&self, m: &Info) -> [Rect; 3] {
         let d = detail();
-        let width = |key| ui::button_width(&self.f.medium14, tr(self.lang, key));
-        let (ws, wt, wv) = (width("vms.start"), width("vms.stop"), width("vms.show"));
+        let (wp, wf, wv) = (
+            self.width(Self::power_label(m)),
+            self.width("vms.force_stop"),
+            self.width("vms.show"),
+        );
         let y = d.bottom() - size::CONTROL_HEIGHT;
         [
-            Rect::new(d.x, y, ws, size::CONTROL_HEIGHT),
-            Rect::new(d.x + ws + 12, y, wt, size::CONTROL_HEIGHT),
+            Rect::new(d.x, y, wp, size::CONTROL_HEIGHT),
+            Rect::new(d.x + wp + 12, y, wf, size::CONTROL_HEIGHT),
             Rect::new(d.right() - wv, y, wv, size::CONTROL_HEIGHT),
         ]
+    }
+
+    fn rename_button(&self) -> Rect {
+        let d = detail();
+        let w = self.width("vms.rename");
+        Rect::new(d.right() - w, d.y + 4, w, size::CONTROL_HEIGHT)
+    }
+
+    fn name_field(&self) -> Rect {
+        let d = detail();
+        Rect::new(d.x, d.y + 3, self.rename_button().x - 12 - d.x, size::FIELD_HEIGHT)
+    }
+
+    /// The confirmation's panel and its buttons.
+    fn dialog(&self) -> (Rect, Rect, Rect) {
+        let r = Rect::new((W - 440) / 2, (H - 200) / 2, 440, 200);
+        let (yes, no) = (self.width("vms.force_stop"), self.width("vms.cancel"));
+        let y = r.bottom() - 20 - size::CONTROL_HEIGHT;
+        let confirm = Rect::new(r.right() - 24 - yes, y, yes, size::CONTROL_HEIGHT);
+        (r, confirm, Rect::new(confirm.x - 12 - no, y, no, size::CONTROL_HEIGHT))
     }
 
     fn current(&self) -> Option<Info> {
@@ -166,6 +223,14 @@ impl App<'_> {
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
+        if self.confirm.is_some() {
+            // Only the confirmation's buttons work while it is open.
+            let (_, yes, no) = self.dialog();
+            return [(yes, Hit::Confirm), (no, Hit::Cancel)]
+                .into_iter()
+                .find(|(r, _)| r.contains(x, y))
+                .map(|(_, h)| h);
+        }
         if self.new_button().contains(x, y) {
             return Some(Hit::New);
         }
@@ -174,7 +239,7 @@ impl App<'_> {
                 return Some(Hit::Row(i));
             }
         }
-        self.current()?;
+        let m = self.current()?;
         for (i, r) in ui::segments::<2>(control(0)).into_iter().enumerate() {
             if r.contains(x, y) {
                 return Some(Hit::Guest(i));
@@ -186,14 +251,17 @@ impl App<'_> {
             }
         }
         let [less, more] = self.memory_buttons();
-        let [start, stop, show] = self.power_buttons();
+        let [power, force, show] = self.power_buttons(&m);
+        if Self::can_force(&m) && force.contains(x, y) {
+            return Some(Hit::ForceStop);
+        }
         [
             (less, Hit::Less),
             (more, Hit::More),
             (self.autostart_toggle(), Hit::Autostart),
-            (start, Hit::Start),
-            (stop, Hit::Stop),
+            (power, Hit::Power),
             (show, Hit::Show),
+            (self.rename_button(), Hit::Rename),
         ]
         .into_iter()
         .find(|(r, _)| r.contains(x, y))
@@ -298,7 +366,7 @@ impl App<'_> {
         }
         let mut buf = [0u8; 96];
         let title = tr_fmt(self.lang, "vms.screen_title", m.name(), &mut buf);
-        let flags = LAYER_NORMAL | FLAG_DECORATED;
+        let flags = LAYER_NORMAL | FLAG_DECORATED | FLAG_ALL_KEYS;
         let Ok(win) = d.create(SCREEN_WIDTH, SCREEN_HEIGHT, PLACE_AUTO, PLACE_AUTO, flags, title)
         else {
             let _ = ipc::mem_unmap(SCREEN_AT);
@@ -317,8 +385,153 @@ impl App<'_> {
         self.screen = Some(s);
     }
 
+    /// A key for the machine whose screen window is open. `None`: the
+    /// window lost the keyboard, so the machine's keys are all released.
+    fn type_key(&mut self, e: Option<&Event>) {
+        let Some(s) = self.screen.as_ref() else { return };
+        let running = |m: &Info| m.name() == s.name() && m.state == State::Running;
+        let Some(i) = (0..self.count).find(|&i| self.list[i].is_some_and(|m| running(&m))) else {
+            return;
+        };
+        let word = match e {
+            None => 0,
+            Some(e) => {
+                // A key known only by its code (from a remote desktop) is
+                // the one that types it on a US keyboard.
+                let (position, mods) = match e.position {
+                    0 => match foddi_keymap::us_position(e.code) {
+                        Some(p) => p,
+                        None => return,
+                    },
+                    p => (p as u8, (p >> 8) as u8),
+                };
+                key_word(position, mods, e.is(EventKind::KeyUp))
+            }
+        };
+        let _ = self.vms.key(i, word);
+        // Such keys come without their release.
+        if e.is_some_and(|e| e.position == 0) {
+            let _ = self.vms.key(i, 0);
+        }
+    }
+
+    fn start_rename(&mut self) {
+        let Some(m) = self.current() else { return };
+        if m.state == State::Running {
+            self.note = Some("vms.busy");
+            return;
+        }
+        let mut text = Text::new();
+        let _ = text.write_str(m.name());
+        self.note = None;
+        self.renaming = Some(text);
+    }
+
+    fn finish_rename(&mut self) {
+        let Some(text) = self.renaming.as_ref() else { return };
+        let name = text.as_str();
+        if !valid_name(name) {
+            self.note = Some("vms.bad_name");
+            return;
+        }
+        match self.vms.rename(self.selected, name) {
+            Ok(i) => {
+                println!("vms: renamed to '{name}'");
+                self.selected = i;
+                self.renaming = None;
+                self.note = None;
+                self.refresh();
+            }
+            Err(EEXIST) => self.note = Some("vms.name_taken"),
+            Err(EBUSY) => self.note = Some("vms.busy"),
+            Err(e) => println!("vms: cannot rename to '{name}': error {e}"),
+        }
+    }
+
+    /// A key typed in the app's own window. Returns whether it did
+    /// something.
+    fn typed(&mut self, code: u32) -> bool {
+        if self.confirm.is_some() {
+            if code == key::ESCAPE {
+                self.confirm = None;
+            }
+            return code == key::ESCAPE;
+        }
+        let Some(text) = self.renaming.as_mut() else {
+            if code == key::F2 {
+                self.start_rename();
+            }
+            return code == key::F2;
+        };
+        match code {
+            key::ENTER => self.finish_rename(),
+            key::ESCAPE => {
+                self.renaming = None;
+                self.note = None;
+            }
+            key::BACKSPACE => text.pop(),
+            // The characters of `valid_name`.
+            _ => match char::from_u32(code) {
+                Some(c) if c.is_ascii_alphanumeric() || " -_".contains(c) => {
+                    let _ = text.write_char(c);
+                }
+                _ => return false,
+            },
+        }
+        true
+    }
+
+    fn power(&mut self) {
+        let Some(m) = self.current() else { return };
+        self.note = None;
+        match (m.state, m.guest) {
+            (State::Running, Guest::Linux) => match self.vms.shut_down(self.selected) {
+                Ok(()) => {
+                    println!("vms: asked '{}' to shut down", m.name());
+                    self.note = Some("vms.shutting_down");
+                }
+                Err(e) => println!("vms: cannot shut down '{}': error {e}", m.name()),
+            },
+            (State::Running, Guest::Test) => self.stop(&m),
+            _ => match self.vms.start(self.selected) {
+                Ok(()) => println!("vms: started '{}'", m.name()),
+                Err(e) => println!("vms: cannot start '{}': error {e}", m.name()),
+            },
+        }
+        self.refresh();
+    }
+
+    /// Stops `m` at once, wherever it is in the list now.
+    fn stop(&mut self, m: &Info) {
+        self.refresh();
+        let same = |o: &Option<Info>| o.is_some_and(|o| o.name() == m.name());
+        if let Some(i) = self.list.iter().position(same)
+            && self.vms.stop(i).is_ok()
+        {
+            println!("vms: stopped '{}'", m.name());
+        }
+        self.refresh();
+    }
+
     fn act(&mut self, hit: Hit, d: &mut Display) {
+        if !matches!(hit, Hit::Rename) && self.renaming.take().is_some() {
+            self.note = None;
+        }
         match hit {
+            Hit::Rename if self.renaming.is_some() => self.finish_rename(),
+            Hit::Rename => self.start_rename(),
+            Hit::Power => self.power(),
+            Hit::ForceStop => {
+                self.confirm = self.current();
+                println!("vms: asking before a forced stop");
+            }
+            Hit::Cancel => self.confirm = None,
+            Hit::Confirm => {
+                if let Some(m) = self.confirm.take() {
+                    self.stop(&m);
+                    self.note = None;
+                }
+            }
             Hit::Show => self.show_screen(d),
             Hit::New => self.create(),
             Hit::Row(i) => {
@@ -338,22 +551,6 @@ impl App<'_> {
                     MEMORY.iter().copied().find(|&x| x > m.memory_mib).unwrap_or(m.memory_mib)
             }),
             Hit::Autostart => self.change(|m| m.autostart = !m.autostart),
-            Hit::Start => {
-                let Some(m) = self.current() else { return };
-                match self.vms.start(self.selected) {
-                    Ok(()) => println!("vms: started '{}'", m.name()),
-                    Err(e) => println!("vms: cannot start '{}': error {e}", m.name()),
-                }
-                self.note = None;
-                self.refresh();
-            }
-            Hit::Stop => {
-                let Some(m) = self.current() else { return };
-                if m.state == State::Running && self.vms.stop(self.selected).is_ok() {
-                    println!("vms: stopped '{}'", m.name());
-                }
-                self.refresh();
-            }
         }
     }
 
@@ -369,8 +566,9 @@ impl App<'_> {
         }
     }
 
-    fn state_text(&self, s: State) -> &'static str {
-        match s {
+    fn state_text(&self, m: &Info) -> &'static str {
+        match m.state {
+            State::Running if m.stopping => tr(self.lang, "vms.state.stopping"),
             State::Off => tr(self.lang, "vms.state.off"),
             State::Running => tr(self.lang, "vms.state.running"),
             State::Failed => tr(self.lang, "vms.state.failed"),
@@ -419,14 +617,28 @@ impl App<'_> {
                 State::Off => color::muted(),
             };
             c.fill_circle(r.x + 16, r.y + 33, 4, dot);
-            f.regular14.draw(&mut c, r.x + 26, r.y + 38, self.state_text(m.state), color::muted());
+            f.regular14.draw(&mut c, r.x + 26, r.y + 38, self.state_text(&m), color::muted());
         }
 
         let Some(m) = self.current() else { return };
         let d = detail();
         let running = m.state == State::Running;
-        f.medium20.draw(&mut c, d.x, d.y + 22, m.name(), color::foreground());
-        f.regular14.draw(&mut c, d.x, d.y + 44, self.state_text(m.state), color::muted());
+        if let Some(text) = &self.renaming {
+            let r = self.name_field();
+            ui::text_field(&mut c, &f.regular14, r, text.as_str(), "", true, true);
+        } else {
+            f.medium20.draw(&mut c, d.x, d.y + 22, m.name(), color::foreground());
+            f.regular14.draw(&mut c, d.x, d.y + 44, self.state_text(&m), color::muted());
+        }
+        let label = if self.renaming.is_some() { "vms.save" } else { "vms.rename" };
+        ui::button(
+            &mut c,
+            &f.medium14,
+            self.rename_button(),
+            tr(lang, label),
+            ButtonKind::Secondary,
+            self.look(Hit::Rename, !running),
+        );
 
         let labels = ["vms.guest", "vms.network", "vms.memory", "vms.autostart"];
         for (i, key) in labels.iter().enumerate() {
@@ -494,7 +706,7 @@ impl App<'_> {
         let mut buf = [0u8; 160];
         let note = match self.note {
             Some(key) => Some(tr(lang, key)),
-            None if m.guest == Guest::Linux => {
+            None if m.guest == Guest::Linux && !running => {
                 Some(tr_fmt(lang, "vms.linux_files", m.name(), &mut buf))
             }
             None if m.state == State::Failed && m.exit_code != 0 => {
@@ -505,9 +717,7 @@ impl App<'_> {
         if let Some(text) = note {
             f.regular14.draw_wrapped(&mut c, d.x, note_y, d.w, 20, text, color::muted());
         }
-        let [start, stop, show] = self.power_buttons();
-        let start_look = self.look(Hit::Start, !running);
-        let stop_look = self.look(Hit::Stop, running);
+        let [power, force, show] = self.power_buttons(&m);
         ui::button(
             &mut c,
             &f.medium14,
@@ -519,19 +729,44 @@ impl App<'_> {
         ui::button(
             &mut c,
             &f.medium14,
-            start,
-            tr(lang, "vms.start"),
+            power,
+            tr(lang, Self::power_label(&m)),
             ButtonKind::Primary,
-            start_look,
+            self.look(Hit::Power, !m.stopping),
         );
-        ui::button(
-            &mut c,
-            &f.medium14,
-            stop,
-            tr(lang, "vms.stop"),
-            ButtonKind::Secondary,
-            stop_look,
-        );
+        if Self::can_force(&m) {
+            ui::button(
+                &mut c,
+                &f.medium14,
+                force,
+                tr(lang, "vms.force_stop"),
+                ButtonKind::Secondary,
+                self.look(Hit::ForceStop, true),
+            );
+        }
+        if let Some(m) = &self.confirm {
+            self.draw_confirm(&mut c, m);
+        }
+    }
+
+    /// "Force stop?", over the dimmed window.
+    fn draw_confirm(&self, c: &mut Canvas, m: &Info) {
+        let f = self.f;
+        let (r, yes, no) = self.dialog();
+        c.fill_rect_alpha(Rect::new(0, 0, W, H), Color::hex(0), color::overlay_alpha());
+        ui::panel(c, r);
+        c.stroke_round_rect(r, size::PANEL_RADIUS, 1, color::control_border());
+        let mut buf = [0u8; 96];
+        let title = tr_fmt(self.lang, "vms.stop_title", m.name(), &mut buf);
+        f.medium16.draw(c, r.x + 24, r.y + 36, title, color::foreground());
+        let text = tr(self.lang, "vms.stop_confirm");
+        f.regular14.draw_wrapped(c, r.x + 24, r.y + 64, r.w - 48, 20, text, color::muted());
+        for (hit, r, key, kind) in [
+            (Hit::Cancel, no, "vms.cancel", ButtonKind::Secondary),
+            (Hit::Confirm, yes, "vms.force_stop", ButtonKind::Primary),
+        ] {
+            ui::button(c, &f.medium14, r, tr(self.lang, key), kind, self.look(hit, true));
+        }
     }
 }
 
@@ -557,6 +792,8 @@ fn main() -> i32 {
         note: None,
         service: false,
         screen: None,
+        renaming: None,
+        confirm: None,
     };
     app.refresh();
     app.draw(&mut win);
@@ -570,10 +807,15 @@ fn main() -> i32 {
         let mut dirty = false;
         while let Some(e) = d.next_event() {
             if app.screen.as_ref().is_some_and(|s| s.win.id == e.surface) {
-                if e.is(EventKind::Close)
-                    && let Some(s) = app.screen.take()
-                {
-                    close_screen(&d, s);
+                if e.is(EventKind::Close) {
+                    app.type_key(None);
+                    if let Some(s) = app.screen.take() {
+                        close_screen(&d, s);
+                    }
+                } else if e.is(EventKind::Key) || e.is(EventKind::KeyUp) {
+                    app.type_key(Some(&e));
+                } else if e.is(EventKind::Focus) && e.code != 1 {
+                    app.type_key(None);
                 }
                 continue;
             }
@@ -584,6 +826,18 @@ fn main() -> i32 {
             if e.is(EventKind::AppearanceChanged) {
                 foddi_gfx::theme::apply(e.code);
                 dirty = true;
+                continue;
+            }
+            if e.is(EventKind::Key) {
+                dirty |= app.typed(e.code);
+                continue;
+            }
+            // Only the pointer from here on.
+            if !(e.is(EventKind::MouseMove)
+                || e.is(EventKind::ButtonDown)
+                || e.is(EventKind::ButtonUp)
+                || e.is(EventKind::Leave))
+            {
                 continue;
             }
             let over = if e.is(EventKind::Leave) { None } else { app.hit(e.x, e.y) };

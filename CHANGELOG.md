@@ -19,6 +19,16 @@ release moves it under its version when `develop` is merged into `main`.
 - Sound devices (ADR-0090): the HD Audio driver works with interrupts,
   follows what is plugged in and can use HDMI and DisplayPort outputs
   (these two not tried on real boards yet).
+- Virtual machines (V5): what is typed in a machine's screen window goes to
+  its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
+  turn itself off (the ACPI power button) and Force stop asks for
+  confirmation first; machines that are off can be renamed; a guest that
+  restarts starts again by itself. Only guests that support ACPI answer to
+  Shut down.
+- System log: what a virtual machine's guest prints is never recorded as a
+  system warning or error, so a diagnosis does not send it to an AI service.
+- Display server: a key event says which key it was, and a window can ask
+  for the keys without a key code (F1, F3 to F12, Insert).
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function
@@ -162,7 +172,7 @@ Settings. Experimental: try it in a virtual machine.
   cannot answer, the incident goes to the next agent of the task, which may
   be a service, under that agent's notice. A report too long for the model's
   context is cut at its end.
-- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
+- Virtual machines app and manager (V5, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked
   "start with FoddiOS" at boot. The Virtual machines app (English and

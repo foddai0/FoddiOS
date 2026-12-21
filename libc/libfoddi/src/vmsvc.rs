@@ -7,11 +7,12 @@
 //! A machine is known by its index in `vmmd`'s list (0 to
 //! `VM_COUNT` - 1, in name order). Settings and the machine's state travel
 //! as [`Info`]: `data[0]` guest (bits 0-7), switch (8-15), start with
-//! FoddiOS (bit 16), state (24-31) and the exit code of a monitor that
+//! FoddiOS (bit 16), shutting down (bit 17), state (24-31) and the exit code of a monitor that
 //! stopped (32-63, signed); `data[1]` memory in MiB; `data[2..6]` the
 //! name, 32 bytes, zero padded.
 
 use crate::ipc::{self, Handle, Message};
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Reply `data[0]`: how many machines there are.
 pub const VM_COUNT: u64 = 1;
@@ -32,10 +33,76 @@ pub const VM_SET: u64 = 6;
 /// Request `data[0]`: index. Reply `cap`: the machine's screen, a memory
 /// object (`READ` only) of [`SCREEN_WIDTH`] x [`SCREEN_HEIGHT`] pixels, 32
 /// bits each (blue, green, red, unused), rows [`SCREEN_WIDTH`] pixels
-/// apart. It stays after the machine ends, showing its last picture, until
-/// the machine starts again with a new one. `ENOENT` if the machine has not
+/// apart. It stays after the machine ends, showing its last picture; when
+/// the machine starts again it is cleared and used again. `ENOENT` if the machine has not
 /// run since FoddiOS started.
 pub const VM_SCREEN: u64 = 7;
+/// Request `data[0]`: index, `data[2..6]`: the new name, as in [`Info`].
+/// Renames the machine and its folder. Reply `data[0]`: its new index.
+/// Errors: `EBUSY` while it runs, `EEXIST` when the name is taken,
+/// `EINVAL` for a bad name.
+pub const VM_RENAME: u64 = 8;
+/// Request `data[0]`: index. Presses the machine's power button: the
+/// guest is asked to shut down and turns the machine off by itself, if it
+/// answers at all. `EINVAL` if it does not run or its guest has no power
+/// button (the test guest).
+pub const VM_SHUTDOWN: u64 = 9;
+/// Request `data[0]`: index, `data[1]`: a key for the machine's keyboard
+/// (see [`key_word`]). `EINVAL` if the machine does not run, `EBUSY` when
+/// it has not read its last [`KEYS_MAX`] keys.
+pub const VM_KEY: u64 = 10;
+
+/// Bits of a machine's notification, signalled by `vmmd` to its monitor:
+/// keys wait in the [`KeyRing`]; the power button was pressed.
+pub const WAKE_KEYS: u64 = 1 << 41;
+pub const WAKE_POWER: u64 = 1 << 42;
+/// The monitor's exit code when the guest asked for a restart.
+pub const EXIT_RESTART: i32 = 10;
+
+/// The keys waiting for a machine.
+pub const KEYS_MAX: usize = 256;
+
+/// A key as `VM_KEY` and the key ring carry it: its position (a usage of
+/// the HID keyboard page) in bits 0-7, the modifiers held
+/// (`foddi_keymap::mods`) in bits 8-15, bit 16 when it was released.
+/// 0 releases every key (the window lost the keyboard).
+pub const fn key_word(position: u8, modifiers: u8, released: bool) -> u32 {
+    position as u32 | (modifiers as u32) << 8 | (released as u32) << 16
+}
+
+/// Keys on their way to a monitor: a page shared by `vmmd`, which only
+/// pushes, and the monitor, which only pops.
+#[repr(C)]
+pub struct KeyRing {
+    head: AtomicU32,
+    tail: AtomicU32,
+    keys: [AtomicU32; KEYS_MAX],
+}
+
+const _: () = assert!(core::mem::size_of::<KeyRing>() <= 4096);
+
+impl KeyRing {
+    /// Adds a key; false when the ring is full.
+    pub fn push(&self, key: u32) -> bool {
+        let head = self.head.load(Ordering::Relaxed);
+        if head.wrapping_sub(self.tail.load(Ordering::Acquire)) as usize >= KEYS_MAX {
+            return false;
+        }
+        self.keys[head as usize % KEYS_MAX].store(key, Ordering::Relaxed);
+        self.head.store(head.wrapping_add(1), Ordering::Release);
+        true
+    }
+
+    pub fn pop(&self) -> Option<u32> {
+        let tail = self.tail.load(Ordering::Relaxed);
+        if tail == self.head.load(Ordering::Acquire) {
+            return None;
+        }
+        let key = self.keys[tail as usize % KEYS_MAX].load(Ordering::Relaxed);
+        self.tail.store(tail.wrapping_add(1), Ordering::Release);
+        Some(key)
+    }
+}
 
 /// The size of a machine's screen.
 pub const SCREEN_WIDTH: i32 = 800;
@@ -137,6 +204,8 @@ pub struct Info {
     pub memory_mib: u32,
     pub autostart: bool,
     pub state: State,
+    /// Running, and its guest was asked to shut down.
+    pub stopping: bool,
     pub exit_code: i32,
 }
 
@@ -150,6 +219,25 @@ pub fn valid_name(s: &str) -> bool {
         && s.bytes().all(|b| b.is_ascii_alphanumeric() || b" -_".contains(&b))
 }
 
+/// A name in `data[2..6]`, zero padded.
+fn encode_name(name: &[u8; NAME_MAX], msg: &mut Message) {
+    for (i, chunk) in name.chunks(8).enumerate() {
+        let mut w = [0u8; 8];
+        w.copy_from_slice(chunk);
+        msg.data[2 + i] = u64::from_le_bytes(w);
+    }
+}
+
+/// The name in `data[2..6]` and its length.
+pub fn decode_name(msg: &Message) -> ([u8; NAME_MAX], usize) {
+    let mut name = [0u8; NAME_MAX];
+    for i in 0..4 {
+        name[i * 8..i * 8 + 8].copy_from_slice(&msg.data[2 + i].to_le_bytes());
+    }
+    let len = name.iter().position(|&b| b == 0).unwrap_or(NAME_MAX);
+    (name, len)
+}
+
 impl Info {
     pub fn new(name: &str, guest: Guest, switch: Switch, memory_mib: u32) -> Info {
         let mut i = Info {
@@ -160,6 +248,7 @@ impl Info {
             memory_mib,
             autostart: false,
             state: State::Off,
+            stopping: false,
             exit_code: 0,
         };
         i.set_name(name);
@@ -181,30 +270,24 @@ impl Info {
         msg.data[0] = self.guest.code()
             | self.switch.code() << 8
             | (self.autostart as u64) << 16
+            | (self.stopping as u64) << 17
             | self.state.code() << 24
             | (self.exit_code as u32 as u64) << 32;
         msg.data[1] = self.memory_mib as u64;
-        for (i, chunk) in self.name.chunks(8).enumerate() {
-            let mut w = [0u8; 8];
-            w.copy_from_slice(chunk);
-            msg.data[2 + i] = u64::from_le_bytes(w);
-        }
+        encode_name(&self.name, msg);
     }
 
     /// None for an unknown guest or switch.
     pub fn decode(msg: &Message) -> Option<Info> {
         let w = msg.data[0];
-        let mut name = [0u8; NAME_MAX];
-        for i in 0..4 {
-            name[i * 8..i * 8 + 8].copy_from_slice(&msg.data[2 + i].to_le_bytes());
-        }
-        let name_len = name.iter().position(|&b| b == 0).unwrap_or(NAME_MAX);
+        let (name, name_len) = decode_name(msg);
         Some(Info {
             name,
             name_len,
             guest: Guest::from_code(w & 0xff)?,
             switch: Switch::from_code(w >> 8 & 0xff)?,
             autostart: w >> 16 & 1 != 0,
+            stopping: w >> 17 & 1 != 0,
             state: State::from_code(w >> 24 & 0xff),
             exit_code: (w >> 32) as u32 as i32,
             memory_mib: msg.data[1].min(u32::MAX as u64) as u32,
@@ -262,6 +345,35 @@ impl Vms {
     pub fn stop(&self, index: usize) -> Result<(), i64> {
         let mut msg = Message::new(VM_STOP);
         msg.data[0] = index as u64;
+        self.call(&mut msg)
+    }
+
+    /// Asks the guest to shut down (see [`VM_SHUTDOWN`]).
+    pub fn shut_down(&self, index: usize) -> Result<(), i64> {
+        let mut msg = Message::new(VM_SHUTDOWN);
+        msg.data[0] = index as u64;
+        self.call(&mut msg)
+    }
+
+    /// Renames a machine that is off; its index may change.
+    pub fn rename(&self, index: usize, name: &str) -> Result<usize, i64> {
+        if name.len() > NAME_MAX {
+            return Err(crate::syscall::EINVAL);
+        }
+        let mut msg = Message::new(VM_RENAME);
+        msg.data[0] = index as u64;
+        let mut padded = [0; NAME_MAX];
+        padded[..name.len()].copy_from_slice(name.as_bytes());
+        encode_name(&padded, &mut msg);
+        self.call(&mut msg)?;
+        Ok(msg.data[0] as usize)
+    }
+
+    /// Sends a key ([`key_word`]) to the machine's keyboard.
+    pub fn key(&self, index: usize, key: u32) -> Result<(), i64> {
+        let mut msg = Message::new(VM_KEY);
+        msg.data[0] = index as u64;
+        msg.data[1] = key as u64;
         self.call(&mut msg)
     }
 

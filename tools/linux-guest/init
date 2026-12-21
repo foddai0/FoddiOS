@@ -1,8 +1,9 @@
 #!/bin/busybox sh
 # /init of the Linux test guest (V3, ADR-0015): sets up the usual
-# filesystems and starts a shell on the serial console.
+# filesystems and starts a shell on the serial console and one on the
+# screen. The power button (acpid) turns the machine off cleanly.
 /bin/busybox --install -s /bin
-mkdir -p /proc /sys /dev /tmp /mnt
+mkdir -p /proc /sys /dev /tmp /mnt /var/run /var/log
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev
@@ -10,5 +11,8 @@ mount -t devtmpfs devtmpfs /dev
 # the middle of the shell's prompt and commands, which the test reads.
 dmesg -n 1
 echo "FoddiOS test guest: Linux $(uname -r) is up"
-export PS1='linux# ' HOME=/ PATH=/bin
+acpid
+export HOME=/ PATH=/bin
+PS1='vm# ' setsid -c sh </dev/tty1 >/dev/tty1 2>&1 &
+export PS1='linux# '
 exec setsid cttyhack sh
