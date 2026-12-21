@@ -19,8 +19,9 @@ pub const NAME_REMOVED: &str = "<name removed>";
 pub const ADDRESS_REMOVED: &str = "<address>";
 
 /// Servers whose lines name other people's files, shares, accounts,
-/// machines and addresses: file sharing and remote access (LEG12).
-const SHARING: [&[u8]; 4] = [b"smbd: ", b"nfsd: ", b"remoted: ", b"webadmin: "];
+/// machines and addresses: file sharing and remote access (LEG12), and
+/// the display server, which quotes window titles.
+const SHARING: [&[u8]; 5] = [b"smbd: ", b"nfsd: ", b"remoted: ", b"webadmin: ", b"display: "];
 
 /// Whether the line so far comes from one of the `SHARING` servers, whose
 /// quoted names and client addresses may be other people's.
@@ -355,6 +356,12 @@ mod tests {
         let (o, n) = run("a b", "a");
         assert_eq!(&o[..n], b"a b");
         assert_eq!(profile_name("lang=it\nname=Valerio\n"), "Valerio");
+    }
+
+    #[test]
+    fn window_titles() {
+        let (o, n) = run("display: window 'Letter to Mario' shown", "");
+        assert_eq!(&o[..n], b"display: window '<name removed>' shown");
     }
 
     #[test]

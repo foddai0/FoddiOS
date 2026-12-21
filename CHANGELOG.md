@@ -16,7 +16,9 @@ release moves it under its version when `develop` is merged into `main`.
   machine's own. Windows left on a screen that went come back to the main
   one, and maximized windows take the new size. During a session the
   machine's own screens show a padlock and its keyboard and mouse do
-  nothing. Programs give the memory of a surface back when they remove or
+  nothing. For now the desktop cannot be taken back at the machine
+  itself: the session ends when the client leaves or the machine
+  restarts. Programs give the memory of a surface back when they remove or
   enlarge it, so the desktop no longer grows with every new layout.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
