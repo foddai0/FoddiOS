@@ -1670,14 +1670,8 @@ const SPI_GETWORKAREA: u32 = 0x30;
 fn system_parameters(action: u32, _param: u32, out: u64, unicode: bool) -> BOOL {
     match action {
         SPI_GETWORKAREA => {
-            let (w, h) = user::screen_size();
-            put_ltrb(
-                out,
-                0,
-                libfoddi::display::MENU_BAR_SPACE,
-                w,
-                h - libfoddi::display::TASKBAR_SPACE,
-            );
+            let r = crate::winpos::work_area();
+            put_ltrb(out, r.x, r.y, r.x + r.w, r.y + r.h);
             TRUE
         }
         SPI_GETNONCLIENTMETRICS => {
