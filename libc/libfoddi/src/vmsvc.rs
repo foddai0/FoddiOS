@@ -8,7 +8,8 @@
 //! `VM_COUNT` - 1, in name order). Settings and the machine's state travel
 //! as [`Info`]: `data[0]` guest (bits 0-7), switch (8-15), start with
 //! FoddiOS (bit 16), shutting down (bit 17), state (24-31) and the exit code of a monitor that
-//! stopped (32-63, signed); `data[1]` memory in MiB; `data[2..6]` the
+//! stopped (32-63, signed); `data[1]` memory in MiB (bits 0-31) and
+//! processors (32-39); `data[2..6]` the
 //! name, 32 bytes, zero padded.
 
 use crate::ipc::{self, Handle, Message};
@@ -117,6 +118,8 @@ pub const MAX_MACHINES: usize = 16;
 /// Memory a machine may have, in MiB.
 pub const MIN_MEMORY_MIB: u32 = 16;
 pub const MAX_MEMORY_MIB: u32 = 3072;
+/// Most processors a machine may have.
+pub const MAX_CPUS: u32 = 4;
 
 /// What runs in the machine.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -202,6 +205,8 @@ pub struct Info {
     pub guest: Guest,
     pub switch: Switch,
     pub memory_mib: u32,
+    /// Processors, 1 to [`MAX_CPUS`].
+    pub cpus: u32,
     pub autostart: bool,
     pub state: State,
     /// Running, and its guest was asked to shut down.
@@ -246,6 +251,7 @@ impl Info {
             guest,
             switch,
             memory_mib,
+            cpus: 1,
             autostart: false,
             state: State::Off,
             stopping: false,
@@ -273,7 +279,7 @@ impl Info {
             | (self.stopping as u64) << 17
             | self.state.code() << 24
             | (self.exit_code as u32 as u64) << 32;
-        msg.data[1] = self.memory_mib as u64;
+        msg.data[1] = self.memory_mib as u64 | (self.cpus as u64) << 32;
         encode_name(&self.name, msg);
     }
 
@@ -290,7 +296,8 @@ impl Info {
             stopping: w >> 17 & 1 != 0,
             state: State::from_code(w >> 24 & 0xff),
             exit_code: (w >> 32) as u32 as i32,
-            memory_mib: msg.data[1].min(u32::MAX as u64) as u32,
+            memory_mib: msg.data[1] as u32,
+            cpus: (msg.data[1] >> 32 & 0xff) as u32,
         })
     }
 }

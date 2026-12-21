@@ -1,7 +1,7 @@
 //! Virtual machines: the app for FoddiOS's virtual machines (ADR-0015,
 //! V5), in the style of a hypervisor manager. On the left the list of
 //! machines with their state; on the right the selected machine's
-//! settings (guest, network switch, memory, start with FoddiOS) and its
+//! settings (guest, network switch, memory, processors, start with FoddiOS) and its
 //! power buttons: Start; while it runs, Shut down (Linux: the guest is
 //! asked to turn itself off) and Force stop, which asks for confirmation
 //! first, or just Stop for the test guest, which has nothing to lose.
@@ -39,7 +39,7 @@ libfoddi::entry!(main);
 const VMMD: Handle = 1;
 
 const W: i32 = 720;
-const H: i32 = 460;
+const H: i32 = 512;
 const PAD: i32 = 24;
 const LIST_W: i32 = 220;
 const ROW: i32 = 48;
@@ -53,6 +53,9 @@ const SCREEN_AT: u64 = 0x40_0000_0000;
 /// The memory sizes offered, in MiB.
 const MEMORY: [u32; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 const NEW_MEMORY: u32 = 64;
+/// The settings changed with a - and a + button.
+const MEMORY_ROW: i32 = 2;
+const CPUS_ROW: i32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
@@ -60,8 +63,10 @@ enum Hit {
     Row(usize),
     Guest(usize),
     Switch(usize),
-    Less,
-    More,
+    LessMemory,
+    MoreMemory,
+    FewerCpus,
+    MoreCpus,
     Autostart,
     /// Start, Shut down or Stop: what the machine's state allows.
     Power,
@@ -154,13 +159,14 @@ impl App<'_> {
         Rect::new(PAD, PAD + 56 + i as i32 * ROW, LIST_W, ROW - 4)
     }
 
-    fn memory_buttons(&self) -> [Rect; 2] {
-        let c = control(2);
+    /// The - and + buttons of setting `row` (`MEMORY_ROW`, `CPUS_ROW`).
+    fn steppers(&self, row: i32) -> [Rect; 2] {
+        let c = control(row);
         [Rect::new(c.x, c.y, 40, c.h), Rect::new(c.x + 40 + 96, c.y, 40, c.h)]
     }
 
     fn autostart_toggle(&self) -> Rect {
-        let c = control(3);
+        let c = control(4);
         Rect::new(c.x, c.y + (c.h - ui::TOGGLE_H) / 2, ui::TOGGLE_W, ui::TOGGLE_H)
     }
 
@@ -250,14 +256,17 @@ impl App<'_> {
                 return Some(Hit::Switch(i));
             }
         }
-        let [less, more] = self.memory_buttons();
+        let [less, more] = self.steppers(MEMORY_ROW);
+        let [fewer, more_cpus] = self.steppers(CPUS_ROW);
         let [power, force, show] = self.power_buttons(&m);
         if Self::can_force(&m) && force.contains(x, y) {
             return Some(Hit::ForceStop);
         }
         [
-            (less, Hit::Less),
-            (more, Hit::More),
+            (less, Hit::LessMemory),
+            (more, Hit::MoreMemory),
+            (fewer, Hit::FewerCpus),
+            (more_cpus, Hit::MoreCpus),
             (self.autostart_toggle(), Hit::Autostart),
             (power, Hit::Power),
             (show, Hit::Show),
@@ -331,11 +340,12 @@ impl App<'_> {
         match self.vms.set(&m) {
             Ok(()) => {
                 println!(
-                    "vms: '{}' now {} guest, {} switch, {} MiB, autostart {}",
+                    "vms: '{}' now {} guest, {} switch, {} MiB, {} processor(s), autostart {}",
                     m.name(),
                     m.guest.name(),
                     m.switch.name(),
                     m.memory_mib,
+                    m.cpus,
                     if m.autostart { "on" } else { "off" }
                 );
                 self.note = None;
@@ -542,14 +552,16 @@ impl App<'_> {
             Hit::Switch(s) => {
                 self.change(|m| m.switch = [Switch::External, Switch::Internal, Switch::Nat][s])
             }
-            Hit::Less => self.change(|m| {
+            Hit::LessMemory => self.change(|m| {
                 m.memory_mib =
                     MEMORY.iter().rev().copied().find(|&x| x < m.memory_mib).unwrap_or(MEMORY[0])
             }),
-            Hit::More => self.change(|m| {
+            Hit::MoreMemory => self.change(|m| {
                 m.memory_mib =
                     MEMORY.iter().copied().find(|&x| x > m.memory_mib).unwrap_or(m.memory_mib)
             }),
+            Hit::FewerCpus => self.change(|m| m.cpus = m.cpus.saturating_sub(1).max(1)),
+            Hit::MoreCpus => self.change(|m| m.cpus = (m.cpus + 1).min(MAX_CPUS)),
             Hit::Autostart => self.change(|m| m.autostart = !m.autostart),
         }
     }
@@ -640,7 +652,7 @@ impl App<'_> {
             self.look(Hit::Rename, !running),
         );
 
-        let labels = ["vms.guest", "vms.network", "vms.memory", "vms.autostart"];
+        let labels = ["vms.guest", "vms.network", "vms.memory", "vms.cpus", "vms.autostart"];
         for (i, key) in labels.iter().enumerate() {
             let r = setting_row(i as i32);
             f.regular14.draw_centered_v(&mut c, r.x, r.y, r.h, tr(lang, key), color::muted());
@@ -667,42 +679,23 @@ impl App<'_> {
             m.switch.code() as usize,
             hover_seg(3, Hit::Switch),
         );
-        let [less, more] = self.memory_buttons();
-        let can_less = !running && m.memory_mib > MEMORY[0];
-        let can_more = !running && m.memory_mib < MEMORY[MEMORY.len() - 1];
-        ui::button(
-            &mut c,
-            &f.medium16,
-            less,
-            "-",
-            ButtonKind::Secondary,
-            self.look(Hit::Less, can_less),
-        );
-        ui::button(
-            &mut c,
-            &f.medium16,
-            more,
-            "+",
-            ButtonKind::Secondary,
-            self.look(Hit::More, can_more),
-        );
-        let mut mem = Text::<16>::new();
-        let _ = write!(mem, "{} MiB", m.memory_mib);
-        let mid = Rect::new(less.right(), less.y, more.x - less.right(), less.h);
-        let mw = f.medium14.width(mem.as_str());
-        f.medium14.draw_centered_v(
-            &mut c,
-            mid.x + (mid.w - mw) / 2,
-            mid.y,
-            mid.h,
-            mem.as_str(),
-            color::foreground(),
-        );
+        let mut text = Text::<16>::new();
+        let _ = write!(text, "{} MiB", m.memory_mib);
+        let can = [
+            !running && m.memory_mib > MEMORY[0],
+            !running && m.memory_mib < MEMORY[MEMORY.len() - 1],
+        ];
+        let hits = [Hit::LessMemory, Hit::MoreMemory];
+        self.draw_stepper(&mut c, MEMORY_ROW, text.as_str(), hits, can);
+        let mut text = Text::<16>::new();
+        let _ = write!(text, "{}", m.cpus);
+        let can = [!running && m.cpus > 1, !running && m.cpus < MAX_CPUS];
+        self.draw_stepper(&mut c, CPUS_ROW, text.as_str(), [Hit::FewerCpus, Hit::MoreCpus], can);
         let t = self.autostart_toggle();
         let tl = if running { Look::Disabled } else { self.look(Hit::Autostart, true) };
         ui::toggle(&mut c, t.x, t.y, m.autostart, tl);
 
-        let note_y = setting_row(4).y + 18;
+        let note_y = setting_row(5).y + 18;
         let mut buf = [0u8; 160];
         let note = match self.note {
             Some(key) => Some(tr(lang, key)),
@@ -747,6 +740,18 @@ impl App<'_> {
         if let Some(m) = &self.confirm {
             self.draw_confirm(&mut c, m);
         }
+    }
+
+    /// The value of setting `row` between its - and + buttons.
+    fn draw_stepper(&self, c: &mut Canvas, row: i32, value: &str, hits: [Hit; 2], can: [bool; 2]) {
+        let f = self.f;
+        let [less, more] = self.steppers(row);
+        for (i, (r, label)) in [(less, "-"), (more, "+")].into_iter().enumerate() {
+            let look = self.look(hits[i], can[i]);
+            ui::button(c, &f.medium16, r, label, ButtonKind::Secondary, look);
+        }
+        let x = less.right() + (more.x - less.right() - f.medium14.width(value)) / 2;
+        f.medium14.draw_centered_v(c, x, less.y, less.h, value, color::foreground());
     }
 
     /// "Force stop?", over the dimmed window.

@@ -1240,6 +1240,7 @@ vms.switch.external = External
 vms.switch.internal = Internal
 vms.switch.nat = NAT
 vms.memory = Memory
+vms.cpus = Processors
 vms.autostart = Start with FoddiOS
 vms.start = Start
 vms.stop = Stop

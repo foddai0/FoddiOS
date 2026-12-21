@@ -2,7 +2,7 @@
 //! boot image, which boots twice on the same disk.
 //!
 //! First boot (no machines yet): creates "Test VM" (FoddiOS's test guest,
-//! NAT switch, 32 MiB, starts with FoddiOS), checks that bad names and a
+//! NAT switch, 32 MiB, two processors, starts with FoddiOS), checks that bad names and a
 //! second machine of the same name are refused, starts it and waits for
 //! the guest to finish. Second boot: the machine is still there with its
 //! settings and `vmmd` started it by itself; once it has finished, its
@@ -25,11 +25,12 @@ const NAME: &str = "Test VM";
 
 fn describe(i: &Info) {
     println!(
-        "vms-check: '{}': {} guest, {} switch, {} MiB, autostart {}, state {:?}",
+        "vms-check: '{}': {} guest, {} switch, {} MiB, {} processor(s), autostart {}, state {:?}",
         i.name(),
         i.guest.name(),
         i.switch.name(),
         i.memory_mib,
+        i.cpus,
         i.autostart as u8,
         i.state
     );
@@ -57,6 +58,7 @@ fn wait_off(vms: &Vms) -> Option<Info> {
 fn first_boot(vms: &Vms) -> bool {
     let mut info = Info::new(NAME, Guest::Test, Switch::Nat, 32);
     info.autostart = true;
+    info.cpus = 2;
     let Ok(index) = vms.create(&info) else {
         println!("vms-check: FAIL: cannot create '{NAME}'");
         return false;
@@ -64,7 +66,9 @@ fn first_boot(vms: &Vms) -> bool {
     println!("vms-check: created '{NAME}'");
     let bad = Info::new("../x", Guest::Test, Switch::Nat, 32);
     let small = Info::new("Tiny", Guest::Test, Switch::Nat, 1);
-    if vms.create(&bad) != Err(EINVAL) || vms.create(&small) != Err(EINVAL) {
+    let mut wide = Info::new("Wide", Guest::Test, Switch::Nat, 32);
+    wide.cpus = MAX_CPUS + 1;
+    if [bad, small, wide].iter().any(|i| vms.create(i) != Err(EINVAL)) {
         println!("vms-check: FAIL: a bad machine was accepted");
         return false;
     }
@@ -89,6 +93,7 @@ fn second_boot(vms: &Vms) -> bool {
         || i.guest != Guest::Test
         || i.switch != Switch::Nat
         || i.memory_mib != 32
+        || i.cpus != 2
         || !i.autostart
     {
         println!("vms-check: FAIL: the settings did not survive the restart");

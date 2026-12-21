@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Virtual machines with up to four processors (V6): a Processors setting in
+  the app. FoddiOS still runs on one processor core, so this lets a guest
+  use several, but does not make it faster yet.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for

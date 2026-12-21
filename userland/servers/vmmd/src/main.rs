@@ -7,6 +7,7 @@
 //! guest=test
 //! switch=nat
 //! memory=16
+//! cpus=1
 //! autostart=1
 //! ```
 //!
@@ -154,7 +155,7 @@ fn switch_label(s: Switch) -> &'static str {
 }
 
 /// Reads `vm.cfg`; unknown lines are ignored, missing ones keep the
-/// defaults (test guest, NAT, 16 MiB, not started with FoddiOS).
+/// defaults (test guest, NAT, 16 MiB, one processor, not started with FoddiOS).
 fn parse(name: &str, text: &str) -> Info {
     let mut i = Info::new(name, Guest::Test, Switch::Nat, MIN_MEMORY_MIB);
     for line in text.lines() {
@@ -166,6 +167,11 @@ fn parse(name: &str, text: &str) -> Info {
                     i.memory_mib = m.clamp(MIN_MEMORY_MIB, MAX_MEMORY_MIB);
                 }
             }
+            Some(("cpus", v)) => {
+                if let Ok(n) = v.trim().parse::<u32>() {
+                    i.cpus = n.clamp(1, MAX_CPUS);
+                }
+            }
             Some(("autostart", v)) => i.autostart = v.trim() == "1",
             _ => {}
         }
@@ -174,7 +180,9 @@ fn parse(name: &str, text: &str) -> Info {
 }
 
 fn valid(info: &Info) -> bool {
-    valid_name(info.name()) && (MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&info.memory_mib)
+    valid_name(info.name())
+        && (MIN_MEMORY_MIB..=MAX_MEMORY_MIB).contains(&info.memory_mib)
+        && (1..=MAX_CPUS).contains(&info.cpus)
 }
 
 impl Vmmd {
@@ -271,10 +279,11 @@ impl Vmmd {
         let mut text = Buf::<128>::new();
         let _ = write!(
             text,
-            "guest={}\nswitch={}\nmemory={}\nautostart={}\n",
+            "guest={}\nswitch={}\nmemory={}\ncpus={}\nautostart={}\n",
             info.guest.name(),
             info.switch.name(),
             info.memory_mib,
+            info.cpus,
             info.autostart as u8
         );
         disk.save(config_path(info.name()).as_str(), text.as_str().as_bytes())
@@ -324,7 +333,7 @@ impl Vmmd {
             Grant::all(control),
             Grant::all(keys),
         ];
-        let mode = info.guest.code() | (info.memory_mib as u64) << 8;
+        let mode = info.guest.code() | (info.memory_mib as u64) << 8 | (info.cpus as u64) << 24;
         let r = process::spawn("vmm", &grants, [id, mode, info.switch.code(), 0]);
         let _ = ipc::cap_close(port);
         let _ = ipc::cap_close(obj);
@@ -345,11 +354,12 @@ impl Vmmd {
         m.info.state = State::Running;
         m.info.exit_code = 0;
         println!(
-            "vmmd: started '{}' as vm{id} ({} guest, {}, {} MiB, pid {})",
+            "vmmd: started '{}' as vm{id} ({} guest, {}, {} MiB, {} processor(s), pid {})",
             info.name(),
             info.guest.name(),
             switch_label(info.switch),
             info.memory_mib,
+            info.cpus,
             process::pid(p)
         );
         Ok(())
@@ -459,11 +469,12 @@ impl Vmmd {
                 self.save(&info)?;
                 let at = self.insert(Machine::new(info))?;
                 println!(
-                    "vmmd: created '{}' ({} guest, {}, {} MiB{})",
+                    "vmmd: created '{}' ({} guest, {}, {} MiB, {} processor(s){})",
                     info.name(),
                     info.guest.name(),
                     switch_label(info.switch),
                     info.memory_mib,
+                    info.cpus,
                     if info.autostart { ", starts with FoddiOS" } else { "" }
                 );
                 reply.data[0] = at as u64;
@@ -526,11 +537,12 @@ fn main() -> i32 {
     for i in 0..n {
         if let Some(m) = &d.machines[i] {
             println!(
-                "vmmd: machine '{}': {} guest, {}, {} MiB{}",
+                "vmmd: machine '{}': {} guest, {}, {} MiB, {} processor(s){}",
                 m.info.name(),
                 m.info.guest.name(),
                 switch_label(m.info.switch),
                 m.info.memory_mib,
+                m.info.cpus,
                 if m.info.autostart { ", starts with FoddiOS" } else { "" }
             );
         }

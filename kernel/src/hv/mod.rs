@@ -23,7 +23,7 @@ use crate::mm::{PAGE_SIZE, frame};
 use crate::sync::SpinLock;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Hardware support found at boot.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -126,6 +126,8 @@ pub struct Vm {
     /// port and MSR access exits, so the monitor sees them all.
     iopm: u64,
     msrpm: u64,
+    /// How many virtual CPUs were made for it.
+    cpus: AtomicUsize,
 }
 
 impl Vm {
@@ -159,7 +161,13 @@ impl Vm {
         for &msr in GUEST_MSRS {
             svm::pass_msr(msrpm, msr);
         }
-        Some(Vm { npt_root, memory: SpinLock::new(Vec::new()), iopm, msrpm })
+        Some(Vm {
+            npt_root,
+            memory: SpinLock::new(Vec::new()),
+            iopm,
+            msrpm,
+            cpus: AtomicUsize::new(0),
+        })
     }
 
     /// Maps a whole memory object at guest-physical `gpa` (page-aligned).
@@ -281,7 +289,7 @@ pub mod state {
 /// A virtual processor.
 pub struct Vcpu {
     /// Keeps the VM (its nested tables and permission maps) alive.
-    _vm: Arc<Vm>,
+    vm: Arc<Vm>,
     /// SVM: the VMCB frame.
     vmcb: u64,
     /// Guest registers not kept in the VMCB, and the guest x87/SSE state.
@@ -295,6 +303,7 @@ struct VcpuInner {
     fpu: alloc::boxed::Box<crate::arch::fpu::FpuState>,
     /// Where the host's x87/SSE registers wait while the guest's are loaded.
     host_fpu: alloc::boxed::Box<crate::arch::fpu::FpuState>,
+    asid: svm::Asid,
 }
 
 // SAFETY: `inner` is only accessed by the thread that set `running`.
@@ -306,13 +315,15 @@ impl Vcpu {
     pub fn new(vm: Arc<Vm>) -> Option<Vcpu> {
         let vmcb = frame::alloc_zeroed()?;
         svm::init_vmcb(vmcb, vm.npt_root, vm.iopm, vm.msrpm);
+        vm.cpus.fetch_add(1, Ordering::Relaxed);
         Some(Vcpu {
-            _vm: vm,
+            vm,
             vmcb,
             inner: core::cell::UnsafeCell::new(VcpuInner {
                 gprs: Gprs::default(),
                 fpu: crate::arch::fpu::FpuState::new(),
                 host_fpu: crate::arch::fpu::FpuState::new(),
+                asid: svm::Asid::default(),
             }),
             running: AtomicBool::new(false),
         })
@@ -340,7 +351,8 @@ impl Vcpu {
         let inner = unsafe { &mut *guard.0.inner.get() };
         inner.gprs.0.copy_from_slice(&regs[run::GPRS..run::GPRS + 16]);
         let mut host_interrupts = 0;
-        let outcome = svm::run(self.vmcb, inner, regs, stop, &mut host_interrupts);
+        let shared = self.vm.cpus.load(Ordering::Relaxed) > 1;
+        let outcome = svm::run(self.vmcb, inner, regs, stop, shared, &mut host_interrupts);
         regs[run::GPRS..run::GPRS + 16].copy_from_slice(&inner.gprs.0);
         regs[run::HOST_INTERRUPTS] = host_interrupts;
         outcome
@@ -352,7 +364,9 @@ impl Vcpu {
     }
 
     pub fn set_state(&self, s: &[u64; state::WORDS]) -> bool {
-        let Some(_guard) = self.claim() else { return false };
+        let Some(guard) = self.claim() else { return false };
+        // SAFETY: the guard gives this thread exclusive access.
+        unsafe { &mut *guard.0.inner.get() }.asid.forget();
         svm::set_state(self.vmcb, s)
     }
 }
