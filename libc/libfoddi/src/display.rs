@@ -466,10 +466,7 @@ impl Display {
         let size = (w as u64 * h as u64 * 4).div_ceil(4096) * 4096;
         let mem = ipc::mem_create(size)?;
         let addr = self.next_addr;
-        if let Err(e) = ipc::mem_map(mem, addr) {
-            let _ = ipc::cap_close(mem);
-            return Err(e);
-        }
+        ipc::mem_map(mem, addr)?;
         // Keep 2 MiB alignment between surfaces.
         self.next_addr += size.div_ceil(0x20_0000) * 0x20_0000;
         let mut msg = Message::new(SURFACE_CREATE);
@@ -477,14 +474,8 @@ impl Display {
         msg.data[0] = pack(w, h);
         msg.data[1] = pack(x, y);
         msg.data[2] = layer_flags;
-        let made = ipc::call(self.ep, &mut msg).and_then(|_| check(&msg));
-        // The server got its own handle; the mapping keeps the memory
-        // for this program until the surface is destroyed.
-        let _ = ipc::cap_close(mem);
-        if let Err(e) = made {
-            let _ = ipc::mem_unmap(addr);
-            return Err(e);
-        }
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)?;
         let s = Surface {
             id: msg.data[0] as u32,
             width: w,
@@ -567,8 +558,7 @@ impl Display {
 
     /// First half of a resize (see [`EventKind::Resize`]): gives `s` room
     /// for `w` x `h` pixels, in new memory when what it has is too small
-    /// (the old memory leaves this program at once; the display server
-    /// shows it until [`Display::resized`]). The program then
+    /// (memory only grows: nothing can be unmapped yet). The program then
     /// draws the whole surface and calls [`Display::resized`].
     pub fn resize(&mut self, s: &mut Surface, w: i32, h: i32) -> Result<(), i64> {
         if w <= 0 || h <= 0 {
@@ -586,9 +576,6 @@ impl Display {
             if let Some(old) = s.fresh.replace(mem) {
                 let _ = ipc::cap_close(old);
             }
-            // Nothing here refers to the old pixels: `pixels` borrows the
-            // surface, which is borrowed mutably now.
-            let _ = ipc::mem_unmap(s.addr);
             (s.addr, s.capacity) = (addr, size);
         }
         (s.width, s.height) = (w, h);
@@ -600,27 +587,15 @@ impl Display {
         let mut msg = Message::new(SURFACE_RESIZE);
         msg.data[0] = s.id as u64;
         msg.data[1] = pack(s.width, s.height);
-        let fresh = s.fresh.take();
-        if let Some(mem) = fresh {
+        if let Some(mem) = s.fresh.take() {
             msg.cap = mem as u64;
         }
-        let result = ipc::call(self.ep, &mut msg).and_then(|_| check(&msg));
-        if let Some(mem) = fresh {
-            // The server has its own handle now.
-            let _ = ipc::cap_close(mem);
-        }
-        result
+        ipc::call(self.ep, &mut msg)?;
+        check(&msg)
     }
 
-    /// Removes the surface and gives its memory back.
     pub fn destroy(&self, s: Surface) -> Result<(), i64> {
-        let result = self.call(SURFACE_DESTROY, &[s.id as u64]).map(|_| ());
-        // `s` is consumed, so no borrow of its pixels is left.
-        let _ = ipc::mem_unmap(s.addr);
-        if let Some(mem) = s.fresh {
-            let _ = ipc::cap_close(mem);
-        }
-        result
+        self.call(SURFACE_DESTROY, &[s.id as u64]).map(|_| ())
     }
 
     fn ring(&mut self) -> &mut EventRing {

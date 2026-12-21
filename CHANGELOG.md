@@ -18,6 +18,7 @@ release moves it under its version when `develop` is merged into `main`.
   machine's own screens show a padlock and its keyboard and mouse do
   nothing. For now the desktop cannot be taken back at the machine
   itself: the session ends when the client leaves or the machine
+  restarts.
   restarts. Programs give the memory of a surface back when they remove or
   enlarge it, so the desktop no longer grows with every new layout.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
