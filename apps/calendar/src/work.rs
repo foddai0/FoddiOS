@@ -116,7 +116,8 @@ pub fn now() -> i64 {
 }
 
 /// Whether this build can sign in to Microsoft accounts: it needs the
-/// app's registration (docs/CLOUD-REGISTRATION.md).
+/// app's registration (docs/CLOUD-REGISTRATION.md, which comes with the cloud
+/// backup, ADR-0058).
 pub fn microsoft(test: bool) -> Option<Provider> {
     if test {
         return Some(Provider {

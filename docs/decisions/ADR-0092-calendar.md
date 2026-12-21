@@ -29,7 +29,7 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
 - **Accounts**: Microsoft through Graph, both ways; CalDAV, both ways;
   published calendars (`.ics`, `webcal:`), to read. Google calendars, and
   Microsoft accounts whose company blocks the code, come as published
-  calendars. The app says so where the account is added.
+  calendars (for a work calendar, only if the company allows it). The app says so where the account is added.
 - **The server decides.** A change to an online calendar goes to the server
   first and appears here once it was accepted. CalDAV changes name the
   version they were made from (`If-Match`), so a change made elsewhere is
@@ -58,7 +58,9 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
   (`BACKUP_OAUTH_MICROSOFT_ID`, ADR-0058): one app, one id, with the
   delegated permission `Calendars.ReadWrite`. Each FoddiOS app asks the
   user only for its own permissions. A build without the id offers the
-  published link instead.
+  published link instead. Before a build carries the id, the website's
+  privacy notice covers Calendar too (FoddiOS receives no data; tokens stay
+  on the device), and Valerio accepts Microsoft's API terms himself.
 
 ## Alternatives
 - *One program for mail, calendar and contacts*: Valerio does not want it.

@@ -146,10 +146,15 @@ The Calendar app contacts only the calendar servers you add, over an
 encrypted connection, when it opens, every 15 minutes while it is open and
 when you change an event there: your account's service (for Microsoft
 accounts login.microsoftonline.com and graph.microsoft.com, for iCloud
-Apple's CalDAV servers) gets your sign-in, the events you change and your
-internet address, under its own privacy policy. FoddiOS sends your calendars to nobody
-else. The copies on your disk are not encrypted; passwords are never written
-to it.
+Apple's CalDAV servers) gets your sign-in, the events you add, change or
+delete and your internet address, under its own privacy policy
+([Microsoft](https://www.microsoft.com/en-us/privacy/privacystatement),
+[Apple](https://www.apple.com/legal/privacy/en-ww/)). The site of a published
+calendar (for example Google's) gets the calendar's address and your internet
+address. FoddiOS sends your calendars to nobody else, except inside your own
+encrypted backups if you set them up. The copies on your disk are not
+encrypted; passwords, sign-in tokens and the private addresses of published
+calendars are not written to it.
 If you download a model in the Local models app, FoddiOS fetches it from the
 publisher's repository on Hugging Face (huggingface.co, a US company, and its
 storage servers). Like any web request, Hugging Face sees your internet
@@ -198,6 +203,12 @@ only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
 endorsed by them and uses them only to name the services it can connect to.
+
+Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
+Apple and iCloud are trademarks of Apple Inc. Google Calendar is a trademark
+of Google LLC. Fastmail and Nextcloud are trademarks of their owners. FoddiOS
+is not affiliated with or endorsed by them and names them only to say which
+calendars it can connect to.
 
 ## Disclaimer
 

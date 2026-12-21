@@ -527,8 +527,12 @@ fn connect(p: &mut Painter, c: &Connecting) {
     });
     // Numbered steps are separated by "/" in the catalog, one per line.
     let how = how.replace(" / ", "\n");
-    let kept = p.tr("calendar.connect.kept");
     let login = matches!(c.service, Service::ICloud | Service::CalDav);
+    let mut kept = String::from(p.tr("calendar.connect.kept"));
+    if !login {
+        kept = alloc::format!("{}\n{kept}", p.tr("calendar.connect.link_warning"));
+    }
+    let kept = kept.as_str();
     let fields: &[(Field, &'static str, &'static str)] = match c.service {
         Service::ICloud => &[
             (Field::User, "calendar.connect.apple_id", ""),

@@ -181,3 +181,7 @@ Virtual machines, after V5: delete a machine from the app (with its folder, afte
 
 ## Windows 32-bit thunks (from the legal review of day 22)
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
+
+## A10: Calendar (from the legal review)
+- When the cloud backup lands: delegated `Calendars.ReadWrite` in the OneDrive step 3 of `docs/CLOUD-REGISTRATION.md` (asked of that branch).
+- Before a build carries the Microsoft id: the website's privacy notice covers Calendar (Microsoft API terms, section 5); Valerio reads and accepts those terms.
