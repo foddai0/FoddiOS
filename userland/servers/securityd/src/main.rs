@@ -28,7 +28,7 @@
 //! writes (`HEALTH_LOG`).
 //!
 //! Capabilities: 0 = vfs (SEND), 1 = its endpoint (RECV), 2 = netd (with
-//! the administrator bit, to close and open firewall rules),
+//! `BADGE_FIREWALL_CARE`, to close firewall rules and put them back),
 //! 3 = healthd (SEND, badge `BADGE_SECURITY`).
 
 #![no_std]
@@ -285,7 +285,7 @@ impl Scanner {
                 finding.level.name()
             );
             self.remember(format_args!(
-                "suspicious file {}: {} (left in place)",
+                "suspicious file '/disk/{}': {} (left in place)",
                 path.as_str(),
                 finding.what
             ));
@@ -387,7 +387,7 @@ impl Scanner {
             path.as_str()
         );
         self.remember(format_args!(
-            "{kind} file {} ({what}) moved to the quarantine",
+            "{kind} file '/disk/{}' ({what}) moved to the quarantine",
             path.as_str()
         ));
         let mut undo = [0u8; 220];
@@ -838,7 +838,7 @@ impl Scanner {
             }
             let _ = writeln!(
                 out,
-                "quarantined: {} from {} at {} ({})",
+                "quarantined: '/disk/{QUARANTINE}/{}' from '/disk/{}' at {} ({})",
                 e.stored, e.original, e.when, e.what
             );
         }

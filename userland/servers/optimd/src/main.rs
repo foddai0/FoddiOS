@@ -26,6 +26,7 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use foddi_health::report;
 use foddi_json as json;
 use foddi_locale::time;
 use libfoddi::claude::{Claude, Piece};
@@ -551,6 +552,37 @@ impl Optimizer {
         }
     }
 
+    /// Appends the run to the day's report, next to the AI agent's
+    /// diagnoses (A3); the format is in `foddi_health::report`.
+    fn add_to_report(&mut self, done: &str, summary: &str) -> Result<(), i64> {
+        let Some(m) = self.disk.as_mut() else { return Ok(()) };
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+        let mut path = Buf::<48>::new();
+        let _ = write!(path, "{}/{:04}-{:02}-{:02}.txt", report::DIR, t.year, t.month, t.day);
+        let mut text = Buf::<16384>::new();
+        let _ = writeln!(text, "== {:02}:{:02}:{:02} storage", t.hour, t.minute, t.second);
+        let done = if done.is_empty() { "Nothing needed." } else { done.trim_end() };
+        let _ = writeln!(text, "{done}");
+        if !summary.is_empty() {
+            let _ = writeln!(text, "Claude's summary:\n{}", summary.trim());
+        }
+        let _ = writeln!(text);
+        let mut f = match m.open(path.as_str()) {
+            Ok(f) => f,
+            Err(ENOENT) => {
+                if m.open(report::DIR).map(|d| m.close(d)).is_err() {
+                    m.create(report::DIR, true).map(|d| m.close(d))?;
+                }
+                m.create(path.as_str(), false)?
+            }
+            Err(e) => return Err(e),
+        };
+        let at = f.size;
+        let r = m.write_all(&mut f, at, &text.b[..text.len]);
+        m.close(f);
+        r
+    }
+
     /// One optimization run. `Err(EAGAIN)` when Claude is busy.
     fn run(&mut self) -> Result<(), i64> {
         // SAFETY: only the worker thread runs, one run at a time; these
@@ -597,6 +629,9 @@ impl Optimizer {
         }
         if let Some(m) = self.disk.as_mut() {
             let _ = m.save(opt::REPORT_PATH, &file.b[..file.len]);
+        }
+        if let Err(e) = self.add_to_report(done.as_str(), summary.as_str()) {
+            println!("optimd: cannot write the day's report: error {e}");
         }
         self.last_run = syscall::time_now_ms();
         let mut line = Buf::<160>::new();

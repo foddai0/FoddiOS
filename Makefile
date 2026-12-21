@@ -377,6 +377,7 @@ iso: kernel initrd limine
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
@@ -1607,7 +1608,7 @@ test-boot: test-deps
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
-	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\nexplain-fixes=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
@@ -1619,13 +1620,17 @@ test-boot: test-deps
 	    "2026-12-17 21:05:00 sign-in smbd: wrong password for 'admin'" "2026-12-17 21:05:03 sign-in smbd: wrong password for 'admin'" \
 	    "2026-12-17 21:06:41 sign-in webadmin: wrong user name or password" "2026-12-17 22:30:00 update updated: manifest refused: Signature" \
 	    "2026-12-17 22:30:05 update updated: package refused: 100 bytes, checksum wrong" | mcopy -i build/disk-health-$$fw.img - ::/FoddiOS/security.log; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=200 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
 	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm \
-	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
+	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:-2000,-2000 move:738,192 press release until:settings:_page_history wait:0.5 \
+	      move:-2000,-2000 move:640,776 press release until:out_of_sight until:fixed_by_FoddiOS:_settings wait:1 dump:build/screen-fix-notice-$$fw.ppm move:-2000,-2000 move:1080,640 press release until:settings:_history:_3 wait:1 \
+	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:0.5 \
+	      move:-2000,-2000 move:890,233 press release until:settings:_page_events wait:1 dump:build/screen-events-$$fw.ppm \
+	      move:-2000,-2000 move:535,175 press release until:report_entries wait:1 dump:build/screen-reports-$$fw.ppm move:-2000,-2000 move:146,433 press release until:settings:_page_time" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
-	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on" \
+	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on explain-fixes=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
@@ -1639,22 +1644,32 @@ test-boot: test-deps
 	    "securityd: disk scanned in " \
 	    "netd: lan: network discovery allowed by the user" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" \
 	    "netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)" "netd: lan: found 10.0.2.3 (52:55:0a:00:02:03, QEMU user network)" "netd: lan: sweep done, 2 device(s) answered" \
-	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): [FoddiCam login:]" \
+	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): [FoddiCam 1.4 login:]" \
 	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): [BaseHTTP/" \
 	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" \
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
-	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
+	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam; by FoddiOS's own comparison, 1 of those read cover version 1.4 (10.0.2.2)" \
+	    "securityd: lan: 10.0.2.2 gave its name (UPnP)" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
-	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable"  "settings: security: last fix " " quarantine" "settings: page history" \
 	    "settings: page security log" "settings: security log: " " sign-in, 0 denied, 2 update" \
 	    "healthd: warning: incident idle-memory: settings (pid" "healthd: repair: ended settings (pid" "after the idle-memory incident (rule idle-memory=auto)" \
-	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" || exit 1; \
-	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
+	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" \
+	    "claude-d: asking for an explanation (" "healthd: history: fix 2 explained" "claude-d: fix 2 explained by Claude" \
+	    "healthd: notice: fix 1: quarantine a file" "shell: notification: fixed by FoddiOS: leak" "healthd: notice: fix 3: end settings" \
+	    "shell: notification opens the History" "settings: history: 3 action(s)" \
+	    "settings: page events" " in the journal" " report entries on the last day" "settings: page time" || exit 1; \
+	  python3 tools/check-screen.py build/screen-fix-notice-$$fw.ppm 907,630=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 880,620=27262b 290,621=232a3b || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-log-$$fw.ppm has=f0656a 290,621=232a3b || exit 1; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam 1.4 login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  calls itself: 'Telecamera & citofono' (UPnP)" || { echo "FAIL: the device's own name is not in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  model: FoddiCam Porta 2" || { echo "FAIL: no model in the network map"; exit 1; }; \
+	  ! grep -q "citofono" build/test/healthtest-$$fw.log || { echo "FAIL: a device's name is in the log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	end	leak	pid " || { echo "FAIL: no automatic repair in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	explain	leak	Explanation (stand-in): the computer has room again." || { echo "FAIL: no explanation in the history, or its request was malformed"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	idle-memory	auto	-	end	settings	pid " || { echo "FAIL: no idle program in the history"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
@@ -1681,8 +1696,8 @@ test-boot: test-deps
 	      l o c a l e tab t i n y minus l o n g dot g g u f wait:1 dump:build/screen-agent-local-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
 	      move:-2000,-2000 move:722,491 press release until:diagnosis_asks_1_0_2 wait:1" \
-	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "2 row(s) of usage loaded" \
+	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" "claude-d: the AI budget for this month is used up: the fix is not sent" \
 	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
 	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
 	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
@@ -1725,18 +1740,23 @@ test-boot: test-deps
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
+	  echo 'an old map' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-map; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=180 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
 	      move:-2000,-2000 move:892,334 press release until:health_rule_memory-growth=auto wait:0.5 \
+	      until:closed_its_2 until:put_away:_fixed_by_FoddiOS:_NFS \
 	      move:-2000,-2000 move:918,668 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
-	      until:closed_its_2 move:-2000,-2000 move:890,212 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
-	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,386 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
+	      move:-2000,-2000 move:890,191 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
+	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,434 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
-	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
+	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm \
+	      move:-2000,-2000 move:894,342 press release until:devices_as_a_map wait:1 move:-2000,-2000 move:650,382 press release until:settings:_page_device wait:1 \
+	      s a l o t t o tab c a s a wait:0.5 ret until:0a:00:02:02_saved wait:1 dump:build/screen-device-$$fw.ppm \
+	      move:-2000,-2000 move:366,120 press release until:settings:_page_devices wait:1 dump:build/screen-map-$$fw.ppm move:-2000,-2000 move:146,433 press release until:settings:_page_time" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
@@ -1745,9 +1765,12 @@ test-boot: test-deps
 	      "settings: health diagnosis on" "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe' (a program or script with a document's extension" "moved to the quarantine as '" \
 	      "securityd: history: suspicious-file action logged" "securityd: warning: NFS allows no network: closed its 2 firewall port(s)" "securityd: history: exposed-service action logged" "settings: history: 3 action(s)" \
 	      "securityd: opened the NFS ports again at the user's request" "settings: history: 4 action(s)" \
-	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo " ": put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on" \
+	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo: put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on explain-fixes=on" \
+	      "securityd: lan: network discovery is off, the network map is deleted" \
 	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
-	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" || exit 1; \
+	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" \
+	      "settings: devices as a map" "settings: page device" "settings: device 52:55:0a:00:02:02 saved" "settings: page time" \
+	      "shell: notification: fixed by FoddiOS: a file" "shell: notification: fixed by FoddiOS: NFS" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	asked	-	end	leak	pid " || { echo "FAIL: no accepted repair in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	auto	restore:[0-9-]*fattura.pdf.exe	quarantine	Downloads/fattura.pdf.exe	" || { echo "FAIL: no quarantine in the history"; exit 1; }; \
@@ -1755,6 +1778,9 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	exposed-service	auto	allow:6/111/1/@nfs_map,6/2049/1/@nfs	close	NFS	" || { echo "FAIL: no closed NFS ports in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	exposed-service	asked	-	allow	NFS	allow:6/111/1/@nfs_map,6/2049/1/@nfs" || { echo "FAIL: the NFS ports were not opened again"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || { echo "FAIL: the file was not put back"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 salotto" || { echo "FAIL: the device's name was not saved"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/device-groups | grep -qx "52:55:0a:00:02:02 casa" || { echo "FAIL: the device's group was not saved"; exit 1; }; \
+	  ! grep -q "salotto" build/test/healthtest-$$fw.log || { echo "FAIL: a device's name is in the log"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-devices-$$fw.ppm 600,600=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
@@ -1773,6 +1799,9 @@ test-boot: test-deps
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
+	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
+	    "[kernel] critical: the last session ended in a kernel panic: panic record test at src/main.rs:" \
+	    "[kernel] before the panic: " "panic record test: found" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
@@ -1940,6 +1969,10 @@ test-nics:
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	done; \
+	QEMU_NIC=e1000e QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_KEYS_AFTER="netd: DHCP lease" \
+	QEMU_KEYS="wait:2 mon:set_link+net0+off until:incident_network-down mon:set_link+net0+on until:incident_over:_network-down" \
+	tools/qemu-test.sh build/test/nettest.iso bios timeout "e1000: link down" \
+	  "healthd: warning: incident network-down: no network link for " "healthd: notice: incident over: network-down: back after " || exit 1; \
 	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
 	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \

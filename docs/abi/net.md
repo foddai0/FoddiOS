@@ -125,7 +125,9 @@ not found), `EINVAL`, `ENOMEM` (no free socket).
 
 Design in ADR-0021. Reading is open to every client; changes need a netd
 capability whose badge has the administrator bit (`BADGE_ADMIN`, bit 63), otherwise
-the reply is `EPERM`. These calls work before DHCP has finished.
+the reply is `EPERM`. The Security Center's capability (`BADGE_FIREWALL_CARE`, bit 62) may use
+`FW_REMOVE`, and `FW_ALLOW` only for exactly a rule it removed before (netd keeps the list in
+`FoddiOS/firewall-closed`). These calls work before DHCP has finished.
 
 | Label | Name | Request | Reply |
 |---|---|---|---|

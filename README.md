@@ -103,7 +103,8 @@ When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
 If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task (today: the diagnosis of incidents), what that task sends, such
-as an incident with the health report and recent warnings, goes to that
+as an incident with the health report and recent warnings, or the kind of an
+automatic fix with the name of the program it ended, goes to that
 service, with your own key for it and under its terms and privacy policy, not
 Anthropic's. Before the agent is saved, Settings says where the requests go:
 for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read
@@ -126,10 +127,14 @@ under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/priv
 The live system from the ISO does not check. A different update server can be
 set in `/system/foddios/server`, checks are turned off by writing `off` there,
 and an image built with `make UPDATE_URL=` never checks. If you turn on network
-discovery (Settings > Network > Devices), the Security Center
+discovery (Settings > Network > Devices), FoddiOS asks the devices of your own
+private network who they are and which common ports they open; the names they
+give and the ones you choose stay on this computer, unless you ask an AI agent
+about your network or security, or back up the `FoddiOS` folder to another
+place, and turning discovery off deletes the map. The Security Center also
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those
-names are sent, never your devices' addresses; like any web request,
+names are sent, never your devices' own names or addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
 On a PC with a supported NVIDIA card, the driver contacts gitlab.com only

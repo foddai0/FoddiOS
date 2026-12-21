@@ -2,7 +2,10 @@
 """Helper servers for the network boot test, reached by the guest through
 QEMU user networking at 10.0.2.2 (the host's loopback):
 
-- DNS on UDP 127.0.0.1:5353: answers every A query with 10.0.2.2.
+- DNS on UDP 127.0.0.1:5353: answers every A query with 10.0.2.2, and the
+  mDNS question for the pretend camera's name (A5).
+- SSDP on UDP 127.0.0.1:1900: the pretend camera's UPnP answer; its
+  description is /foddicam.xml on 8080.
 - HTTP on TCP 127.0.0.1:8080: serves a short page.
 - Bulk TCP on 127.0.0.1:8098 (backlog NET2): "GET n" sends n bytes of a
   pattern with a period of 1 MiB; "PUT n" reads n bytes, checks them
@@ -99,8 +102,25 @@ def dns_server():
             end += query[end] + 1
         question = query[12:end + 5]
         header = query[:2] + struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0)
+        if question[-4:-2] == b"\x00\x0c":
+            # The Security Center asks the pretend camera for its name.
+            name = b"\x08foddicam\x05local\x00"
+            answer = b"\xc0\x0c" + struct.pack(">HHIH", 12, 1, 10, len(name)) + name
+            s.sendto(header + question + answer, addr)
+            continue
         answer = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([10, 0, 2, 2])
         s.sendto(header + question + answer, addr)
+
+
+def ssdp_server():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 1900))
+    while True:
+        query, addr = s.recvfrom(512)
+        if query.startswith(b"M-SEARCH * HTTP/1.1\r\n") and b"\r\nHOST: 10.0.2.2:1900\r\n" in query:
+            s.sendto(b"HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\n"
+                     b"LOCATION: http://10.0.2.2:8080/foddicam.xml\r\n\r\n", addr)
 
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
@@ -202,19 +222,27 @@ def kev_catalog():
 
 def nvd_answer(path):
     """A stand-in for the NVD CVE API 2.0 keyword search (A4, ADR-0035):
-    two records for the pretend camera's maker, none for anything else."""
+    two records for the pretend camera's maker, none for anything else. The
+    camera says its version (1.4): one record covers it."""
     import urllib.parse
     query = urllib.parse.parse_qs(path.partition("?")[2])
     vulns = []
-    if query.get("keywordSearch") == ["FoddiCam"] and query.get("resultsPerPage") == ["20"]:
+
+    def cpe(before):
+        return [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
+            {"vulnerable": True, "criteria": "cpe:2.3:o:foddi:foddicam:*:*:*:*:*:*:*:*",
+             "versionEndExcluding": before}]}]}]
+    if query.get("keywordSearch") == ["FoddiCam"] and query.get("resultsPerPage") == ["200"]:
         vulns = [
             {"cve": {"id": "CVE-2099-0003", "vulnStatus": "Analyzed",
                      "descriptions": [{"lang": "en", "value": "A minor flaw in the FoddiCam web page."}],
-                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 4.3, "baseSeverity": "MEDIUM"}}]}}},
+                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 4.3, "baseSeverity": "MEDIUM"}}]},
+                     "configurations": cpe("1.0")}},
             {"cve": {"id": "CVE-2099-0002", "vulnStatus": "Analyzed",
                      "descriptions": [{"lang": "es", "value": "Clave fija."},
                                       {"lang": "en", "value": "FoddiCam firmware before 2.0 ships a fixed Telnet password."}],
                      "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"}}]},
+                     "configurations": cpe("2.0"),
                      "references": [{"url": "https://example.com/{advisory}"}]}},
         ]
     return json.dumps({"resultsPerPage": len(vulns), "startIndex": 0, "totalResults": len(vulns),
@@ -252,6 +280,10 @@ WEB = {
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
         + b"<p id=fine>Fine.</p>"),
 }
+WEB["/foddicam.xml"] = ("text/xml", b"""<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+<friendlyName>Telecamera &amp; citofono</friendlyName>
+<manufacturer>FoddiCam</manufacturer><modelName>Porta 2</modelName></device></root>""")
 WEB["/feeds/kev.json"] = ("application/json", kev_catalog())
 
 
@@ -569,7 +601,7 @@ def bad_request(request, tools):
     cached = (request.get("cache_control") == {"type": "ephemeral"} and isinstance(system, list)
               and system[-1].get("cache_control") == {"type": "ephemeral"})
     effort = request.get("output_config", {}).get("effort")
-    if "diagnosis service" in str(system):
+    if "diagnosis service" in str(system) or "automatic repairs of FoddiOS" in str(system):
         ok = (model == "claude-haiku-5-5" and effort == "low" and "fallbacks" not in request
               and "cache_control" not in request and isinstance(system, str)
               and request.get("max_tokens", 0) <= 2048)
@@ -724,6 +756,13 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                   and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
             answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
                       "a leak; ending it was right." if ok else "Diagnosis request malformed.")
+        if "automatic repairs of FoddiOS" in str(request.get("system", "")):
+            # ADR-0061 step 5b: the kind of problem and what was done; no
+            # process number, path or file name.
+            ok = (turns == 1 and not tools and question.startswith("Problem: ")
+                  and "What FoddiOS did: " in question and "Write the sentence in English." in question
+                  and not re.search(r"pid|/|\.com|\.exe", question))
+            answer = "Explanation (stand-in): the computer has room again." if ok else "Explanation request malformed."
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
         for i in range(0, len(answer), 12):
             self.event({"type": "content_block_delta", "index": index,
@@ -998,7 +1037,7 @@ def old_camera():
         conn, _ = srv.accept()
         try:
             # IAC DO TERMINAL-TYPE, then the login prompt.
-            conn.sendall(b"\xff\xfd\x18FoddiCam login: ")
+            conn.sendall(b"\xff\xfd\x18FoddiCam 1.4 login: ")
             conn.settimeout(3)
             conn.recv(64)
         except OSError:
@@ -1245,6 +1284,7 @@ class S3Handler(http.server.BaseHTTPRequestHandler):
 
 threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=ssdp_server, daemon=True).start()
 threading.Thread(target=ntp_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=port_scan, daemon=True).start()

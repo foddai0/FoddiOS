@@ -43,3 +43,10 @@ a system that notices such problems and repairs them with Claude, within rules h
 - A test image `healthtest` starts `leak`, a program that takes 1 MiB every second; with
   `memory-growth=auto` on the disk the boot test checks that healthd finds it and ends it before
   it reaches 64 MiB.
+- **Incidents without a repair (2026-12-21).** healthd also reads the kernel's log ring for signs
+  that numbers do not show (`foddi_health::signs`, host-tested): `restart-loop`, a service that
+  init restarted three times in five minutes or gave up on, and `network-down`, no link or no
+  address for 30 seconds on a computer that had one. They are reported, journaled and explained
+  like the others; init already restarts services and netd already renews the network, so there is
+  no rule to set. An outage is explained once it is over, since the AI agent is reached through
+  the network. Still open: a server that runs but no longer answers (docs/BACKLOG.md).

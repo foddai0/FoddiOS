@@ -9,7 +9,7 @@ use core::fmt::Write;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect, icons};
 use foddi_health::history;
-use foddi_locale::{Text, tr, tr_fmt};
+use foddi_locale::{Lang, Text, tr, tr_fmt};
 use libfoddi::health::{self, Status};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
@@ -29,8 +29,20 @@ pub const FAMILIES: [(&str, &str); 7] = [
     ("exposed-service", "settings.health.exposed_service"),
 ];
 
-/// Families that are only in the history (no rule of their own).
-const HISTORY_ONLY: [(&str, &str); 1] = [("malicious-file", "settings.history.malicious_file")];
+/// Families without a rule of their own: only in the history and in the
+/// reports.
+const NO_RULE: [(&str, &str); 4] = [
+    ("malicious-file", "settings.history.malicious_file"),
+    ("restart-loop", "settings.health.restart_loop"),
+    ("network-down", "settings.health.network_down"),
+    ("storage", "settings.nav.optimization"),
+];
+
+/// A family's name for the user (as it is written, if it is a new one).
+pub fn family_name(l: Lang, family: &str) -> &str {
+    let mut known = FAMILIES.iter().chain(&NO_RULE);
+    known.find(|(name, _)| *name == family).map_or(family, |(_, key)| tr(l, key))
+}
 
 const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 104);
 const RULES_Y: i32 = 192;
@@ -47,10 +59,10 @@ pub struct Page {
 }
 
 /// The part of the history read (its end: the newest actions).
-const HISTORY_BYTES: usize = 4096;
+const HISTORY_BYTES: usize = 8192;
 /// Actions listed at once.
-const HISTORY_SHOWN: usize = 9;
-const HISTORY_ROW_H: i32 = 52;
+const HISTORY_SHOWN: usize = 7;
+const HISTORY_ROW_H: i32 = 68;
 
 impl Page {
     pub const fn new() -> Page {
@@ -71,10 +83,15 @@ impl Page {
     }
 }
 
-/// The History button at the right of the status card.
-pub fn history_rect(s: &Settings) -> Rect {
-    let w = ui::button_width(&s.f.medium14, tr(s.lang, "settings.history"));
-    Rect::new(STATUS_CARD.right() - 20 - w, STATUS_CARD.y + (STATUS_CARD.h - 34) / 2, w, 34)
+/// The status card's buttons.
+const STATUS_BUTTONS: [(Target, &str); 2] =
+    [(Target::HealthHistory, "settings.history"), (Target::HealthEvents, "settings.events")];
+
+/// The buttons at the right of the status card: History (0) and Events (1).
+fn status_button(s: &Settings, i: usize) -> Rect {
+    let w = |key| ui::button_width(&s.f.medium14, tr(s.lang, key));
+    let w = w("settings.history").max(w("settings.events"));
+    Rect::new(STATUS_CARD.right() - 20 - w, STATUS_CARD.y + 14 + i as i32 * 42, w, 34)
 }
 
 pub fn rule_rect(i: usize) -> Rect {
@@ -135,9 +152,11 @@ impl Settings<'_> {
                     tr(l, "settings.health.history_hint"),
                     color::muted(),
                 );
-                let state = self.state(Target::HealthHistory);
-                let label = tr(l, "settings.history");
-                ui::button(c, &f.medium14, history_rect(self), label, ButtonKind::Secondary, state);
+                for (i, (t, key)) in STATUS_BUTTONS.into_iter().enumerate() {
+                    let r = status_button(self, i);
+                    let state = self.state(t);
+                    ui::button(c, &f.medium14, r, tr(l, key), ButtonKind::Secondary, state);
+                }
             }
             None => {
                 f.regular14.draw(
@@ -197,8 +216,11 @@ impl Settings<'_> {
     }
 
     pub fn health_target(&self, x: i32, y: i32) -> Option<Target> {
-        if self.health.status.is_some() && history_rect(self).contains(x, y) {
-            return Some(Target::HealthHistory);
+        if self.health.status.is_some() {
+            let hit = |i: &usize| status_button(self, *i).contains(x, y);
+            if let Some(i) = (0..STATUS_BUTTONS.len()).find(hit) {
+                return Some(STATUS_BUTTONS[i].0);
+            }
         }
         self.health.modes?;
         for i in 0..FAMILIES.len() {
@@ -293,11 +315,7 @@ impl Settings<'_> {
         for (i, e) in history::newest_first(text).take(HISTORY_SHOWN).enumerate() {
             any = true;
             let y = r.y + 44 + i as i32 * HISTORY_ROW_H;
-            let family = FAMILIES
-                .iter()
-                .chain(&HISTORY_ONLY)
-                .find(|(name, _)| *name == e.family)
-                .map_or(e.family, |(_, key)| tr(l, key));
+            let family = family_name(l, e.family);
             let how = match e.how {
                 _ if matches!(e.action, "restore" | "allow") => tr(l, "settings.history.by_you"),
                 history::How::Auto => tr(l, "settings.history.auto"),
@@ -306,15 +324,7 @@ impl Settings<'_> {
             let mut head = Text::<160>::new();
             let _ = write!(head, "{} \u{2022} {family} \u{2022} {how}", e.when);
             f.medium14.draw(c, r.x + 20, y + 20, head.as_str(), color::foreground());
-            let key = match e.action {
-                "end" => "settings.history.end",
-                "quarantine" if e.undo.is_some() => "settings.history.quarantine",
-                "quarantine" => "settings.history.quarantine_known",
-                "restore" => "settings.history.restore",
-                "close" => "settings.history.close",
-                "allow" => "settings.history.allow",
-                _ => "settings.history.other",
-            };
+            let key = action_key(&e);
             match undo_state(text, &e) {
                 Undo::Can => {
                     can_undo = true;
@@ -339,6 +349,14 @@ impl Settings<'_> {
             let mut buf = [0u8; 128];
             let what = tr_fmt(l, key, e.subject, &mut buf);
             f.regular14.draw(c, r.x + 20, y + 40, what, color::muted());
+            // What the AI agent said about it, when it was asked (ADR-0061).
+            if let Some(why) = history::explanation(text, i) {
+                let w = r.w - 40;
+                let mut buf = [0u8; 512];
+                let why = tr_fmt(l, "settings.history.by_ai", why, &mut buf);
+                let end = fit(why, |t| f.regular14.width(t) <= w);
+                f.regular14.draw(c, r.x + 20, y + 58, end, color::muted());
+            }
         }
         if can_undo {
             let hint = tr(l, "settings.history.undo_hint");
@@ -348,6 +366,43 @@ impl Settings<'_> {
             let none = tr(l, "settings.history.none");
             f.regular14.draw(c, r.x + 20, r.y + 70, none, color::muted());
         }
+    }
+}
+
+/// The longest beginning of `text` that fits.
+pub fn fit(text: &str, fits: impl Fn(&str) -> bool) -> &str {
+    let mut end = text.len();
+    while end > 0 && !fits(&text[..end]) {
+        end -= 1;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+    }
+    &text[..end]
+}
+
+/// The catalog key of a history line's action (its `{}` is the subject).
+pub fn action_key(e: &history::Entry) -> &'static str {
+    match e.action {
+        "end" => "settings.history.end",
+        "quarantine" if e.undo.is_some() => "settings.history.quarantine",
+        "quarantine" => "settings.history.quarantine_known",
+        "restore" => "settings.history.restore",
+        "close" => "settings.history.close",
+        "allow" => "settings.history.allow",
+        _ => "settings.history.other",
+    }
+}
+
+/// The families of securityd's fixes (what the Security page's "Last fix" line shows).
+const SECURITY_FAMILIES: [&str; 3] = ["suspicious-file", "malicious-file", "exposed-service"];
+
+impl Settings<'_> {
+    /// The newest fix FoddiOS made by itself for a security problem (not the user's own undo).
+    pub fn last_security_fix(&self) -> Option<history::Entry<'_>> {
+        history::newest_first(self.health.history_text()).find(|e| {
+            SECURITY_FAMILIES.contains(&e.family) && !matches!(e.action, "restore" | "allow")
+        })
     }
 }
 
@@ -418,8 +473,9 @@ impl Settings<'_> {
             None => Err(ENOENT),
         };
         match r {
-            Ok(()) => println!("settings: history: undo {stored}: put back"),
-            Err(e) => println!("settings: history: cannot undo {stored}: error {e}"),
+            // The file's name stays out of the log.
+            Ok(()) => println!("settings: history: undo: put back"),
+            Err(e) => println!("settings: history: cannot undo: error {e}"),
         }
         self.load_history();
         println!("settings: history: {} action(s)", self.health.history_count());

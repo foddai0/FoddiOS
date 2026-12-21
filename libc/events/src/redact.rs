@@ -5,7 +5,8 @@
 //! volumes (`/disk/...`, `/usb/...`, `/vol2/...`) or Windows drives
 //! (`C:\...`), network paths (`\\host\share`), and in the lines of the
 //! file-sharing servers (smbd, nfsd) every quoted name and client address,
-//! which may be other people's. Diagnoses and the system tools' results (`system_events`,
+//! which may be other people's, and in the Security Center's lines every
+//! quoted name, which is a file. Diagnoses and the system tools' results (`system_events`,
 //! `system_health`, `security_status`, `backup_status`, `network_devices`) pass through
 //! [`redact`] in claude-d.
 
@@ -25,6 +26,13 @@ const SHARING: [&[u8]; 4] = [b"smbd: ", b"nfsd: ", b"remoted: ", b"webadmin: "];
 /// quoted names and client addresses may be other people's.
 fn sharing_line(line: &[u8]) -> bool {
     SHARING.iter().any(|s| line.windows(s.len()).any(|w| w == *s))
+}
+
+/// Whether the line so far comes from the Security Center: its quoted texts
+/// are the user's files, also without a folder (in the quarantine or in the
+/// root of the disk). Its addresses stay, as the analysis needs them.
+fn security_line(line: &[u8]) -> bool {
+    line.windows(11).any(|w| w == b"securityd: ")
 }
 
 /// Length of an IPv6 address starting at `b` (0 if none): hex digits and
@@ -154,6 +162,17 @@ fn has_dotdot(path: &[u8]) -> bool {
 /// IPv4 and IPv6 addresses removed. Returns the length written; the text is cut when `out` is
 /// full, never in the middle of a character.
 pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
+    clean(text, user, false, out)
+}
+
+/// As [`redact`], with every IPv4 and IPv6 address removed too, whichever
+/// program's line it is in: for what is sent without the user asking (the
+/// diagnoses, ADR-0034).
+pub fn redact_addresses(text: &str, user: &str, out: &mut [u8]) -> usize {
+    clean(text, user, true, out)
+}
+
+fn clean(text: &str, user: &str, addresses: bool, out: &mut [u8]) -> usize {
     let b = text.as_bytes();
     let user = user.trim().as_bytes();
     let mut n = 0;
@@ -197,7 +216,8 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
         if (b[i] == b'\'' || b[i] == b'"') && opens {
             // A quoted path: 'Downloads/x.pdf', '/disk/x' or "C:\a b\x".
             let q = b[i];
-            let sharing = sharing_line(&b[line_start..i]);
+            let line = &b[line_start..i];
+            let sharing = sharing_line(line) || security_line(line);
             match closing_quote(&b[i..], q) {
                 Some(close) => {
                     let inner = &b[i + 1..i + close];
@@ -241,12 +261,18 @@ pub fn redact(text: &str, user: &str, out: &mut [u8]) -> usize {
                 i += len;
                 continue;
             }
-            // A client's address in a file-sharing line.
+        }
+        // An address: a client's in a file-sharing line, or any (also in
+        // `http://192.168.1.5/`).
+        if starts_word || (addresses && b[i - 1] == b'/') {
             let len = match ipv6_at(&b[i..]) {
                 0 => ipv4_at(&b[i..]),
                 v6 => v6,
             };
-            if len > 0 && (i == 0 || b[i - 1] != b'.') && sharing_line(&b[line_start..i]) {
+            if len > 0
+                && (i == 0 || b[i - 1] != b'.')
+                && (addresses || sharing_line(&b[line_start..i]))
+            {
                 if !put(ADDRESS_REMOVED.as_bytes(), &mut n) {
                     break;
                 }
@@ -306,6 +332,20 @@ mod tests {
             core::str::from_utf8(&o[..n]).unwrap(),
             "shell: signed in as '<user>'\nsecurityd: warning: malicious file '<path removed>' moved as 'FoddiOS/quarantine/1'"
         );
+        let (o, n) = run(
+            "securityd: warning: suspicious file 'invoice.pdf.exe' (x) moved to the quarantine as '20261221-101500-invoice.pdf.exe' on 10.0.2.2",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "securityd: warning: suspicious file '<name removed>' (x) moved to the quarantine as '<name removed>' on 10.0.2.2"
+        );
+        // The quarantine in the security report.
+        let (o, n) = run(
+            "quarantined: '/disk/FoddiOS/quarantine/1-a.pdf' from '/disk/Downloads/a.pdf' at 10",
+            "",
+        );
+        assert_eq!(&o[..n], b"quarantined: '<path removed>' from '<path removed>' at 10");
         // Only whole words: a short name is left inside longer words.
         let (o, n) = run("Al: Also Al's [Al]", "Al");
         assert_eq!(&o[..n], b"<user>: Also <user>'s [<user>]");
@@ -379,6 +419,17 @@ mod tests {
         // Apostrophes inside words are not quotes.
         let (o, n) = run("healthd: it's fine, l'ora 'x'", "");
         assert_eq!(&o[..n], b"healthd: it's fine, l'ora 'x'");
+    }
+
+    #[test]
+    fn all_addresses() {
+        let text = "securityd: warning: high risk on 192.168.1.20 port 23\nnetd: port scan from fe80::1234:5678:9abc:def0 at 21:05:00\nNVD lists 2 for Cam (10.0.2.2), http://10.0.2.2:80/x, FoddiOS 1.1.0";
+        let mut out = [0u8; 512];
+        let n = redact_addresses(text, "", &mut out);
+        assert_eq!(
+            core::str::from_utf8(&out[..n]).unwrap(),
+            "securityd: warning: high risk on <address> port 23\nnetd: port scan from <address> at 21:05:00\nNVD lists 2 for Cam (<address>), http://<address>:80/x, FoddiOS 1.1.0"
+        );
     }
 
     #[test]

@@ -25,6 +25,23 @@ release moves it under its version when `develop` is merged into `main`.
   system warning or error, so a diagnosis does not send it to an AI service.
 - Display server: a key event says which key it was, and a window can ask
   for the keys without a key code (F1, F3 to F12, Insert).
+- Notifications for what FoddiOS fixes by itself (ADR-0061): a card says
+  what was done and opens the History; Settings > Security shows the last
+  fix. With "An AI agent explains problems and fixes" on, the History also
+  says in plain words why each fix was made.
+- Settings > System > Health > Events: the events of the system journal and
+  the daily reports, which now also hold the storage optimizer's results.
+- After a kernel panic the next start says what happened and records it in
+  the journal (ADR-0088). Restart loops of a service and network losses are
+  reported as incidents.
+- Settings > Network > Devices: a map of the home network, a page for each
+  device with its name, group, open ports and risks, and the names devices
+  give themselves (UPnP, mDNS, NetBIOS). The Security Center checks the
+  versions they announce against the NVD's records.
+- Privacy: the incident diagnoses no longer hold any IP address, and turning
+  network discovery off deletes the network map and stops the lookups. If
+  "An AI agent explains problems and fixes" was already on, the fixes are
+  sent only after you turn it off and on again.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function

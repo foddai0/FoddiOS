@@ -109,6 +109,11 @@ fn severity(line: &str, source: &str, text: &str) -> Severity {
     {
         return Severity::Info;
     }
+    // The kernel repeats the end of the log of a start that panicked
+    // (ADR-0088): those lines were judged then.
+    if source == "kernel" && text.starts_with("before the panic: ") {
+        return Severity::Info;
+    }
     // Explicit tags win.
     for s in Severity::ALL.into_iter().rev() {
         let tag = s.name();
@@ -126,6 +131,18 @@ fn severity(line: &str, source: &str, text: &str) -> Severity {
     // their own output, not the system's health.
     if source.ends_with(".exe") || source.ends_with("-check") {
         return if has(text, "FAIL") { Severity::Error } else { Severity::Info };
+    }
+    // States and echoes that only sound like failures: the boot flags, the
+    // counts of the security log, a live system without its own volume.
+    if (source == "kernel" && text.starts_with("Command line: "))
+        || (source == "settings" && text.starts_with("security log: "))
+        || text.starts_with("no FAT32 volume ")
+    {
+        return Severity::Info;
+    }
+    // Without a network every name lookup fails; netd tells the cause.
+    if has(text, "cannot resolve ") {
+        return Severity::Warning;
     }
     if line.starts_with("[ warn ]") {
         return Severity::Warning;
@@ -260,6 +277,15 @@ mod tests {
             Severity::Notice
         );
         assert_eq!(sev("*** KERNEL PANIC ***"), Severity::Critical);
+        assert_eq!(sev("[  ok  ] Command line: \"panictest\""), Severity::Info);
+        assert_eq!(sev("settings: security log: 1 refused, 0 sign-in"), Severity::Info);
+        assert_eq!(sev("fat-system: no FAT32 volume on the disk: error -2"), Severity::Info);
+        assert_eq!(sev("timed: cannot resolve pool.example: error -110"), Severity::Warning);
+        assert_eq!(
+            sev("[kernel] critical: the last session ended in a kernel panic: x at y:1"),
+            Severity::Critical
+        );
+        assert_eq!(sev("[kernel] before the panic: netd: error: x"), Severity::Info);
     }
 
     #[test]

@@ -23,6 +23,7 @@ mod irq;
 mod log;
 mod mm;
 mod panic;
+mod panic_record;
 mod power;
 mod proc;
 mod qemu;
@@ -129,6 +130,15 @@ extern "C" fn kmain() -> ! {
         sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
     ));
 
+    if has_flag("panicrecord") {
+        // The first start panics and halts; the test resets the machine, and
+        // the second one must find the record (ADR-0088).
+        if mem.panic_record {
+            serial_println!("panic record test: found");
+            qemu::exit(qemu::ExitCode::Success);
+        }
+        panic!("panic record test");
+    }
     if has_flag("panictest") {
         panic!("panic test requested on the command line");
     }

@@ -90,14 +90,14 @@ const HEALTH_BUF: u64 = 0x3000_0000;
 static mut HEALTH: Option<&'static mut [u8]> = None;
 
 /// The buffer shared with healthd (attached the first time).
-pub fn health_buffer() -> Result<&'static [u8], i64> {
+pub fn health_buffer() -> Result<&'static mut [u8], i64> {
     // SAFETY: one thread; HEALTH is only used here, and callers read the
     // buffer between calls to healthd only.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH) };
     if slot.is_none() {
         *slot = Some(libfoddi::health::attach(HEALTHD, HEALTH_BUF).map_err(|_| EIO)?);
     }
-    slot.as_deref().ok_or(EIO)
+    slot.as_deref_mut().ok_or(EIO)
 }
 
 /// Copies healthd's report into `out` (attaching a buffer the first time).
@@ -222,22 +222,17 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
         return Ok(());
     }
     let _ = writeln!(out, "home network map: {n} device(s)");
-    let mut names = [0u8; 2048];
-    let len = match disk.open(foddi_lan::names::PATH) {
-        Ok(f) => {
-            let len = disk.read(&f, 0, &mut names).unwrap_or(0);
-            disk.close(f);
-            len
-        }
-        Err(_) => 0,
-    };
-    let names = core::str::from_utf8(&names[..len]).unwrap_or("");
+    let (mut names, mut groups) = ([0u8; 4096], [0u8; 4096]);
+    let n = disk.read_file(foddi_lan::names::PATH, &mut names).unwrap_or(0);
+    let names = core::str::from_utf8(&names[..n]).unwrap_or("");
+    let n = disk.read_file(foddi_lan::names::GROUPS_PATH, &mut groups).unwrap_or(0);
+    let groups = core::str::from_utf8(&groups[..n]).unwrap_or("");
     for r in records.chunks_exact(foddi_lan::RECORD_SIZE) {
         let Some((d, ago)) = foddi_lan::Device::decode(r) else { continue };
         let m = d.mac;
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}{}{}{} (seen {ago} s ago)",
+            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}",
             libfoddi::net::Ipv4(d.ip),
             m[0],
             m[1],
@@ -246,10 +241,14 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
             m[4],
             m[5],
             foddi_lan::vendor(m).unwrap_or("unknown maker"),
-            if foddi_lan::names::lookup(names, m).is_some() { ", named '" } else { "" },
-            foddi_lan::names::lookup(names, m).unwrap_or(""),
-            if foddi_lan::names::lookup(names, m).is_some() { "'" } else { "" },
         );
+        if let Some(name) = foddi_lan::names::lookup(names, m) {
+            let _ = write!(out, ", named '{name}'");
+        }
+        if let Some(group) = foddi_lan::names::lookup(groups, m) {
+            let _ = write!(out, ", in the group '{group}'");
+        }
+        let _ = writeln!(out, " (seen {ago} s ago)");
     }
     // The Security Center's port probes (A5 step 2): open ports, banners
     // and risks of each device, written after every pass.
@@ -320,6 +319,13 @@ fn name_device(disk: &mut Mount, device: &str, name: &str, out: &mut Out) -> Res
         write!(out, "named '{}'", name.trim())
     };
     Ok(())
+}
+
+/// Whether the user chose Italian (`lang=it` in the profile the shell saves).
+pub fn italian(disk: &mut Mount) -> bool {
+    let mut buf = [0u8; 128];
+    let n = disk.read_file("FoddiOS/profile", &mut buf).unwrap_or(0);
+    core::str::from_utf8(&buf[..n]).unwrap_or("").lines().any(|l| l.trim() == "lang=it")
 }
 
 /// The user's name from the shell's profile, for [`redact`].

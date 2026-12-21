@@ -6,7 +6,9 @@
 //!   now): matches are tagged warnings;
 //! - the NVD CVE API 2.0, searched by keyword for each maker and product,
 //!   one request every `nvd::GAP_MS` (NVD's public rate limit): the number
-//!   of records and the most severe one; a critical one is a warning.
+//!   of records and the most severe one; a critical one is a warning. When
+//!   the device said the product's version, only the records that cover
+//!   that version count.
 //!
 //! Both go into the security report that Claude reads, with the notice
 //! NVD's terms of use ask for (`nvd::NOTICE`).
@@ -67,11 +69,25 @@ const TEST: Server = Server {
 struct Term {
     b: [u8; 32],
     len: usize,
+    /// The version the device said, if it did.
+    version: [u8; 16],
+    version_len: usize,
     ip: u32,
 }
 
 impl Term {
-    const EMPTY: Term = Term { b: [0; 32], len: 0, ip: 0 };
+    const EMPTY: Term = Term { b: [0; 32], len: 0, version: [0; 16], version_len: 0, ip: 0 };
+
+    fn version(&self) -> &str {
+        core::str::from_utf8(&self.version[..self.version_len]).unwrap_or("")
+    }
+
+    fn set_version(&mut self, v: &str) {
+        if v.len() <= self.version.len() {
+            self.version[..v.len()].copy_from_slice(v.as_bytes());
+            self.version_len = v.len();
+        }
+    }
 
     fn as_str(&self) -> &str {
         core::str::from_utf8(&self.b[..self.len]).unwrap_or("")
@@ -90,6 +106,8 @@ struct Match {
 struct Found {
     term: Term,
     total: u32,
+    /// Records that cover the version, when it is known.
+    covering: u32,
     worst: Option<Cve>,
 }
 
@@ -214,6 +232,12 @@ impl Feeds {
     }
 
     pub fn tick(&mut self, now: u64, disk: Option<&mut Mount>, map: &Map) {
+        if !map.probed() && (self.nterms > 0 || self.last.is_some() || self.count > 0) {
+            // The user turned discovery off: nothing more is looked up,
+            // and what was found goes.
+            const EMPTY: Feeds = Feeds::new();
+            *self = EMPTY;
+        }
         if self.nvd_next < self.nterms.min(NVD_TERMS) {
             if now >= self.nvd_next_ms {
                 self.nvd_step();
@@ -229,13 +253,20 @@ impl Feeds {
             return;
         }
         self.nterms = 0;
-        map.watch(|t, ip| {
-            let known =
-                self.terms[..self.nterms].iter().any(|k| k.as_str().eq_ignore_ascii_case(t));
-            if t.len() >= 3 && t.len() <= 32 && self.nterms < TERMS && !known {
+        map.watch(|t, version, ip| {
+            let mut known = self.terms[..self.nterms].iter_mut();
+            if let Some(k) = known.find(|k| k.as_str().eq_ignore_ascii_case(t)) {
+                // The first version said is the one looked up.
+                if k.version_len == 0 && !version.is_empty() {
+                    k.set_version(version);
+                    k.ip = ip;
+                }
+            } else if t.len() >= 3 && t.len() <= 32 && self.nterms < TERMS {
                 let k = &mut self.terms[self.nterms];
                 k.b[..t.len()].copy_from_slice(t.as_bytes());
                 k.len = t.len();
+                k.version_len = 0;
+                k.set_version(version);
                 k.ip = ip;
                 self.nterms += 1;
             }
@@ -325,7 +356,9 @@ impl Feeds {
         let term = self.terms[i];
         let mut q = [0u8; 160];
         let mut b = [0u8; 200];
-        let Some(query) = nvd::query(term.as_str(), &mut q) else { return };
+        let version = term.version();
+        let records = if version.is_empty() { nvd::PER_QUERY } else { nvd::PER_VERSION };
+        let Some(query) = nvd::query(term.as_str(), records, &mut q) else { return };
         let (server, path) = if self.test {
             let mut n = 0;
             for part in ["/nvd", query] {
@@ -340,11 +373,18 @@ impl Feeds {
         let mut head = [0u8; 256];
         let mut head_len = 0;
         let mut worst: Option<Cve> = None;
+        let mut covering = 0;
         let got = download(&server, path, |piece| {
             let room = (head.len() - head_len).min(piece.len());
             head[head_len..head_len + room].copy_from_slice(&piece[..room]);
             head_len += room;
             split.push(piece, |raw| {
+                if !version.is_empty() {
+                    if !nvd::affects(raw, term.as_str(), version) {
+                        return;
+                    }
+                    covering += 1;
+                }
                 let Some(c) = Cve::parse(raw) else { return };
                 if worst.is_none_or(|w| c.score > w.score) {
                     worst = Some(c);
@@ -357,8 +397,16 @@ impl Feeds {
             return;
         }
         let total = nvd::total(&head[..head_len]).unwrap_or(split.entries);
-        self.found[i] = Some(Found { term, total, worst });
+        self.found[i] = Some(Found { term, total, covering, worst });
         let ip = Ipv4(term.ip);
+        if !version.is_empty() && total > 0 {
+            let (name, level) =
+                (term.as_str(), if covering > 0 { "warning" } else { "advisories" });
+            println!(
+                "securityd: {level}: NVD lists {total} vulnerabilities for {name}; by FoddiOS's own comparison, {covering} of those read cover version {version} ({ip})"
+            );
+            return;
+        }
         match worst {
             Some(w) if w.score >= CRITICAL => println!(
                 "securityd: warning: NVD lists {total} vulnerabilities for {} ({ip}), the most severe {} {} {}.{}",
@@ -431,6 +479,14 @@ impl Feeds {
                 f.term.as_str(),
                 Ipv4(f.term.ip)
             );
+            if f.term.version_len > 0 {
+                let _ = write!(
+                    out,
+                    "; by FoddiOS's own comparison, {} of those read cover version {}, which it says it runs (its maker may have fixed them without changing the number)",
+                    f.covering,
+                    f.term.version()
+                );
+            }
             let _ = match f.worst {
                 Some(w) => writeln!(
                     out,

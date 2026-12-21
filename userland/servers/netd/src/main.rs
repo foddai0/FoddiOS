@@ -60,6 +60,8 @@ const VFS: Handle = 3;
 /// The firewall's saved rules, on the disk.
 const FW_DIR: &str = "FoddiOS";
 const FW_CONF: &str = "FoddiOS/firewall.conf";
+/// The rules the Security Center closed, which it may put back (same format).
+const FW_CLOSED: &str = "FoddiOS/firewall-closed";
 /// The IPv4 address set by hand, if any (`docs/abi/net.md`).
 const NET_CONF: &str = "FoddiOS/network.conf";
 const DISK_BUF_ADDR: u64 = 0x2000_0000;
@@ -197,6 +199,8 @@ pub struct Stack {
     pub v6: ipv6::State,
     dhcp6: dhcp6::Client,
     pub fw: Firewall,
+    /// Rules the Security Center closed (only the list is used).
+    fw_closed: Firewall,
     /// The disk, for the firewall's rules; `None` without one.
     disk: Option<Mount>,
     /// Rate limit of the firewall's lines on the system log.
@@ -1004,11 +1008,16 @@ impl Stack {
             println!("netd: firewall: no disk, default rules kept in memory only");
             return;
         };
+        let mut text = [0u8; foddi_netfilter::CONF_MAX];
+        if let Ok(f) = m.open(FW_CLOSED) {
+            let n = m.read(&f, 0, &mut text).unwrap_or(0);
+            m.close(f);
+            self.fw_closed.load(&text[..n]);
+        }
         let Ok(f) = m.open(FW_CONF) else {
             println!("netd: firewall: no saved rules, default rules in force");
             return;
         };
-        let mut text = [0u8; foddi_netfilter::CONF_MAX];
         let n = m.read(&f, 0, &mut text).unwrap_or(0);
         m.close(f);
         let rules = self.fw.load(&text[..n]);
@@ -1028,10 +1037,23 @@ impl Stack {
         }
     }
 
+    /// Saves the list of the rules the Security Center closed.
+    fn firewall_save_closed(&mut self) {
+        let Some(m) = self.disk.as_mut() else { return };
+        let mut text = [0u8; foddi_netfilter::CONF_MAX];
+        let n = self.fw_closed.save(&mut text);
+        if let Err(e) = m.save(FW_CLOSED, &text[..n]) {
+            println!("netd: firewall: cannot save the closed rules: error {e}");
+        }
+    }
+
     /// The firewall calls of `libfoddi::net`. Anyone may look; only an
-    /// administrator's capability may change rules.
+    /// administrator's capability may change rules. The Security Center's
+    /// may close a rule and put back one it closed.
     fn firewall_request(&mut self, msg: &Message, pending: Pending, buf: &mut [u8]) {
         let admin = proto::is_admin(pending.badge);
+        let care = !admin && proto::is_firewall_care(pending.badge);
+        let may = admin || care && matches!(msg.label, proto::FW_ALLOW | proto::FW_REMOVE);
         match msg.label {
             proto::FW_STATUS => reply_ok(
                 pending,
@@ -1058,7 +1080,7 @@ impl Stack {
                 }
                 reply_ok(pending, &[n as u64, uptime_ms()]);
             }
-            _ if !admin => {
+            _ if !may => {
                 // A security event (SEC6): eventd copies it to security.log.
                 println!("netd: firewall: rule change refused: no administrator capability");
                 reply_err(pending, EPERM)
@@ -1073,8 +1095,17 @@ impl Stack {
                     Some(Rule::new(proto, port, scope, name))
                 })();
                 let Some(rule) = rule else { return reply_err(pending, EINVAL) };
+                let closed = self.fw_closed.rules().any(|r| *r == rule);
+                if care && !closed {
+                    println!("netd: firewall: rule change refused: not a rule it closed");
+                    return reply_err(pending, EPERM);
+                }
                 match self.fw.allow(rule) {
                     Ok(()) => {
+                        // Open again, by whoever: no longer one to put back.
+                        if self.fw_closed.remove(rule.proto, rule.port).is_ok() {
+                            self.firewall_save_closed();
+                        }
                         println!(
                             "netd: firewall: allow {} port {} from {} ({})",
                             rule.proto.name(),
@@ -1095,6 +1126,14 @@ impl Stack {
                     Some((proto, u16::try_from(msg.data[1]).ok()?))
                 })();
                 let Some((proto, port)) = key else { return reply_err(pending, EINVAL) };
+                if care {
+                    let rule = self.fw.rules().find(|r| r.proto == proto && r.port == port);
+                    let Some(rule) = rule.copied() else { return reply_err(pending, ENOENT) };
+                    if self.fw_closed.allow(rule).is_err() {
+                        return reply_err(pending, ENOMEM);
+                    }
+                    self.firewall_save_closed();
+                }
                 match self.fw.remove(proto, port) {
                     Ok(()) => {
                         println!("netd: firewall: closed {} port {}", proto.name(), port);
@@ -1487,6 +1526,7 @@ fn main() -> i32 {
             v6: ipv6::State::new(mac),
             dhcp6: dhcp6::Client::new(),
             fw: Firewall::new(),
+            fw_closed: Firewall::new(),
             disk: None,
             fw_line_second: 0,
             fw_lines: 0,
