@@ -642,7 +642,7 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
-# in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
+# in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the six disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
 # the window with a key after it ends. Then a Windows GUI program: the file
@@ -674,7 +674,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
-  move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
+  move:-2000,-2000 move:150,449 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:Press_an_arrow_key wait:0.5 down until:Key:_vk wait:0.5 \
   x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
@@ -770,11 +770,11 @@ GAMES_SCRIPT = wait:1 $(SETUP_KEYS) \
 BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
 USB_SCRIPT = until:backup-check:_done wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
-  move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
+  move:-2000,-2000 move:118,449 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
   mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
-  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,449 press release wait:1 \
   mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
-  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,449 press release until:files:_open_Usb:/ wait:1 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
   move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1 dump:build/screen-backup-setup-$$fw.ppm \
@@ -862,8 +862,8 @@ STORAGE_SCRIPT = wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready wait:2 \
   move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 \
   move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
   move:-2000,-2000 move:650,500 wait:0.5 dump:build/ui-4.ppm wait:0.5 dump:build/screen-storage-$$fw.ppm \
-  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,405 press release until:files:_open_Vol(0) wait:0.5 \
-  move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,437 press release until:files:_open_Vol(0) wait:0.5 \
+  move:-2000,-2000 move:160,469 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
   $(DISKS_SCRIPT)
 
 # Disk Manager (ADR-0048), after the storage test made two volumes on disk
@@ -1567,7 +1567,7 @@ test-boot: test-deps
 	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
 	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
-	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
+	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,469=232a3b || exit 1; \
 	  fi; \
 	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  mmd -i build/disk-net-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-net-$$fw.img - ::/FoddiOS/sharing; \
