@@ -265,6 +265,12 @@ fn main() -> i32 {
     // backupd's endpoint (ADR-0058): Settings (through the shell) and
     // the boot test call it.
     let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // authd's endpoint (ADR-0088): the shell signs the user in, claude-d
+    // gets the key that seals the saved API keys.
+    let authd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let authd_claude =
+        ipc::cap_mint(authd_ep, rights::SEND | rights::GRANT, libfoddi::auth::BADGE_CLAUDE)
+            .expect("init: mint");
     // vmmd's endpoint: the Virtual machines app (through the shell) lists,
     // creates, starts and stops machines.
     let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -585,6 +591,13 @@ fn main() -> i32 {
             [u64::from(net_test), 0, 0, 0],
             false,
         ),
+        // The user's password and the key it protects (ADR-0088).
+        Service::new(
+            "authd",
+            &[Grant::only(authd_ep, rights::RECV), Grant::only(vfs_ep, rights::SEND)],
+            [0; 4],
+            true,
+        ),
         // Holds the Claude API key; exits when there is no network.
         Service::new(
             "claude-d",
@@ -597,6 +610,7 @@ fn main() -> i32 {
                 Grant::only(security_claude, rights::SEND),
                 Grant::only(backupd_claude, rights::SEND),
                 Grant::only(llmd_claude, rights::SEND),
+                Grant::only(authd_claude, rights::SEND),
             ],
             [0; 4],
             false,
@@ -763,6 +777,10 @@ fn main() -> i32 {
                 // The sound server, unbadged: the shell mints a badge for
                 // each Windows program it starts (ADR-0083).
                 Grant::only(audiod_ep, rights::SEND | rights::GRANT),
+                // The user's password (ADR-0088), unbadged: the shell signs
+                // the user in and mints a badge for Settings and for each
+                // app that keeps secrets.
+                Grant::only(authd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

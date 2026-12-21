@@ -330,7 +330,7 @@ fn ask_compatible(
     // "Bearer " and the key, wiped on every way out.
     let mut auth = [0u8; 7 + KEY_MAX];
     auth[..7].copy_from_slice(b"Bearer ");
-    let key_len = keys::get(disk, slot as u8, &mut auth[7..]);
+    let key_len = keys::get(slot as u8, &mut auth[7..]);
     let result = (|| {
         // A service on the user's own network may need no key.
         let auth = match key_len {

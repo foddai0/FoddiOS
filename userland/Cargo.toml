@@ -39,6 +39,7 @@ members = [
     "servers/healthd",
     "servers/securityd",
     "servers/timed",
+    "servers/authd",
     "servers/audiod",
     "servers/backupd",
     "servers/vmmd",
