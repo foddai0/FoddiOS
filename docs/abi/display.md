@@ -246,8 +246,16 @@ gives the memory and polls, so a slow network cannot hold up the desktop.
 in the order they were listed, with one primary (the first marked, else
 the first). The pointer goes to the middle of the primary screen, windows
 left on no screen move to it, and every client gets `OutputsChanged`. A
-commit during a session replaces the session's screens. `REMOTE_END`
-brings back the machine's own screens.
+commit during a session replaces the session's screens: the previous
+ones stay the desktop until the commit, so the desktop does not pass
+through the machine's own screens. Maximized windows take the size of
+the screen they are on now. `REMOTE_END` brings back the machine's own
+screens.
+
+While the desktop is on remote screens the machine's own screens show a
+padlock on a dark background, and its keyboard and mouse do nothing (a
+key that was down when the session began may still come up). There is
+no way yet to take the desktop back from the machine itself.
 
 The server draws each remote screen into its memory exactly as into a
 scanout buffer, pointer included, and notes every rectangle it changed in
@@ -269,6 +277,6 @@ pointer at a point of the desktop (clamped to the screens) and reports
 buttons and the wheel as `INPUT_MOUSE` does. Keys come as `INPUT_KEY`.
 
 Not yet: telling the server when the process holding badge 4 dies during
-a session (the remote screens then stay until the next `REMOTE_END`), a
-lock picture on the machine's own screens during a session, and a machine
-with no screen of its own at boot.
+a session (the remote screens then stay until the next `REMOTE_END`),
+taking the desktop back at the machine after signing in there, and a
+machine with no screen of its own at boot.

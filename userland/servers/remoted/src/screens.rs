@@ -95,10 +95,11 @@ impl Screens {
         if layout.count == 0 || layout.count > MAX_OUTPUTS {
             return Err(EINVAL);
         }
-        // The display server lets go of the previous screens first.
-        if self.count > 0 || self.ring {
-            self.end();
-        }
+        // The previous screens stay with the display server until it has
+        // the new ones (`REMOTE_COMMIT` swaps them), so the desktop does
+        // not go to the machine's own screens and back; only this side's
+        // view of them goes now.
+        self.unmap();
         let ring = ipc::mem_create(4096)?;
         let mapped = ipc::mem_map(ring, RING_ADDR);
         let shared = mapped.and_then(|_| self.share(ring, REMOTE_BEGIN, &[]));

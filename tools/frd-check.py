@@ -26,7 +26,10 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   the third, and across the third: the moves arrive as copy parts with
   few bytes, and the pictures built from them equal the ones the server
   sends whole afterwards;
-- a new monitor list during the session gives a new layout;
+- a new monitor list during the session gives a new layout, five times
+  (a monitor removed, added, another resolution, one window, another
+  primary), and the window on the removed screen comes back;
+- a second sign-in with another layout;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
   record and refuses a server with another fingerprint.
@@ -700,7 +703,60 @@ def run(log, port, switch, prefix, first):
     s = Session(c, layout_id, screens)
     s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the two new screens whole")
     print("frd-check: new layout with two screens received whole")
+    # The Welcome window was on the screen that went: it is on the main
+    # screen now, and this machine's own screens show nothing of it.
+    wait_log(log, rb"display: this machine's screens are locked during the remote session", 20)
+    wait_log(log, rb"display: window '[^']*' brought back to the main screen at ", 20)
+    check(s.screens[0].grey() > 50000, "the window of the removed screen is not on the main screen")
+    print("frd-check: the window on the removed screen came back to the main screen")
 
+    # Four more changes in the same session: a monitor added below the
+    # first, another resolution for the second, one window of another
+    # size instead of the monitors, and two monitors with the primary on
+    # the right.
+    changes = [
+        (
+            "a monitor added",
+            [(0, 0, 1024, 768, True), (1024, 0, 640, 480, False), (0, 768, 800, 600, False)],
+            [(0, 0, 0, 1024, 768), (1, 1024, 0, 640, 480), (2, 0, 768, 800, 600)],
+        ),
+        (
+            "another resolution",
+            [(0, 0, 1024, 768, True), (1024, 0, 800, 600, False), (0, 768, 800, 600, False)],
+            [(0, 0, 0, 1024, 768), (1, 1024, 0, 800, 600), (2, 0, 768, 800, 600)],
+        ),
+        ("one window resized", [(0, 0, 1000, 700, True)], [(0, 0, 0, 1000, 700)]),
+        (
+            "the primary monitor on the right",
+            [(0, 0, 800, 600, False), (800, 0, 800, 600, True)],
+            [(1, 800, 0, 800, 600), (0, 0, 0, 800, 600)],
+        ),
+    ]
+    for what, mons, expected in changes:
+        s.quiet(1)
+        c.send(CONTROL, MONITORS, monitors(mons))
+        layout_id, screens = new_layout(c, layout_id, s)
+        check(screens == expected, f"{what}: unexpected screens {screens}")
+        s = Session(c, layout_id, screens)
+        s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), f"{what}: the screens whole", 120)
+        # The pointer follows to the last screen of each layout.
+        last = len(screens) - 1
+        s.pointer(last, 50, 50)
+    print("frd-check: five layout changes in one session, each received whole")
+
+    leave(c)
+
+    # Back with another layout: one small monitor.
+    c = connect_when_free(port)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    check(signed_in(c, b"test", password)[0] == 0, "could not sign in again")
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 640, 480, True)]))
+    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+    check(screens == [(0, 0, 0, 640, 480)], f"unexpected screens after coming back {screens}")
+    s = Session(c, layout_id, screens)
+    s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the screen whole after coming back", 120)
+    print("frd-check: signed in again with another layout")
     leave(c)
 
     headless = os.environ.get("FRD_HEADLESS")

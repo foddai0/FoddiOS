@@ -9,6 +9,15 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, live layout changes (ADR-0063, day 12): the
+  client may change its monitors during a session (one added or removed,
+  another resolution, another window size, another primary) and the
+  desktop moves straight to the new screens, without passing through the
+  machine's own. Windows left on a screen that went come back to the main
+  one, and maximized windows take the new size. During a session the
+  machine's own screens show a padlock and its keyboard and mouse do
+  nothing. Programs give the memory of a surface back when they remove or
+  enlarge it, so the desktop no longer grows with every new layout.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and

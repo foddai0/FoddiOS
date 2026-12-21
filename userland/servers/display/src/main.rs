@@ -522,7 +522,8 @@ impl Server {
     }
 
     /// After the screens changed: the pointer and the windows left on no
-    /// screen come back to the primary one.
+    /// screen come back to the primary one, and maximized windows take
+    /// the size of the screen they are on now.
     fn rescue(&mut self) {
         let p = self.primary();
         if !self.on_screen(self.x, self.y) {
@@ -534,8 +535,21 @@ impl Server {
             {
                 s.rect.x = p.x + (p.w - s.rect.w).max(0) / 2;
                 s.rect.y = p.y + MENU_BAR_SPACE + TITLE_HEIGHT + 40;
+                println!(
+                    "display: window '{}' brought back to the main screen at {},{}",
+                    s.title(),
+                    s.rect.x,
+                    s.rect.y
+                );
             }
         }
+        self.refit_maximized();
+    }
+
+    /// True while the desktop is on remote screens: this machine's own
+    /// screens show a padlock and its keyboard and mouse do nothing.
+    fn locked(&self) -> bool {
+        self.local_outputs.is_some()
     }
 
     // ---- remote screens (ADR-0063) ---------------------------------------
@@ -621,6 +635,11 @@ impl Server {
         }
         let old = core::mem::replace(&mut self.outputs, new);
         if self.local_outputs.is_none() {
+            // Nobody at this machine sees or steers the remote session.
+            for o in old.iter().flatten() {
+                o.lock();
+            }
+            println!("display: this machine's screens are locked during the remote session");
             self.local_outputs = Some(old);
         } else {
             // A new layout during a session replaces the previous one.
@@ -1856,9 +1875,14 @@ impl Server {
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
                 let position = (msg.data[0] & 0xff | (msg.data[1] & 0xff) << 8) as u32;
                 let released = msg.data[2] == 1;
+                // During a remote session this machine's keyboard only
+                // lets go of keys that were down when it began.
+                let ignored = badge == BADGE_INPUT && self.locked();
                 match code {
                     Some(code) if released => self.key_up(code, position),
+                    Some(_) if ignored => {}
                     Some(code) => self.key(code, position),
+                    None if ignored && !released => {}
                     None => self.unnamed_key(position, released),
                 }
             }
@@ -1872,6 +1896,7 @@ impl Server {
                 }
                 reply.data[0] = self.layout.index();
             }
+            INPUT_MOUSE if badge == BADGE_INPUT && self.locked() => {}
             INPUT_MOUSE if badge == BADGE_INPUT => {
                 // When the driver read the event; drivers that do not say
                 // get the time it arrives here.
