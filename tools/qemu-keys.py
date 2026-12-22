@@ -67,12 +67,11 @@ actions = [a for action in actions for a in expand(action)]
 # how often. The last attempt waits the full UNTIL_SECONDS.
 FIRST_TRY_SECONDS = 30
 RETRIES = 2
-UNTIL_SECONDS = 60
-# The start marker, and a `seen:` line (something running beside the
-# test, such as installcheck), can come minutes after the boot on a loaded
-# machine (the gate runs its parts side by side); the test's own QEMU
-# timeout still bounds the run.
-MARKER_SECONDS = 180
+# An `until`, a `seen:` line and the start marker can come minutes late
+# on a loaded machine (the gate runs its parts side by side, and programs
+# such as installcheck or backup-check run beside the test); the test's own
+# QEMU timeout still bounds the run.
+UNTIL_SECONDS = 180
 # Moves larger than this are split; each part is one monitor command.
 # Motion towards the top left corner only needs to reach it (the pointer
 # stops there), so it goes in larger steps.
@@ -102,7 +101,7 @@ def wait_for(text, seconds):
     return False
 
 
-if not wait_for(marker, MARKER_SECONDS):
+if not wait_for(marker, UNTIL_SECONDS):
     sys.exit(f"qemu-keys: {marker!r} never appeared")
 s = socket.socket(socket.AF_UNIX)
 for _ in range(50):
@@ -198,7 +197,7 @@ replay_from = None
 for i, action in enumerate(actions):
     if action.startswith("seen:"):
         text = action[5:].replace("_", " ")
-        if not seen_anywhere(text, MARKER_SECONDS):
+        if not seen_anywhere(text, UNTIL_SECONDS):
             sys.exit(f"qemu-keys: {text!r} never appeared")
         continue
     if action.startswith("until:"):
