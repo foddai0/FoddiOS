@@ -62,6 +62,7 @@ pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;
 pub mod user32;
+pub mod usp10;
 pub mod version;
 pub mod winhttp;
 pub mod wininet;
@@ -126,6 +127,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "d3d11.dll", lookup: d3d11::lookup },
     Dll { name: "d2d1.dll", lookup: d2d1::lookup },
     Dll { name: "dwrite.dll", lookup: dwrite::lookup },
+    Dll { name: "usp10.dll", lookup: usp10::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in

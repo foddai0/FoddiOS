@@ -2353,6 +2353,7 @@ extern "win64" fn rt_draw_glyph_run(this: u64, origin: u64, run: u64, brush: u64
             advances: advs,
             pos: 0,
             units: Vec::new(),
+            map: Vec::new(),
             effect: 0,
             underline: false,
             strike: false,

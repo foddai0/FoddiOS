@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/usp10.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -318,6 +318,11 @@ build/win/dwrite.exe: userland/win/fixtures/mingw/dwrite.cpp
 build/win/dwlayout.exe: userland/win/fixtures/mingw/dwlayout.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -ld2d1 -ld3d11 -luuid
+
+# Uniscribe and composed text (ADR-0095).
+build/win/usp10.exe: userland/win/fixtures/mingw/usp10.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -lusp10 -ldwrite -lgdi32 -luuid
 
 # Direct3D 11 textures and instancing (ADR-0091).
 build/win/d3d11tex_shaders.h: userland/win/fixtures/mingw/d3d11tex.dxasm tools/dxbcasm.py
@@ -1418,8 +1423,15 @@ test-boot-desktop: test-deps
 	      "dwlayout.exe: dwlayout.exe: ranges: size 32 and SemiBold on parts of a line" \
 	      "dwlayout.exe: dwlayout.exe: text renderer: 3 runs at the baseline, underline and strikethrough" \
 	      "dwlayout.exe: dwlayout.exe: Direct2D: 60 text pixels, a red range, clipped DrawText, a glyph run" \
-	      "dwlayout.exe: dwlayout.exe: All text layout checks passed" "winrun: dwlayout.exe exited with code 79" || exit 1; \
-	  ! grep -aq "dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "dwlayout.exe: dwlayout.exe: All text layout checks passed" "winrun: dwlayout.exe exited with code 79" \
+	      "usp10.exe: usp10.exe: items: Latin, Greek, digits and Hebrew, levels 0 and 1, then 2 and 1" \
+	      "usp10.exe: usp10.exe: shaping: perche + U+0301 makes the glyph of e acute, 20 px high" \
+	      "usp10.exe: usp10.exe: carets, breaks and justification" \
+	      "usp10.exe: usp10.exe: drawing: TextOut, ScriptTextOut and ScriptStringOut match ExtTextOut (50 pixels)" \
+	      "usp10.exe: usp10.exe: DirectWrite: 12 clusters, the same width as the composed text" \
+	      "usp10.exe: usp10.exe: All Uniscribe checks passed" \
+	      "winrun: usp10.exe exited with code 80" || exit 1; \
+	  ! grep -aq "usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

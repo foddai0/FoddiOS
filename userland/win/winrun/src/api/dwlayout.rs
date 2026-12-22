@@ -408,7 +408,14 @@ fn clusters(l: &TextLayout) -> Vec<Cluster> {
         } else if u == 0x0d && t.get(i + 1) == Some(&0x0a) {
             ('\n', 2)
         } else {
-            (char::from_u32(u as u32).unwrap_or('\u{fffd}'), 1)
+            let c = char::from_u32(u as u32).unwrap_or('\u{fffd}');
+            // A letter and a combining mark make one cluster, drawn with
+            // the precomposed letter (ADR-0095).
+            let mark = t.get(i + 1).and_then(|&m| char::from_u32(m as u32));
+            match mark.and_then(|m| crate::text::compose(c, m)) {
+                Some(p) => (p, 2),
+                None => (c, 1),
+            }
         };
         let attr = l.of[i];
         let a = &l.attrs[attr as usize];
@@ -1100,6 +1107,8 @@ pub(super) struct Run {
     pub(super) advances: Vec<f32>,
     pub(super) pos: usize,
     pub(super) units: Vec<u16>,
+    /// The glyph of each unit (the cluster map).
+    pub(super) map: Vec<u16>,
     pub(super) effect: u64,
     pub(super) underline: bool,
     pub(super) strike: bool,
@@ -1153,6 +1162,7 @@ pub(super) fn runs(this: u64, x: f32, y: f32) -> Vec<Run> {
                     advances: Vec::new(),
                     pos: c.pos,
                     units: Vec::new(),
+                    map: Vec::new(),
                     effect: a.effect,
                     underline: a.underline,
                     strike: a.strike,
@@ -1160,6 +1170,8 @@ pub(super) fn runs(this: u64, x: f32, y: f32) -> Vec<Run> {
                 });
             }
             let r = cur.as_mut().expect("a run");
+            let glyph = r.chars.len() as u16;
+            r.map.extend(core::iter::repeat_n(glyph, c.len));
             r.chars.push(c.c);
             r.advances.push(c.adv);
             r.units.extend_from_slice(&l.text[c.pos..c.pos + c.len]);
@@ -1198,7 +1210,6 @@ extern "win64" fn tl_draw(this: u64, context: u64, renderer: u64, ox: u32, oy: u
             let glyphs: Vec<u16> =
                 r.chars.iter().map(|c| f.glyph_index(*c).map_or(0, |g| g as u16 + 1)).collect();
             let offsets = vec![0u64; glyphs.len()];
-            let cluster_map: Vec<u16> = (0..r.units.len() as u16).collect();
             let face = make(Face { font: r.font, sims: r.sims });
             // DWRITE_GLYPH_RUN and DWRITE_GLYPH_RUN_DESCRIPTION.
             let mut run = [0u8; 48];
@@ -1216,7 +1227,7 @@ extern "win64" fn tl_draw(this: u64, context: u64, renderer: u64, ox: u32, oy: u
             put64(&mut desc, 0, locale.as_ptr() as u64);
             put64(&mut desc, 8, r.units.as_ptr() as u64);
             put32(&mut desc, 16, r.units.len() as u32);
-            put64(&mut desc, 24, cluster_map.as_ptr() as u64);
+            put64(&mut desc, 24, r.map.as_ptr() as u64);
             put32(&mut desc, 32, r.pos as u32);
             let hr = call(
                 renderer,
