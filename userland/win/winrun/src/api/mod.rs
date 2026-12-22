@@ -39,9 +39,11 @@ pub mod fonts;
 pub mod gdi32;
 pub mod gdiplus;
 pub mod iconapi;
+pub mod imm32;
 pub mod inet;
 pub mod iphlpapi;
 pub mod kernel32;
+pub mod keyboard;
 pub mod mmdevapi;
 pub mod msvcrt;
 pub mod nls;
@@ -128,6 +130,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "d2d1.dll", lookup: d2d1::lookup },
     Dll { name: "dwrite.dll", lookup: dwrite::lookup },
     Dll { name: "usp10.dll", lookup: usp10::lookup },
+    Dll { name: "imm32.dll", lookup: imm32::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in
@@ -153,7 +156,10 @@ fn comdlg32_lookup(name: &[u8]) -> Option<usize> {
 
 /// USER32.dll: windows, their placement, icons and cursors.
 fn user32_lookup(name: &[u8]) -> Option<usize> {
-    user32::lookup(name).or_else(|| winposapi::lookup(name)).or_else(|| iconapi::lookup(name))
+    user32::lookup(name)
+        .or_else(|| winposapi::lookup(name))
+        .or_else(|| iconapi::lookup(name))
+        .or_else(|| keyboard::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.

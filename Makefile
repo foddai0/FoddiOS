@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/usp10.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/usp10.exe build/win/ime.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -318,6 +318,11 @@ build/win/dwrite.exe: userland/win/fixtures/mingw/dwrite.cpp
 build/win/dwlayout.exe: userland/win/fixtures/mingw/dwlayout.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -ld2d1 -ld3d11 -luuid
+
+# Text input: keyboard layouts, SendInput and IMM32 (ADR-0096).
+build/win/ime.exe: userland/win/fixtures/mingw/ime.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -limm32 -lole32 -luser32
 
 # Uniscribe and composed text (ADR-0095).
 build/win/usp10.exe: userland/win/fixtures/mingw/usp10.cpp
@@ -712,8 +717,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # selects the second line with Shift+End and types over it, then adds "!"
 # at the very end (Ctrl+Home, Ctrl+End) and saves. Just before, the
 # keyboard layout is switched to Italian on the taskbar (at 1150,776), so
-# "fine" is followed by "è@" (the [ key, and AltGr with the ; key):
-# "Ciao da FoddiOS\r\nfineè@\r\n!"
+# "fine" is followed by "èà@" (the [ and ' keys, and AltGr with the ; key):
+# "Ciao da FoddiOS\r\nfineèà@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
 # xnote32.exe ends with its Ctrl+Q shortcut (where it opens
@@ -744,7 +749,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   move:-2000,-2000 move:320,370 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 move:-2000,-2000 move:1150,776 press release until:shell:_keyboard_layout_it wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
-  ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
+  ctrl-v shift-end f i n e bracket_left apostrophe alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
@@ -1430,8 +1435,13 @@ test-boot-desktop: test-deps
 	      "usp10.exe: usp10.exe: drawing: TextOut, ScriptTextOut and ScriptStringOut match ExtTextOut (50 pixels)" \
 	      "usp10.exe: usp10.exe: DirectWrite: 12 clusters, the same width as the composed text" \
 	      "usp10.exe: usp10.exe: All Uniscribe checks passed" \
-	      "winrun: usp10.exe exited with code 80" || exit 1; \
-	  ! grep -aq "usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: usp10.exe exited with code 80" \
+	      "ime.exe: ime.exe: layouts: e grave is VK_OEM_1 on the Italian layout, a grave VK_OEM_7, @ AltGr with VK_OEM_3" \
+	      "ime.exe: ime.exe: keys: SendInput and keybd_event reach WM_CHAR through TranslateMessage" \
+	      "ime.exe: ime.exe: IMM32: a composition of 2 characters gives WM_IME_CHAR and WM_CHAR" \
+	      "ime.exe: ime.exe: All text input checks passed" \
+	      "winrun: ime.exe exited with code 81" || exit 1; \
+	  ! grep -aq "ime.exe: FAILED\|usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -1495,7 +1505,7 @@ test-boot-desktop: test-deps
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" \
-	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
+	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 29 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
 	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
 	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
@@ -1515,7 +1525,7 @@ test-boot-desktop: test-deps
 	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/xnote.txt | grep -q "^fine" || exit 1; \
 	  test "$$(mtype -i build/disk-$$fw.img ::/xnote.txt | tail -c 1)" = "!" || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineè@'.encode() in d or 'fineè@'.encode('cp1252') in d else 1)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineèà@'.encode() in d or 'fineèà@'.encode('cp1252') in d else 1)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/keyboard | grep -qx it || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/network.conf | grep -q "^address=10.0.2.15/24" || exit 1; \

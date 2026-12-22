@@ -473,6 +473,8 @@ fn main() -> i32 {
     let dwlayout_exe = text_object(DWLAYOUT_EXE, 0x5003_b000);
     const USP10_EXE: &[u8] = b"/boot/usp10.exe";
     let usp10_exe = text_object(USP10_EXE, 0x5003_c000);
+    const IME_EXE: &[u8] = b"/boot/ime.exe";
+    let ime_exe = text_object(IME_EXE, 0x5003_d000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1288,6 +1290,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(usp10_exe, rights::READ)],
             [USP10_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Text input: keyboard layouts, SendInput and IMM32.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(ime_exe, rights::READ)],
+            [IME_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the
