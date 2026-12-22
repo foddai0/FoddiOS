@@ -37,8 +37,9 @@ Checked on the services' own pages on 2026-12-21:
   kept in memory only. On the disk are the accounts without their secrets
   (`FoddiOS/mail/accounts.conf`), the attachments the
   user saves and the events made out of messages, which Calendar keeps.
-  Passwords and tokens stay in memory until the system has its store for
-  secrets (SEC5), as in Calendar. Addresses, subjects and texts never go
+  Passwords and tokens are kept by `authd` (ADR-0096), encrypted, for Mail
+  only and only for the servers they were given for, as in Calendar
+  (ADR-0092). Addresses, subjects and texts never go
   into the system log.
 - **A message cannot call home.** HTML is shown as text. Pictures, styles
   and scripts are not loaded, so FoddiOS does not tell the sender that a message

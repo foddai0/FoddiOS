@@ -63,6 +63,9 @@ libfoddi::heap!();
 const VFS: Handle = 2;
 const SHELL: Handle = 4;
 const FS_BUF: u64 = 0x1800_0000;
+/// `authd` keeps the passwords (ADR-0096); the last grant.
+const AUTHD: Handle = 5;
+const AUTH_BUF: u64 = 0x1b00_0000;
 
 pub const W: i32 = 1120;
 pub const H: i32 = 640;
@@ -244,7 +247,7 @@ pub struct App {
     pub w: i32,
     pub h: i32,
     pub store: Store,
-    secrets: Secrets,
+    pub secrets: Secrets,
     test: bool,
     pub now: i64,
     /// The folders of the accounts signed in.
@@ -962,13 +965,20 @@ impl App {
         self.folders.retain(|f| f.0 != account);
         self.folders.push((account, folders));
         if let Some((a, secret)) = self.connecting.take_if(|c| c.0.id == account) {
-            self.secrets.put(account, secret);
+            let target = a.target();
             match self.store.accounts.iter_mut().find(|x| x.id == account) {
                 Some(old) => *old = a,
                 None => self.store.accounts.push(a),
             }
             if !self.store.save() {
+                // Nothing would find the password again.
+                self.secrets.remove(account);
+                self.secrets.remember(account, secret);
                 self.say("mail.not_saved");
+            } else if self.secrets.put(account, &target, secret) {
+                println!("mail: account {account} stays signed in");
+            } else if self.secrets.lasting() {
+                self.say("mail.not_kept");
             }
             self.close_dialog();
         }
@@ -981,7 +991,7 @@ impl App {
 
     fn remove(&mut self, id: u32) {
         self.store.accounts.retain(|a| a.id != id);
-        self.secrets.remove(id);
+        let forgotten = self.secrets.remove(id);
         self.folders.retain(|f| f.0 != id);
         self.errors.retain(|e| e.0 != id);
         self.unread.retain(|u| u.0 != id);
@@ -989,6 +999,9 @@ impl App {
         println!("mail: account {id} removed");
         self.close_dialog();
         self.go(Place::AllInboxes);
+        if !forgotten {
+            self.say("mail.not_forgotten");
+        }
     }
 
     // ---- answers of the network thread ----------------------------------
@@ -1123,8 +1136,11 @@ impl App {
                     wipe(secret);
                     *secret = token;
                 }
-                _ if self.store.account(account).is_some() => self.secrets.put(account, token),
-                _ => {}
+                _ => {
+                    if let Some(target) = self.store.account(account).map(Account::target) {
+                        self.secrets.put(account, &target, token);
+                    }
+                }
             },
         }
     }
@@ -1643,7 +1659,7 @@ fn main() -> i32 {
         w: W,
         h: H,
         store: Store::load(disk),
-        secrets: Secrets::default(),
+        secrets: Secrets::open(AUTHD, AUTH_BUF),
         test,
         now,
         folders: Vec::new(),
@@ -1675,9 +1691,12 @@ fn main() -> i32 {
         layout: Layout::default(),
         clip: Vec::new(),
     };
-    // Until the system keeps secrets, every account signs in at each start.
-    let ids: Vec<u32> = app.store.accounts.iter().map(|a| a.id).collect();
-    ids.into_iter().for_each(|id| app.fail(id, Error::SignIn));
+    // Who was signed in still is, if `authd` kept the password.
+    let (mut back, mut out) = (Vec::new(), Vec::new());
+    for a in &app.store.accounts {
+        if app.secrets.load(a.id, &a.target()) { back.push(a.id) } else { out.push(a.id) }
+    }
+    out.into_iter().for_each(|id| app.fail(id, Error::SignIn));
     let draw = |app: &mut App, win: &mut display::Surface| {
         app.wrap(&f);
         let (w, h) = (app.w, app.h);
@@ -1696,11 +1715,16 @@ fn main() -> i32 {
     let _ = d.present_all(&win);
     let _ = d.show(&win, true);
     println!(
-        "mail: ready ({} accounts{})",
+        "mail: ready ({} accounts, {} signed in{})",
         app.store.accounts.len(),
+        back.len(),
         if test { ", test servers" } else { "" }
     );
-    work::start(d.notification, test);
+    if work::start(d.notification, test) {
+        for id in back {
+            app.ask(id, Task::Folders { new: false });
+        }
+    }
     let _ = ipc::notify_after(d.notification, CARET, CARET_MS);
     let _ = ipc::notify_after(d.notification, CLOCK, CLOCK_MS);
 

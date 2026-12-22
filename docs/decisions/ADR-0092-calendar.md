@@ -45,10 +45,14 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
   Asking users for their Google password, or passing for another program, is
   not an option.
 - **Secrets**: passwords, tokens and private addresses are never written in
-  the settings, the log or the calendar files. Until the system has its
-  store for secrets (SEC5) they stay in memory and the app asks again after
-  it is closed, which the connection dialog says. A password only goes to the
-  site it was typed for, over TLS, also after a redirect.
+  the settings, the log or the calendar files. `authd` keeps them encrypted for
+  the next start, for Calendar only (ADR-0096), which the connection dialog
+  says; removing the account deletes them. The settings are a plain file, so
+  each secret is stored with the kind, server and user it is for: after a
+  change to that file the app asks to sign in again instead of sending the
+  password to another server. Without a disk they stay in memory and the app
+  asks again after it is closed. A password only goes to the site it was
+  typed for, over TLS, also after a redirect.
 - **On the disk**, in `FoddiOS/calendar`: the settings, one `.ics` file per
   calendar (of online ones, the copy shown offline) and the reminders of the
   next 400 days. They are not encrypted, like the user's other files.

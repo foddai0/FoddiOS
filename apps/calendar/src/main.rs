@@ -54,6 +54,9 @@ libfoddi::heap!();
 const VFS: Handle = 2;
 const FS_BUF: u64 = 0x1800_0000;
 const USB_BUF: u64 = 0x1900_0000;
+/// `authd` keeps the passwords (ADR-0096); the last grant.
+const AUTHD: Handle = 3;
+const AUTH_BUF: u64 = 0x1b00_0000;
 
 pub const W: i32 = 1040;
 pub const H: i32 = 650;
@@ -246,7 +249,7 @@ pub struct App {
     pub h: i32,
     pub store: Store,
     usb: Option<Mount>,
-    secrets: Secrets,
+    pub secrets: Secrets,
     test: bool,
     pub now: i64,
     pub mode: Mode,
@@ -624,7 +627,7 @@ impl App {
             return;
         }
         let Some((a, secret)) = self.connecting.take() else { return };
-        self.secrets.put(a.id, secret);
+        let target = a.target();
         let single = a.kind == Kind::Link;
         let service = a.name.clone();
         match self.store.account_mut(a.id) {
@@ -655,7 +658,16 @@ impl App {
             });
         }
         println!("calendar: account connected, {count} calendars");
-        self.store.save();
+        if !self.store.save() {
+            // Nothing would find the password again.
+            self.secrets.remove(account);
+            self.secrets.remember(account, secret);
+            self.note = String::from(self.tr("calendar.not_saved"));
+        } else if self.secrets.put(account, &target, secret) {
+            println!("calendar: account {account} stays signed in");
+        } else if self.secrets.lasting() {
+            self.note = String::from(self.tr("calendar.not_kept"));
+        }
         self.close_dialog();
         let ids: Vec<u32> =
             self.store.calendars.iter().filter(|c| c.account == account).map(|c| c.id).collect();
@@ -716,8 +728,8 @@ impl App {
             }
             Done::Saved { calendar, result } => self.saved(calendar, result),
             Done::Token { account, token } => {
-                if self.store.account(account).is_some() {
-                    self.secrets.put(account, token);
+                if let Some(target) = self.store.account(account).map(Account::target) {
+                    self.secrets.put(account, &target, token);
                 }
             }
         }
@@ -1064,7 +1076,10 @@ impl App {
         };
         ids.into_iter().for_each(|id| self.store.remove_calendar(id));
         self.store.accounts.retain(|a| a.id != account);
-        self.secrets.remove(account);
+        let forgotten = self.secrets.remove(account);
+        if !forgotten {
+            self.note = String::from(self.tr("calendar.not_forgotten"));
+        }
         println!("calendar: calendar removed");
         self.store.save();
         self.close_dialog();
@@ -1493,7 +1508,7 @@ fn main() -> i32 {
         h: H,
         store: Store::load(disk),
         usb: None,
-        secrets: Secrets::default(),
+        secrets: Secrets::open(AUTHD, AUTH_BUF),
         test,
         now,
         mode: Mode::Week,
@@ -1520,6 +1535,11 @@ fn main() -> i32 {
         layout: Layout::default(),
         clip: Vec::new(),
     };
+    // Who was signed in still is, if `authd` kept the password.
+    let mut signed_in = 0;
+    for a in &app.store.accounts {
+        signed_in += app.secrets.load(a.id, &a.target()) as usize;
+    }
     if app.store.calendars.is_empty() {
         app.new_calendar(tr(lang, "calendar.personal"));
         app.store.save();
@@ -1545,7 +1565,7 @@ fn main() -> i32 {
     let _ = d.present_all(&win);
     let _ = d.show(&win, true);
     println!(
-        "calendar: ready ({} calendars, {} accounts{})",
+        "calendar: ready ({} calendars, {} accounts, {signed_in} signed in{})",
         app.store.calendars.len(),
         app.store.accounts.len(),
         if test { ", test servers" } else { "" }
