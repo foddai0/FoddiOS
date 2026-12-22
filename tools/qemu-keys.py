@@ -21,8 +21,8 @@ Actions:
   wait:SECONDS    pause
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
-                  Start menu's search: Ctrl+Escape, the id, Enter; then waits
-                  for the shell to say it opened it. Use it instead of clicking
+                  Start menu's search: Ctrl+Escape, waits for the menu, the
+                  id, Enter; then waits for the shell to say it opened it. Use it instead of clicking
                   taskbar or menu coordinates, which change as apps are added.
 
 Retries: under emulation QEMU's PS/2 mouse sometimes loses motion or a
@@ -50,7 +50,15 @@ def expand(action):
         return [action]
     app = action[4:]
     keys = [KEY_NAMES.get(c, c) for c in app]
-    return ["ctrl-esc", "wait:0.5", *keys, "ret", f"until:start_menu_search_'{app}'_opens_"]
+    # The menu can open later than any fixed pause under a loaded emulator,
+    # and letters typed before that go to the window in use: wait for it.
+    return [
+        "ctrl-esc",
+        "until:shell:_start_menu_open",
+        *keys,
+        "ret",
+        f"until:start_menu_search_'{app}'_opens_",
+    ]
 
 
 actions = [a for action in actions for a in expand(action)]

@@ -113,6 +113,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.
+- The boot tests wait for the Start menu to open before they type an app's
+  name, instead of a fixed half second: on a busy machine the first letters
+  went to the window in use.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
