@@ -68,6 +68,10 @@ actions = [a for action in actions for a in expand(action)]
 FIRST_TRY_SECONDS = 30
 RETRIES = 2
 UNTIL_SECONDS = 60
+# The start marker comes after the whole boot, which on a loaded machine
+# (the gate runs its parts side by side) can take minutes; the test's own
+# QEMU timeout still bounds the run.
+MARKER_SECONDS = 180
 # Moves larger than this are split; each part is one monitor command.
 # Motion towards the top left corner only needs to reach it (the pointer
 # stops there), so it goes in larger steps.
@@ -97,7 +101,7 @@ def wait_for(text, seconds):
     return False
 
 
-if not wait_for(marker, UNTIL_SECONDS):
+if not wait_for(marker, MARKER_SECONDS):
     sys.exit(f"qemu-keys: {marker!r} never appeared")
 s = socket.socket(socket.AF_UNIX)
 for _ in range(50):
