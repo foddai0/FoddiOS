@@ -1553,7 +1553,7 @@ test-boot: test-deps
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
 	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1627,744" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 382,752=6383c6 || exit 1; \
+	    python3 tools/check-screen.py build/screen-main.ppm 362,752=6383c6 || exit 1; \
 	    cp $(DISK) build/disk-storage.img; $(call classic-bar,build/disk-storage.img); rm -f build/scratch-ui.img build/failing-ui.img; \
 	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
@@ -2329,7 +2329,7 @@ test-install: $(TEST_KEYS)
 	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
-	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 713,756=6383c6 || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 733,756=6383c6 || exit 1; \
 	python3 tools/check-screen.py build/screen-notices.ppm 1000,679!=000000 || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
