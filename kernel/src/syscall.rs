@@ -75,6 +75,8 @@ pub const TIME_ZONE: u64 = 54;
 pub const TIME_ZONE_SET: u64 = 55;
 pub const PROC_SPAWN_IMAGE: u64 = 56;
 pub const POWER_BUTTON: u64 = 57;
+/// How many references keep a memory object alive (ADR-0090).
+pub const MEM_REFS: u64 = 58;
 pub const SYS_PERF: u64 = 60;
 /// Unix times `time_set` accepts: 2020-01-01 to 2200-01-01 (ms).
 const TIME_MIN_MS: u64 = 1_577_836_800_000;
@@ -617,7 +619,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         HV_INFO => Ok(hv::info() as i64),
         VM_CREATE => {
             root_cap(a0, |o| matches!(o, Object::Hypervisor))?;
-            if hv::backend() != hv::Backend::Svm {
+            if !hv::usable() {
                 return Err(ENODEV);
             }
             let vm = hv::Vm::new().ok_or(ENOMEM)?;
@@ -963,6 +965,14 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
                 return Err(EPERM);
             }
             obj.phys_at(a1).map(|p| p as i64).ok_or(EINVAL)
+        }
+        MEM_REFS => {
+            let cap = get_cap(a0)?;
+            let Object::Memory(obj) = cap.object else {
+                return Err(EBADF);
+            };
+            // Not counting the reference this call holds.
+            Ok(alloc::sync::Arc::strong_count(&obj) as i64 - 1)
         }
         MEM_MAP => {
             let cap = get_cap(a0)?;

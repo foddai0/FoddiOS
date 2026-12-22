@@ -122,13 +122,67 @@ pub fn write_line(
     out.write_str("\n")
 }
 
-/// The entries of the file's text, newest first.
+/// The action word of a line that explains an earlier one (ADR-0061 step
+/// 5b): same family and subject as the fix, the explanation as its detail.
+pub const EXPLAIN: &str = "explain";
+
+/// The longest explanation kept, in bytes.
+pub const EXPLANATION_MAX: usize = 240;
+
+/// The actions in the file's text, newest first (without the explanations).
 pub fn newest_first(text: &str) -> impl Iterator<Item = Entry<'_>> {
-    text.lines().rev().filter_map(Entry::parse)
+    text.lines().rev().filter_map(Entry::parse).filter(|e| e.action != EXPLAIN)
+}
+
+/// The explanation of the `nth` action of [`newest_first`]: the first
+/// explanation of the same family and subject written after it, unless a
+/// newer action of the same kind comes in between.
+pub fn explanation(text: &str, nth: usize) -> Option<&str> {
+    let mut left = nth;
+    let mut lines = text.lines().rev().filter_map(Entry::parse);
+    let mut action = None;
+    let mut newer = 0;
+    for e in lines.by_ref() {
+        if e.action == EXPLAIN {
+            newer += 1;
+        } else if left == 0 {
+            action = Some(e);
+            break;
+        } else {
+            left -= 1;
+            newer += 1;
+        }
+    }
+    let action = action?;
+    let same = |e: &Entry| e.family == action.family && e.subject == action.subject;
+    // The lines after the action, oldest first.
+    let after = text.lines().filter_map(Entry::parse);
+    let total = text.lines().filter_map(Entry::parse).count();
+    after
+        .skip(total - newer)
+        .find(|e| same(e) && e.undo.is_none() && !matches!(e.action, "restore" | "allow"))
+        .filter(|e| e.action == EXPLAIN)
+        .map(|e| e.detail)
+}
+
+/// An answer made fit for the history: its first paragraph, without
+/// surrounding quotes, cut at a word when longer than [`EXPLANATION_MAX`].
+pub fn one_line(answer: &str) -> &str {
+    let line = answer.trim().lines().next().unwrap_or("").trim();
+    let line = line.strip_prefix('"').and_then(|l| l.strip_suffix('"')).unwrap_or(line);
+    if line.len() <= EXPLANATION_MAX {
+        return line;
+    }
+    let mut end = EXPLANATION_MAX;
+    while !line.is_char_boundary(end) {
+        end -= 1;
+    }
+    line[..end].rfind(' ').map_or(&line[..end], |i| &line[..i])
 }
 
 #[cfg(test)]
 mod tests {
+    extern crate std;
     use super::*;
 
     struct S([u8; 256], usize);
@@ -179,6 +233,29 @@ mod tests {
         let second = e.next().unwrap();
         assert_eq!((second.subject, second.detail, second.undo), ("leak", "pid 31", None));
         assert!(e.next().is_none());
+    }
+
+    #[test]
+    fn explanations_belong_to_their_fix() {
+        let text = "2026-12-18 01:02\tidle-memory\tauto\t-\tend\tfiles\tpid 3\n\
+                    2026-12-18 01:03\tmemory-growth\tauto\t-\tend\tleak\tpid 4\n\
+                    2026-12-18 01:03\tidle-memory\tauto\t-\texplain\tfiles\tIt was hidden.\n\
+                    2026-12-18 01:09\tidle-memory\tauto\t-\tend\tfiles\tpid 9\n";
+        assert_eq!(newest_first(text).count(), 3);
+        // The newest fix of "files" has no explanation yet; the first one has.
+        assert_eq!(explanation(text, 0), None);
+        assert_eq!(explanation(text, 1), None);
+        assert_eq!(explanation(text, 2), Some("It was hidden."));
+        assert_eq!(explanation(text, 3), None);
+        assert_eq!(explanation("", 0), None);
+    }
+
+    #[test]
+    fn answers_become_one_line() {
+        assert_eq!(one_line("  \"A leak.\"\n\nMore."), "A leak.");
+        let long = "perché ".repeat(60);
+        let cut = one_line(&long);
+        assert!(cut.len() <= EXPLANATION_MAX && cut.ends_with("perché"));
     }
 
     #[test]

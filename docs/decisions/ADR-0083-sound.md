@@ -1,6 +1,8 @@
 # ADR-0083: Sound
 
 - Status: accepted (2026-12-20)
+- Extended by ADR-0090: system volume, per-program recording permission,
+  interrupts, jack sensing, and streams that end with their program.
 
 ## Context
 Day 26 of the Windows plan (ADR-0040) brings sound to FoddiOS, so that

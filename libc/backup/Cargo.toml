@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 foddi-crypto = { path = "../crypto" }
 foddi-smb = { path = "../smb" }
+foddi-json = { path = "../json" }

@@ -59,6 +59,7 @@ const FMTID_DEVICE_NAME: Guid =
 const S_FALSE: HRESULT = 1;
 /// HRESULT_FROM_WIN32(ERROR_NOT_FOUND).
 const E_NOTFOUND: HRESULT = 0x8007_0490_u32 as i32;
+const E_ACCESSDENIED: HRESULT = 0x8007_0005_u32 as i32;
 const AUDCLNT_E_NOT_INITIALIZED: HRESULT = 0x8889_0001_u32 as i32;
 const AUDCLNT_E_ALREADY_INITIALIZED: HRESULT = 0x8889_0002_u32 as i32;
 const AUDCLNT_E_WRONG_ENDPOINT_TYPE: HRESULT = 0x8889_0003_u32 as i32;
@@ -627,6 +628,8 @@ extern "win64" fn cl_start(this: u64) -> HRESULT {
             let kind = if c.render { audio::PLAYBACK } else { audio::CAPTURE };
             match a.open(kind) {
                 Ok(s) => c.stream = Some(s),
+                // The user has not allowed this program to record.
+                Err(libfoddi::syscall::EACCES) => return E_ACCESSDENIED,
                 Err(_) => return E_OUTOFMEMORY,
             }
             apply_volume(c);
@@ -655,6 +658,13 @@ extern "win64" fn cl_stop(this: u64) -> HRESULT {
             return S_FALSE;
         }
         c.started = false;
+        // A stopped recording gives the microphone back, so the taskbar
+        // shows it only while the program really records.
+        if !c.render
+            && let (Some(s), Some(a)) = (c.stream.take(), state().audio.as_mut())
+        {
+            let _ = a.close(s, true);
+        }
         S_OK
     })
 }
@@ -849,7 +859,12 @@ pub(crate) fn pump_client(this: u64) {
         }
     } else {
         loop {
-            let n = a.read(stream, &mut buf).unwrap_or(0);
+            let Ok(n) = a.read(stream, &mut buf) else {
+                // The user took the permission back: audiod closed it.
+                libfoddi::println!("winrun: the recording was stopped");
+                c.stream = None;
+                break;
+            };
             if n == 0 {
                 break;
             }

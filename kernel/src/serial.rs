@@ -44,6 +44,11 @@ impl Serial {
         (start, n)
     }
 
+    /// Bytes written since boot.
+    pub fn written(&self) -> u64 {
+        self.written
+    }
+
     fn keep(&mut self, byte: u8) {
         self.ring[(self.written % RING_SIZE as u64) as usize] = byte;
         self.written += 1;

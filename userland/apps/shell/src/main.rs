@@ -20,7 +20,7 @@
 //! Settings), 14 = the Security Center
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
-//! Settings only, ADR-0049), 19 = `audiod`, 20 = `authd` (the password,
+//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `authd` (the password,
 //! ADR-0096). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
@@ -41,6 +41,7 @@ mod lock;
 mod notify;
 mod profile;
 mod setup;
+mod sound;
 mod winmenu;
 
 use foddi_gfx::fonts::Fonts;
@@ -88,8 +89,9 @@ pub const VMS: ipc::Handle = 16;
 pub const LLMD: ipc::Handle = 17;
 /// The NVIDIA driver (ADR-0049): passed on to Settings and to nothing else.
 pub const NVGPU: ipc::Handle = 18;
-/// The sound server (`audiod`), unbadged: the shell mints a badge for each
-/// Windows program.
+/// The sound server (`audiod`), unbadged: the shell shows and saves its
+/// settings (ADR-0090) and mints a badge for each Windows program and for
+/// Settings.
 pub const AUDIO: ipc::Handle = 19;
 /// The user's password (`authd`, ADR-0096), unbadged: the shell signs the
 /// user in and mints a badge for Settings and for apps that keep secrets.
@@ -113,7 +115,12 @@ pub const TIMER_WALL: u64 = 1 << 5;
 pub const TIMER_UPDATES: u64 = 1 << 7;
 /// The kernel signals it when the power button is pressed.
 pub const POWER_BUTTON: u64 = 1 << 6;
-/// One bit per running app, from here up.
+/// audiod signals it when the volume, the recording programs or a
+/// question about the microphone change.
+pub const SOUND: u64 = 1 << 16;
+/// The sound settings are saved a moment after they changed.
+pub const TIMER_SOUND: u64 = 1 << 17;
+/// One bit per running app (`desktop::MAX_RUNNING`, 8), from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 
 fn main() -> i32 {

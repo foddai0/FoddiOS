@@ -101,9 +101,16 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
+If you set up backups to a cloud account (Dropbox, Google Drive or OneDrive,
+in builds that offer them) or to another server, FoddiOS sends the encrypted
+backup files straight there. Whoever runs it sees your internet address, your
+account, the size of the backups and when they change, under their own privacy
+policy. None of it goes to the FoddiOS project; the provider may show whoever
+registered the app overall usage figures.
 If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task (today: the diagnosis of incidents), what that task sends, such
-as an incident with the health report and recent warnings, goes to that
+as an incident with the health report and recent warnings, or the kind of an
+automatic fix with the name of the program it ended, goes to that
 service, with your own key for it and under its terms and privacy policy, not
 Anthropic's. Before the agent is saved, Settings says where the requests go:
 for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read
@@ -132,10 +139,14 @@ under the [GitHub Privacy Statement](https://docs.github.com/en/site-policy/priv
 The live system from the ISO does not check. A different update server can be
 set in `/system/foddios/server`, checks are turned off by writing `off` there,
 and an image built with `make UPDATE_URL=` never checks. If you turn on network
-discovery (Settings > Network > Devices), the Security Center
+discovery (Settings > Network > Devices), FoddiOS asks the devices of your own
+private network who they are and which common ports they open; the names they
+give and the ones you choose stay on this computer, unless you ask an AI agent
+about your network or security, or back up the `FoddiOS` folder to another
+place, and turning discovery off deletes the map. The Security Center also
 downloads CISA's public catalog of known exploited vulnerabilities once a day
 and searches the NVD for the makers and programs of your devices: only those
-names are sent, never your devices' addresses; like any web request,
+names are sent, never your devices' own names or addresses; like any web request,
 CISA's and NIST's servers (US government) see your internet address. This
 product uses the NVD API but is not endorsed or certified by the NVD.
 On a PC with a supported NVIDIA card, the driver contacts gitlab.com only
@@ -155,6 +166,11 @@ address and which model files you download, under its
 [privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
 account, no key, only the request for the file. What you write to a local
 model never leaves your computer.
+A Windows program can record from the microphone only after you allow it. The
+taskbar shows a red microphone while anything records, and Settings > System >
+Sound takes the permission back or turns the microphone off for every program.
+FoddiOS itself does not send recordings anywhere, but a program you allow can
+also use the network, and what it does with a recording is up to that program.
 
 ## Security
 
@@ -197,6 +213,8 @@ only to describe compatibility.
 Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
 endorsed by them and uses them only to name the services it can connect to.
+Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
+LLC. OneDrive is a trademark of the Microsoft group of companies.
 
 ## Disclaimer
 

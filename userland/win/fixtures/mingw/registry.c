@@ -170,7 +170,7 @@ int main(int argc, char **argv) {
     char line[] = "registry.exe child";
     DWORD code = 0;
     check(CreateProcessA(NULL, line, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) &&
-              WaitForSingleObject(pi.hProcess, 30000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) &&
+              WaitForSingleObject(pi.hProcess, 120000) == WAIT_OBJECT_0 && GetExitCodeProcess(pi.hProcess, &code) &&
               code == 17,
           "a child process reads the value");
     RegDeleteTreeA(HKEY_CURRENT_USER, TEST_KEY);

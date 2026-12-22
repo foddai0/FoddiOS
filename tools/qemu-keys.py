@@ -21,8 +21,8 @@ Actions:
   wait:SECONDS    pause
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
-                  Start menu's search: Ctrl+Escape, the id, Enter; then waits
-                  for the shell to say it opened it. Use it instead of clicking
+                  Start menu's search: Ctrl+Escape, waits for the menu, the
+                  id, Enter; then waits for the shell to say it opened it. Use it instead of clicking
                   taskbar or menu coordinates, which change as apps are added.
 
 Retries: under emulation QEMU's PS/2 mouse sometimes loses motion or a
@@ -50,9 +50,15 @@ def expand(action):
         return [action]
     app = action[4:]
     keys = [KEY_NAMES.get(c, c) for c in app]
-    # The menu first reads the installed programs from the disk: keys typed
-    # before it is there would go to the window below.
-    return ["ctrl-esc", "until:shell:_start_menu_open", "wait:0.3", *keys, "ret", f"until:start_menu_search_'{app}'_opens_"]
+    # The menu can open later than any fixed pause under a loaded emulator,
+    # and letters typed before that go to the window in use: wait for it.
+    return [
+        "ctrl-esc",
+        "until:shell:_start_menu_open",
+        *keys,
+        "ret",
+        f"until:start_menu_search_'{app}'_opens_",
+    ]
 
 
 actions = [a for action in actions for a in expand(action)]
@@ -61,7 +67,11 @@ actions = [a for action in actions for a in expand(action)]
 # how often. The last attempt waits the full UNTIL_SECONDS.
 FIRST_TRY_SECONDS = 30
 RETRIES = 2
-UNTIL_SECONDS = 60
+# An `until`, a `seen:` line and the start marker can come minutes late
+# on a loaded machine (the gate runs its parts side by side, and programs
+# such as installcheck or backup-check run beside the test); the test's own
+# QEMU timeout still bounds the run.
+UNTIL_SECONDS = 180
 # Moves larger than this are split; each part is one monitor command.
 # Motion towards the top left corner only needs to reach it (the pointer
 # stops there), so it goes in larger steps.

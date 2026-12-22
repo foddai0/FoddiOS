@@ -19,6 +19,7 @@ client simply stays blocked in `ipc_call`.
 | 2 | `NIC_INFO` | – | `data[0]` MAC address (low 48 bits, first byte lowest) |
 | 3 | `NIC_SEND` | `data[0]` frame length, frame in the buffer | – |
 | 4 | `NIC_RECV` | – | `data[0]` length of the frame copied into the buffer, 0 if none |
+| 5 | `NIC_ALL_FRAMES` | `data[0]` 1: also receive frames for other addresses (promiscuous mode), 0: only the card's own | – |
 
 The driver signals bit 0 of the `netd` events notification whenever frames
 arrive, so `netd` never polls.
@@ -125,7 +126,9 @@ not found), `EINVAL`, `ENOMEM` (no free socket).
 
 Design in ADR-0021. Reading is open to every client; changes need a netd
 capability whose badge has the administrator bit (`BADGE_ADMIN`, bit 63), otherwise
-the reply is `EPERM`. These calls work before DHCP has finished.
+the reply is `EPERM`. The Security Center's capability (`BADGE_FIREWALL_CARE`, bit 62) may use
+`FW_REMOVE`, and `FW_ALLOW` only for exactly a rule it removed before (netd keeps the list in
+`FoddiOS/firewall-closed`). These calls work before DHCP has finished.
 
 | Label | Name | Request | Reply |
 |---|---|---|---|

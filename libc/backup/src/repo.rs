@@ -19,22 +19,21 @@ const PACK_MAGIC: &[u8; 4] = b"FDBP";
 const FORMAT: u8 = 1;
 /// Packs are closed once they reach this size (16 MiB).
 pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
-/// Where FoddiOS keeps the backup plans and credentials on a volume;
-/// always left out of backups.
-pub const STATE_DIR: &str = "FoddiOS/backup";
-/// The keys that open this computer's secrets, and the secrets themselves:
-/// left out of a backup of the disk or of the `FoddiOS` folder, even if the
-/// plan does not say so (ADR-0096).
-pub const KEYS: [&str; 9] = [
-    "claude-key",
-    "agent-keys",
-    "agent-keys.bin",
-    "device-key",
-    "user-keys",
-    "user-keys.new",
-    "secrets",
-    "tls",
-    "remote-tls",
+/// What on a volume is always left out of backups: the backup plans and
+/// credentials, and the keys that only make sense on this machine (the AI
+/// agents' keys and the apps' secrets with the key that opens them, sealed or
+/// not (ADR-0096), the web panel's and the remote desktop's).
+pub const NEVER: [&str; 10] = [
+    "FoddiOS/backup",
+    "FoddiOS/device-key",
+    "FoddiOS/user-keys",
+    "FoddiOS/user-keys.new",
+    "FoddiOS/secrets",
+    "FoddiOS/agent-keys.bin",
+    "FoddiOS/agent-keys",
+    "FoddiOS/claude-key",
+    "FoddiOS/tls",
+    "FoddiOS/remote-tls",
 ];
 /// Paths of files that could not be read, kept per run for the report.
 const MAX_REPORTED: usize = 16;
@@ -698,20 +697,17 @@ impl<S: Store> Repository<S> {
             Some((_, tree)) => self.load_tree(&tree).ok(),
             None => None,
         };
-        // The backup's own state (credentials, tokens) and the computer's
-        // keys stay out of the backup, even if the plan does not say so.
-        let mut state: Vec<String> = Vec::new();
-        for p in opts.paths {
-            let p = p.trim_end_matches('/');
-            // The source is a whole disk, or the system's folder itself.
-            let system = if last_part(p).eq_ignore_ascii_case("FoddiOS") {
-                String::from(p)
-            } else {
-                join(p, "FoddiOS")
-            };
-            state.push(join(&system, last_part(STATE_DIR)));
-            state.extend(KEYS.iter().map(|k| join(&system, k)));
-        }
+        // The machine's own credentials never go into a backup, whatever
+        // the plan says: they are at the top of the volume a source is on.
+        let volume = |p: &str| match p.trim_start_matches('/').split_once('/') {
+            Some((v, _)) => format!("/{v}"),
+            None => String::from(p),
+        };
+        let state: Vec<String> = opts
+            .paths
+            .iter()
+            .flat_map(|p| NEVER.iter().map(|n| join(&volume(p.trim_end_matches('/')), n)))
+            .collect();
         let mut exclude: Vec<&str> = opts.exclude.to_vec();
         exclude.extend(state.iter().map(String::as_str));
         let opts = &BackupOptions { exclude: &exclude, ..*opts };

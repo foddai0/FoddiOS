@@ -84,10 +84,13 @@ of `w` pixels) plus a layer and flags:
   the window at another size when asked, so it can be maximized;
 - `FLAG_ALL_KEYS` (`1 << 12`): the surface also gets the keys that have no
   key code (F1, F3 to F12, Insert...), with code 0 and their `position`.
-  The Virtual machines app uses it for a machine's screen.
+  The Virtual machines app uses it for a machine's screen;
+- `FLAG_NO_FOCUS` (`1 << 13`): showing the surface does not give it the
+  keyboard (notification cards).
 
 Clicking a normal-layer surface raises it and gives it the keyboard focus;
-showing a surface does the same (except background surfaces and popups).
+showing a surface does the same (except background surfaces, popups and
+`FLAG_NO_FOCUS` surfaces).
 
 ## Title bar buttons
 
@@ -154,7 +157,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
 | 19 | `CLIENT_GONE` | `data[0]` badge | – (its surfaces are destroyed) |
-| 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer |
+| 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer, bit 2 not a screen of this machine (a remote session's) |
 | 29 | `DISPLAY_STATS` | – | `data[0]` frames composed since start, `data[1]` pixels composed, `data[2]` time spent composing (time-stamp counter ticks), `data[3]` 1 when a GPU driver drives the screens, `data[4]` number of screens (any client, ADR-0072) |
 | 30 | `SCREEN_LOCK` | `data[0]` surface, 0 to unlock (shell only, ADR-0096). While locked, only that surface is shown and gets input; the other screens are black, also after the surface or the shell is gone | – |
 | 31 | `INPUT_IDLE` | – (shell only) | `data[0]` ms since the last key, pointer movement or remote input |

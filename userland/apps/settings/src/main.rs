@@ -10,10 +10,13 @@
 //! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
 //! time service `timed` (SEND), 9 = the Security Center, 10 = the backup
 //! service `backupd`, 11 = the NVIDIA driver (SEND and GRANT; see
-//! `graphics`), 13 = `authd` (Settings badge, for the password).
+//! `graphics`), 12 = the shell's endpoint (see `winapps`), 13 = `authd`
+//! (Settings badge, for the password), 14 = the sound server `audiod` (SEND,
+//! with the badge that may change its settings; see `sound`; may be missing).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
-//! page to open on (1 = Date & time, from the taskbar calendar).
+//! page to open on (1 = Date & time, from the taskbar calendar; 2 = Sound,
+//! from the taskbar's volume and microphone).
 //!
 //! Pages: System (with Displays), Network (connection and
 //! firewall), Accounts, Claude, Updates, About, and placeholders for sections
@@ -29,11 +32,14 @@ mod agents;
 mod appearance;
 mod backup;
 mod datetime;
+mod device;
 mod devices;
+mod events;
 mod graphics;
 mod health;
 mod providers;
 mod security;
+mod sound;
 mod storage;
 mod winapps;
 
@@ -128,6 +134,8 @@ const OPT_TICK: u64 = 1 << 5;
 /// The display notification's bit for the timer that follows an NVIDIA
 /// driver download.
 const GPU_TICK: u64 = 1 << 6;
+/// While a sign-in to a cloud drive waits on the Backup page.
+const SIGN_IN_TICK: u64 = 1 << 7;
 /// The Optimization page: status card and its button, the switches, the
 /// schedule card and its two choices.
 const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
@@ -182,6 +190,9 @@ const STORAGE: libfoddi::ipc::Handle = 4;
 pub const DISK_BUF: u64 = 0x2000_0000;
 /// The display notification's bit that storaged signals when disks change.
 const DISKS_CHANGED: u64 = 1 << 4;
+/// The one audiod signals when the sound settings, the inputs and outputs
+/// or the recording programs change.
+const SOUND_CHANGED: u64 = 1 << 7;
 
 /// How to reach the web administration panel, as `webadmin` publishes it
 /// in `FoddiOS/server`.
@@ -285,8 +296,7 @@ const MANUAL_PLACEHOLDERS: [&str; 3] =
     ["settings.net.manual.address", "settings.net.gateway", "settings.net.manual.dns"];
 const V6_ROWS_MAX: usize = 8;
 
-/// Rows of the System page: title and description keys and icon. Only
-/// the first one (Displays) exists so far.
+/// Rows of the System page: title and description keys and icon.
 const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.displays", "settings.displays.desc", icons::MONITOR),
     ("settings.sound", "settings.sound.desc", icons::VOLUME_2),
@@ -294,6 +304,8 @@ const SYSTEM_ROWS: [(&str, &str, Icon); 5] = [
     ("settings.health", "settings.health.desc", icons::CPU),
     ("settings.storage", "settings.storage.desc", icons::HARD_DRIVE),
 ];
+/// The Sound row of the System page.
+const SYSTEM_SOUND: usize = 1;
 /// The Health row of the System page.
 const SYSTEM_HEALTH: usize = 3;
 /// The Storage row of the System page.
@@ -307,18 +319,25 @@ enum Page {
     /// A sidebar section.
     Section(usize),
     Displays,
+    /// System > Sound: volume, outputs and inputs, and the microphone
+    /// permissions (ADR-0090).
+    Sound,
     /// Network > Firewall: the allow rules.
     Firewall,
     /// Network > Connection: IPv4 and IPv6 in detail.
     Connection,
     /// Network > Devices: the home network map (A5).
     Devices,
+    /// Network > Devices > a device: its name, group, ports (A5).
+    Device,
     /// System > Storage: disks and partitions.
     Storage,
     /// System > Health: the health monitor and the repair rules.
     Health,
     /// System > Health > History: what FoddiOS did by itself (ADR-0061).
     History,
+    /// System > Health > Events: the journal's events and the daily reports.
+    Events,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
     /// About > Graphics card: an NVIDIA card's firmware (ADR-0049).
@@ -399,12 +418,31 @@ enum Target {
     GpuDecline,
     /// The Health page's History button.
     HealthHistory,
+    /// The Health page's Events button.
+    HealthEvents,
+    /// The Events page: events (0) or reports (1), and the page turned
+    /// towards older (0) or newer (1).
+    EventsTab(usize),
+    EventsTurn(usize),
+    /// The Security page's History button.
+    SecurityHistory,
     /// The Undo button of the `n`-th history row shown.
     HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
     Discovery,
+    /// The Devices page: list (0) or map (1), the next part, a device.
+    DevicesView(usize),
+    DevicesPart,
+    DeviceRow(usize),
+    DeviceRouter,
+    /// A device's page: its fields, a group in use, Save.
+    DeviceField(usize),
+    DeviceGroup(usize),
+    DeviceSave,
+    /// The Sound page (see `sound`).
+    Sound(sound::Part),
     /// Apps: the Open and Uninstall buttons of a Windows program.
     WinAppOpen(usize),
     WinAppRemove(usize),
@@ -565,12 +603,15 @@ struct Settings<'a> {
     /// newer run has finished.
     opt_waiting: Option<u64>,
     health: health::Page,
+    events: events::Page,
     gpu: graphics::Page,
     usage: agents::Page,
     providers: providers::Page,
     devices: devices::Page,
+    device: device::Page,
     /// Apps: the installed Windows programs.
     winapps: winapps::Page,
+    sound: sound::Page,
     security: security::Page,
     backup: backup::Page,
     accounts: accounts::Page,
@@ -650,7 +691,7 @@ impl Settings<'_> {
     /// The section a sub-page belongs to (shown before it in the title).
     fn parent(&self) -> usize {
         match self.page {
-            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::Firewall | Page::Connection | Page::Devices | Page::Device => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -660,11 +701,17 @@ impl Settings<'_> {
         }
     }
 
+    /// The page the breadcrumb goes back to.
+    fn crumb(&self) -> &'static str {
+        let key = if self.page == Page::Device { "settings.devices" } else { NAV[self.parent()].0 };
+        tr(self.lang, key)
+    }
+
     /// A sub-page's title with the breadcrumb: "System > `page`".
     fn crumb_title(&self, c: &mut Canvas, page: &str) {
         let f = self.f;
         let crumb = self.crumb_rect();
-        let system = tr(self.lang, NAV[self.parent()].0);
+        let system = self.crumb();
         let crumb_color =
             if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium20.draw(c, crumb.x, 42, system, crumb_color);
@@ -675,7 +722,7 @@ impl Settings<'_> {
 
     fn crumb_rect(&self) -> Rect {
         // A little wider than the word, so it is easy to hit.
-        let w = self.f.medium20.width(tr(self.lang, NAV[self.parent()].0)) + 24;
+        let w = self.f.medium20.width(self.crumb()) + 24;
         Rect::new(CONTENT_X, 20, w, 40)
     }
 
@@ -750,6 +797,9 @@ impl Settings<'_> {
             Page::Devices => self
                 .devices_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Device => self
+                .device_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Firewall => {
                 if self.crumb_rect().contains(x, y) {
                     return Some(Target::Crumb);
@@ -799,6 +849,7 @@ impl Settings<'_> {
                 .providers_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Storage => self.storage_target(x, y),
+            Page::Sound => self.sound_target(x, y),
             Page::Section(NAV_OPTIMIZE) => {
                 let st = self.opt_status?;
                 if OPT_RUN.contains(x, y) && !st.running {
@@ -820,9 +871,10 @@ impl Settings<'_> {
             Page::History => self
                 .history_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
-            Page::Section(NAV_SECURITY) => {
-                security::LOG_BUTTON.contains(x, y).then_some(Target::SecurityLog)
-            }
+            Page::Events => self
+                .events_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_SECURITY) => self.security_target(x, y),
             Page::SecurityLog => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
@@ -924,6 +976,7 @@ impl Settings<'_> {
             Page::Firewall => self.draw_firewall(c),
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
+            Page::Device => self.draw_device(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
             Page::Section(NAV_TIME) => self.draw_datetime(c),
@@ -937,11 +990,13 @@ impl Settings<'_> {
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
             Page::Storage => self.draw_storage(c),
+            Page::Sound => self.draw_sound(c),
             Page::Health => self.draw_health(c),
             Page::Graphics => self.draw_graphics(c),
             Page::Usage => self.draw_usage(c),
             Page::Providers => self.draw_providers(c),
             Page::History => self.draw_history(c),
+            Page::Events => self.draw_events(c),
             Page::SecurityLog => self.draw_security_log(c),
         }
     }
@@ -978,8 +1033,13 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
-            Page::Displays | Page::Storage | Page::Health | Page::History => NAV_SYSTEM,
+            Page::Firewall | Page::Connection | Page::Devices | Page::Device => NAV_NETWORK,
+            Page::Displays
+            | Page::Sound
+            | Page::Storage
+            | Page::Health
+            | Page::History
+            | Page::Events => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -1147,7 +1207,7 @@ impl Settings<'_> {
         self.device_header(c);
         for (i, (title, desc, glyph)) in SYSTEM_ROWS.iter().enumerate() {
             let r = Self::row_rect(i);
-            let ready = i == 0 || i == SYSTEM_STORAGE || i == SYSTEM_HEALTH;
+            let ready = [0, SYSTEM_SOUND, SYSTEM_STORAGE, SYSTEM_HEALTH].contains(&i);
             let state = if ready { self.state(Target::Row(i)) } else { State::Normal };
             Self::card(c, r, state);
             self.icon(c, r.x + 18, r.y + 16, *glyph, ready);
@@ -2409,6 +2469,10 @@ impl Settings<'_> {
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
+            Page::Sound => {
+                self.sound.open();
+                "sound"
+            }
             Page::Storage => {
                 self.storage.item = None;
                 self.storage.confirm = None;
@@ -2432,6 +2496,10 @@ impl Settings<'_> {
                 self.load_history();
                 println!("settings: history: {} action(s)", self.health.history_count());
                 "history"
+            }
+            Page::Events => {
+                self.load_events();
+                "events"
             }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
@@ -2496,10 +2564,17 @@ impl Settings<'_> {
                 self.load_network();
                 "firewall"
             }
+            Page::Device => {
+                self.load_device();
+                "device"
+            }
             Page::Devices => {
+                if self.net_state.is_none() {
+                    self.load_network();
+                }
                 self.reload_devices();
                 self.load_device_files();
-                let d = self.devices;
+                let d = &self.devices;
                 println!(
                     "settings: devices: discovery {}, {} device(s)",
                     if d.allowed == Some(true) { "on" } else { "off" },
@@ -2556,6 +2631,12 @@ impl Settings<'_> {
             }
             Page::Section(NAV_SECURITY) => {
                 self.security.reload();
+                self.load_history();
+                match self.last_security_fix() {
+                    // The file's name stays out of the log.
+                    Some(e) => println!("settings: security: last fix {} {}", e.when, e.action),
+                    None => println!("settings: security: no fix yet"),
+                }
                 match self.security.summary {
                     Some(s) => println!(
                         "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
@@ -2669,19 +2750,24 @@ impl Settings<'_> {
                 }
             }
             Target::Row(0) => self.open(Page::Displays),
+            Target::Row(SYSTEM_SOUND) => self.open(Page::Sound),
+            Target::Sound(part) => self.sound.click(part),
             Target::Row(SYSTEM_STORAGE) => self.open(Page::Storage),
             Target::Row(SYSTEM_HEALTH) => self.open(Page::Health),
             Target::HealthRule(i, k) => self.health_click(i, k),
             Target::HealthDiagnose => self.health_diagnose_click(),
             Target::AboutGpu => self.open(Page::Graphics),
             Target::GpuShow | Target::GpuAccept | Target::GpuDecline => self.graphics_click(t),
-            Target::HealthHistory => self.open(Page::History),
+            Target::HealthHistory | Target::SecurityHistory => self.open(Page::History),
+            Target::HealthEvents => self.open(Page::Events),
+            Target::EventsTab(_) | Target::EventsTurn(_) => self.events_click(t),
             Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)
             }
             Target::Row(_) => {}
+            Target::Crumb if self.page == Page::Device => self.open(Page::Devices),
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::UsageLink => self.open(Page::Usage),
             Target::ProvidersLink => self.open(Page::Providers),
@@ -2692,6 +2778,13 @@ impl Settings<'_> {
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),
+            Target::DevicesView(_)
+            | Target::DevicesPart
+            | Target::DeviceRow(_)
+            | Target::DeviceRouter => self.devices_click(t),
+            Target::DeviceField(_) | Target::DeviceGroup(_) | Target::DeviceSave => {
+                self.device_click(t)
+            }
             Target::WinAppOpen(i) => self.winapp_click(i, false),
             Target::WinAppRemove(i) => self.winapp_click(i, true),
             Target::V4Mode(i) => self.set_v4_mode(i == 1),
@@ -2867,6 +2960,7 @@ impl Settings<'_> {
         }
         if e.is(EventKind::Key) {
             return self.key_event(e.code)
+                || self.device_key(e.code)
                 || self.providers_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
@@ -2877,6 +2971,7 @@ impl Settings<'_> {
             return match self.page {
                 Page::TimeZones => self.scroll_zones(e.code as i32),
                 Page::Graphics => self.gpu.scroll_by(e.code as i32),
+                Page::Sound => self.sound.wheel(e.x, e.y, e.code as i32),
                 _ => false,
             };
         }
@@ -2892,6 +2987,9 @@ impl Settings<'_> {
                 }
                 self.drag = Some(drag);
                 return drag.moved;
+            }
+            if self.sound.dragging && e.is(EventKind::MouseMove) {
+                return self.sound.drag_to(e.x);
             }
             if target != self.hover {
                 self.hover = target;
@@ -2913,9 +3011,16 @@ impl Settings<'_> {
                     view,
                 });
             }
+            if target == Some(Target::Sound(sound::Part::Volume)) {
+                self.sound.dragging = true;
+                self.sound.drag_to(e.x);
+            }
             return true;
         } else if e.is(EventKind::ButtonUp) && e.code == 0 {
             let pressed = self.pressed.take();
+            if self.sound.end_drag() {
+                return true;
+            }
             if let Some(drag) = self.drag.take()
                 && drag.moved
             {
@@ -3000,11 +3105,14 @@ fn main() -> i32 {
         opt_status: None,
         opt_waiting: None,
         health: health::Page::new(),
+        events: events::Page::new(),
         gpu: graphics::Page::new(),
         usage: agents::Page::new(),
         providers: providers::Page::new(),
         devices: devices::Page::new(),
+        device: device::Page::new(),
         winapps: winapps::Page::new(),
+        sound: sound::Page::new(),
         security: security::Page::new(),
         backup: backup::Page::new(),
         accounts: accounts::Page::new(),
@@ -3029,9 +3137,13 @@ fn main() -> i32 {
     // Home and About show the running version.
     s.refresh_updates(false);
     s.reload(&mut d);
-    // Opened from the taskbar calendar: straight to Date & time.
-    if (args[0] >> 24) & 0xff == 1 {
-        s.open(Page::Section(NAV_TIME));
+    // Opened from the taskbar or a notice: straight to the page of what was clicked.
+    match (args[0] >> 24) & 0xff {
+        1 => s.open(Page::Section(NAV_TIME)),
+        // Opened from the notice of a fix FoddiOS made: its History.
+        2 => s.open(Page::History),
+        3 => s.open(Page::Sound),
+        _ => {}
     }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
         let (w, h) = (win.width, win.height);
@@ -3044,6 +3156,7 @@ fn main() -> i32 {
     println!("settings: ready, {} display(s)", s.count());
     // storaged signals when a disk comes or goes, so the Storage page
     // stays current.
+    s.sound.follow(d.notification);
     let _ =
         s.storage.storage.watch(d.notification, DISKS_CHANGED, libfoddi::storage::WATCH_SETTINGS);
 
@@ -3055,9 +3168,17 @@ fn main() -> i32 {
             println!("settings: storage: disks changed, {} disk(s)", s.storage.count());
             dirty = true;
         }
+        if bits & SOUND_CHANGED != 0 && s.page == Page::Sound {
+            s.sound.reload();
+            dirty = true;
+        }
         if bits & GPU_TICK != 0 && s.page == Page::Graphics {
             s.graphics_refresh();
             dirty = true;
+        }
+        if bits & SIGN_IN_TICK != 0 {
+            // Without the page, the next question waits until it is back.
+            dirty |= s.backup_poll();
         }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
@@ -3086,6 +3207,9 @@ fn main() -> i32 {
             }
             dirty |= s.event(&mut d, e);
         }
+        if s.page == Page::Sound {
+            s.sound.follow(d.notification);
+        }
         // While the NVIDIA driver downloads, look again twice a second.
         if s.page == Page::Graphics && s.gpu.busy() && (dirty || bits & GPU_TICK != 0) {
             let _ = libfoddi::ipc::notify_after(d.notification, GPU_TICK, 500);
@@ -3100,6 +3224,18 @@ fn main() -> i32 {
         if s.accounts.working.is_some() {
             s.accounts_work();
             redraw(&s, &mut win, &d);
+        }
+        if s.backup.signing_in {
+            s.backup_sign_in();
+            redraw(&s, &mut win, &d);
+        }
+        if let Some(w) = s.backup.sign_in.as_mut()
+            && s.page == Page::Section(NAV_BACKUP)
+            && w.polls()
+            && !w.armed
+        {
+            let wait = u64::from(w.interval) * 1000;
+            w.armed = libfoddi::ipc::notify_after(d.notification, SIGN_IN_TICK, wait).is_ok();
         }
         if s.backup.setting_up {
             s.backup_setup();

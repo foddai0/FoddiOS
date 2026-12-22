@@ -95,6 +95,8 @@ pub const RSDP: u64 = 0xe_0000;
 const XSDT: u64 = RSDP + 0x40;
 const FACS: u64 = RSDP + 0x80;
 const FADT: u64 = RSDP + 0x100;
+/// Only with several processors.
+const MADT: u64 = RSDP + 0x200;
 const DSDT: u64 = RSDP + 0x400;
 
 const HEADER: usize = 36;
@@ -128,8 +130,9 @@ fn put(mem: &mut Memory, at: u64, bytes: &[u8]) {
 }
 
 /// Writes the tables. `slots` lists the PCI slots with a device and the
-/// interrupt line each is wired to.
-pub fn write_tables(mem: &mut Memory, slots: &[(u8, u8)]) {
+/// interrupt line each is wired to. With several processors (`cpus`) there
+/// is also the table of the APICs.
+pub fn write_tables(mem: &mut Memory, slots: &[(u8, u8)], cpus: usize) {
     let mut aml = Aml { b: [0; 1024], n: HEADER };
     describe(&mut aml, slots);
     let dsdt = &mut aml.b[..aml.n];
@@ -147,10 +150,16 @@ pub fn write_tables(mem: &mut Memory, slots: &[(u8, u8)]) {
     finish(&mut fadt, b"FACP", 3);
     put(mem, FADT, &fadt);
 
-    let mut xsdt = [0u8; HEADER + 8];
-    xsdt[HEADER..].copy_from_slice(&FADT.to_le_bytes());
-    finish(&mut xsdt, b"XSDT", 1);
-    put(mem, XSDT, &xsdt);
+    let mut xsdt = [0u8; HEADER + 16];
+    xsdt[HEADER..HEADER + 8].copy_from_slice(&FADT.to_le_bytes());
+    xsdt[HEADER + 8..].copy_from_slice(&MADT.to_le_bytes());
+    let several = cpus > 1;
+    if several {
+        write_madt(mem, cpus);
+    }
+    let xsdt = &mut xsdt[..if several { HEADER + 16 } else { HEADER + 8 }];
+    finish(xsdt, b"XSDT", 1);
+    put(mem, XSDT, xsdt);
 
     let mut rsdp = [0u8; 36];
     rsdp[0..8].copy_from_slice(b"RSD PTR ");
@@ -161,6 +170,32 @@ pub fn write_tables(mem: &mut Memory, slots: &[(u8, u8)]) {
     checksum(&mut rsdp[..20], 8);
     checksum(&mut rsdp, 32);
     put(mem, RSDP, &rsdp);
+}
+
+/// The Multiple APIC Description Table (ACPI 6.5, 5.2.12).
+fn write_madt(mem: &mut Memory, cpus: usize) {
+    let mut t = [0u8; 0x200];
+    let mut n = HEADER;
+    let mut add = |bytes: &[u8]| {
+        t[n..n + bytes.len()].copy_from_slice(bytes);
+        n += bytes.len();
+    };
+    add(&(crate::apic::LOCAL as u32).to_le_bytes());
+    add(&1u32.to_le_bytes()); // the PC's two PICs are there too
+    for i in 0..cpus as u8 {
+        add(&[0, 8, i, i, 1, 0, 0, 0]); // a processor: number, APIC ID, enabled
+    }
+    let id = 0u8;
+    let mut io = [1, 12, id, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    io[4..8].copy_from_slice(&(crate::apic::IO as u32).to_le_bytes());
+    add(&io);
+    // ISA interrupt 0 is on input 2; the system control interrupt is
+    // level-triggered and active high.
+    add(&[2, 10, 0, 0, 2, 0, 0, 0, 0, 0]);
+    add(&[2, 10, 0, IRQ, IRQ, 0, 0, 0, 0xd, 0]);
+    add(&[4, 6, 0xff, 0, 0, 1]); // NMI on every processor's LINT1
+    finish(&mut t[..n], b"APIC", 4);
+    put(mem, MADT, &t[..n]);
 }
 
 /// The Fixed ACPI Description Table, revision 3 (ACPI 6.5, 5.2.9).

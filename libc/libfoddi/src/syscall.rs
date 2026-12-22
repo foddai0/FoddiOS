@@ -260,6 +260,7 @@ pub const MSI_INFO: u64 = 36;
 pub const MEM_DEVICE: u64 = 37;
 pub const NOTIFY_TIMER: u64 = 38;
 pub const NOTIFY_BIND: u64 = 39;
+pub const MEM_REFS: u64 = 58;
 
 // 44 is unused (`mem_unmap` is call 14).
 pub const SYS_INFO: u64 = 45;

@@ -334,8 +334,7 @@ fn start_hda(bus: u8, dev: u8, func: u8, id: u32) -> bool {
         println!("devmgr: sound card without a register BAR, skipped");
         return false;
     };
-    // Memory decoding and bus mastering on (the streams are DMA); legacy
-    // interrupts off (the driver polls).
+    // Memory decoding and bus mastering on (the streams are DMA).
     write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
     let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
         Ok(m) => m,
@@ -344,15 +343,22 @@ fn start_hda(bus: u8, dev: u8, func: u8, id: u32) -> bool {
             return false;
         }
     };
-    let grants = [Grant::all(mem), Grant::only(AUDIO_ENDPOINT, rights::RECV)];
+    let (irq, kind) = device_interrupt(bus, dev, func, false);
+    let grants = [
+        Grant::all(mem),
+        Grant::only(AUDIO_ENDPOINT, rights::RECV),
+        Grant::all(irq.unwrap_or(mem)),
+    ];
+    let grants = &grants[..if irq.is_some() { 3 } else { 2 }];
     let ids = ((id & 0xffff) << 16 | id >> 16) as u64;
-    match process::spawn("hda", &grants, [size, ids, 0, 0]) {
+    match process::spawn("hda", grants, [size, ids, kind, 0]) {
         Ok(p) => {
             println!(
-                "devmgr: started hda (pid {}) for {:04x}:{:04x}",
+                "devmgr: started hda (pid {}) for {:04x}:{:04x} with {} interrupts",
                 process::pid(p),
                 id & 0xffff,
-                id >> 16
+                id >> 16,
+                irq_kind(kind)
             );
             true
         }
@@ -846,7 +852,8 @@ fn main() -> i32 {
     };
     let mut intel_nic = None;
     let mut realtek_nic = None;
-    let mut hda = None;
+    // Bus, device, function, id, and whether it is part of a graphics card.
+    let mut hda: Option<(u8, u8, u8, u32, bool)> = None;
     for bus in 0..=255u8 {
         for dev in 0..32u8 {
             let id = read(bus, dev, 0, 0);
@@ -910,8 +917,14 @@ fn main() -> i32 {
                     start_nvgpu(bus, dev, func, id >> 16);
                 }
                 // HD Audio: multimedia, audio device (subclass 3).
-                if (c, sc) == (0x04, 0x03) && hda.is_none() {
-                    hda = Some((bus, dev, func, id));
+                // One on a graphics card (its function 0 is a display
+                // controller) only serves that card's HDMI outputs: any
+                // other comes first.
+                if (c, sc) == (0x04, 0x03) {
+                    let on_gpu = func != 0 && read(bus, dev, 0, 0x08) >> 24 == 0x03;
+                    if hda.is_none_or(|h| h.4 && !on_gpu) {
+                        hda = Some((bus, dev, func, id, on_gpu));
+                    }
                 }
                 // xHCI: serial bus, USB, programming interface 0x30.
                 if (c, sc, (class >> 8) as u8) == (0x0c, 0x03, 0x30) {
@@ -949,7 +962,7 @@ fn main() -> i32 {
     // keeps no receive right on it: without a driver (or once the driver
     // has ended) calls to it fail at once, and audiod answers "no device"
     // itself, without a responder process.
-    if !hda.is_some_and(|(bus, dev, func, id)| start_hda(bus, dev, func, id)) {
+    if !hda.is_some_and(|(bus, dev, func, id, _)| start_hda(bus, dev, func, id)) {
         println!("devmgr: no sound card found");
     }
     let _ = ipc::cap_close(AUDIO_ENDPOINT);

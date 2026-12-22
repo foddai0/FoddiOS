@@ -114,6 +114,8 @@ struct Surface {
     title_len: usize,
     /// Keys without a key code are sent too (`FLAG_ALL_KEYS`).
     all_keys: bool,
+    /// Showing it leaves the keyboard where it is (`FLAG_NO_FOCUS`).
+    no_focus: bool,
     /// The program redraws at a new size when asked (`FLAG_RESIZABLE`).
     resizable: bool,
     /// Bytes of pixel memory mapped at `addr`.
@@ -950,14 +952,14 @@ impl Server {
     fn show(&mut self, i: usize, visible: bool) {
         let Some(s) = self.surfaces[i].as_mut() else { return };
         s.visible = visible;
-        let (layer, popup) = (s.layer, s.popup);
+        let (layer, keyless) = (s.layer, s.popup || s.no_focus);
         if visible && s.decorated && s.z == 0 {
             let f = s.frame();
             println!("display: window '{}' at {},{} size {}x{}", s.title(), f.x, f.y, f.w, f.h);
         }
         if visible {
             self.raise(i);
-            if layer != LAYER_BACKGROUND && !popup {
+            if layer != LAYER_BACKGROUND && !keyless {
                 self.set_focus(Some(i));
             }
             self.compose_surface(i);
@@ -1602,6 +1604,7 @@ impl Server {
             title_len: 0,
             resizable: decorated && msg.data[2] & FLAG_RESIZABLE != 0,
             all_keys: msg.data[2] & FLAG_ALL_KEYS != 0,
+            no_focus: msg.data[2] & FLAG_NO_FOCUS != 0,
             capacity,
             restore: None,
             target: None,
@@ -1878,7 +1881,9 @@ impl Server {
                     reply.data[0] = 1;
                     reply.data[1] = pack(o.rect.x, o.rect.y);
                     reply.data[2] = pack(o.rect.w, o.rect.h);
-                    reply.data[3] = o.primary as u64 | (self.ease as u64) << 1;
+                    reply.data[3] = o.primary as u64
+                        | (self.ease as u64) << 1
+                        | (self.local_outputs.is_some() as u64) << 2;
                 }
             }
             DISPLAY_STATS => {

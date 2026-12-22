@@ -92,7 +92,7 @@ adds the backup credentials; the rest is documented here.
   sealed keys. After setting a password, replace the API keys at the
   provider or delete those backups. From this version a backup of the
   disk or of the `FoddiOS` folder leaves them out, even if the plan does
-  not say so (`foddi_backup::repo::KEYS`).
+  not say so (`foddi_backup::repo::NEVER`).
 - **Changing the password does not change the device key.** An old copy of
   `user-keys` still opens with the old password or the old code.
 - **Overwriting is not erasing** on flash disks, which write new data

@@ -22,7 +22,7 @@ pub type Pid = u64;
 
 /// Top of the user stack (exclusive) and its size.
 pub const USER_STACK_TOP: u64 = 0x0000_7fff_ffff_0000;
-pub const USER_STACK_SIZE: u64 = 128 * 1024;
+pub const USER_STACK_SIZE: u64 = 192 * 1024;
 
 static NEXT_PID: AtomicU64 = AtomicU64::new(1);
 
