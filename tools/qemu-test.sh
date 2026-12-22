@@ -195,9 +195,6 @@ if [[ "$FIRMWARE" == "uefi" ]]; then
 fi
 
 KEYS_PID=""
-# Scripts that come through the environment name the firmware as $fw.
-QEMU_KEYS="${QEMU_KEYS:-}"
-QEMU_KEYS="${QEMU_KEYS//\$fw/$FIRMWARE}"
 if [[ -n "${QEMU_KEYS:-}" ]]; then
     # Type keys once the marker shows up on the serial port.
     MON="$(dirname "$ISO")/$NAME.monitor"
