@@ -542,7 +542,9 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
         if target == 0 {
             continue;
         }
-        let rounds = if target == peer { 4 } else { 1 };
+        // Routed pings cross netd's NAT, which on a loaded build machine can
+        // stay busy for seconds: they get a few rounds too.
+        let rounds = if target == peer { 4 } else { 3 };
         let mut result = "no ARP reply";
         for r in 0..rounds {
             let Some(mac) = net.next_hop(target) else { continue };
