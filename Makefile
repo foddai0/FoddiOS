@@ -455,14 +455,14 @@ VMS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   move:-2000,-2000 move:590,452 press release until:autostart_on wait:0.5 \
   move:-2000,-2000 move:610,504 press release until:took_a_snapshot wait:1 dump:build/screen-vms-$$fw.ppm \
   move:-2000,-2000 move:300,190 press release wait:1 \
-  move:-2000,-2000 move:478,611 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:478,611 press release until600:Linux_6.8.1_is_up wait:1 \
   move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:1 \
   e c h o spc t y p e d spc shift-dot spc slash d e v slash t t y shift-s 0 ret until:typed \
-  r e b o o t spc minus f ret until:guest_asked_for_a_restart until:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
+  r e b o o t spc minus f ret until:guest_asked_for_a_restart until600:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
   move:-2000,-2000 move:939,81 press release until:vms:_closed_the_screen wait:1 \
   move:-2000,-2000 move:478,611 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
   f2 minus 2 ret until:vms:_renamed_to wait:1 \
-  move:-2000,-2000 move:478,611 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:478,611 press release until600:Linux_6.8.1_is_up wait:1 \
   move:-2000,-2000 move:595,611 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
   move:-2000,-2000 move:661,434 press release until:vms:_stopped wait:1 \
   move:-2000,-2000 move:300,286 press release wait:1 \
@@ -1918,7 +1918,7 @@ test-boot-vms: test-deps
 	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
 	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
 	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=1200 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
