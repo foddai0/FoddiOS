@@ -157,7 +157,10 @@ fn main() -> i32 {
     // `winappstest`: real open-source Windows programs from the test disk
     // (ADR-0086).
     let winapps_test = shifts >> 49 & 1 != 0;
-    let shifts = shifts & !(0x7fff << 49);
+    // `soundtest`: the desktop's volume and microphone controls (ADR-0090);
+    // audio-check plays one long tone while the test changes its level.
+    let sound_test = shifts >> 48 & 1 != 0;
+    let shifts = shifts & !(0xffff << 48);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -216,11 +219,16 @@ fn main() -> i32 {
     let audio_dev_client =
         ipc::cap_dup(audio_dev_ep, rights::SEND | rights::GRANT).expect("init: dup");
     let audiod_ep = ipc::endpoint_create().expect("init: endpoint");
-    // Only the sound test's programs may record (`MAY_CAPTURE`, ADR-0084);
-    // the shell's capability, and so desktop programs, may only play.
+    // Only the sound test's programs may record without asking
+    // (`MAY_CAPTURE`, ADR-0084). The shell gets the endpoint without a
+    // badge: it shows the volume, asks the user about the microphone and
+    // tells audiod which program has which badge (ADR-0090).
     let audio_check =
         ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 1 | audio::MAY_CAPTURE)
             .expect("init: mint");
+    // What a program without any permission has.
+    let audio_plain =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -245,10 +253,13 @@ fn main() -> i32 {
     let updated_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 6).expect("init: mint");
     // The Security Center probes the home network's devices (A5).
     // It may also close firewall rules nobody needs under the user's
-    // exposed-service rule, and open them again (ADR-0061).
-    let securityd_net =
-        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 7 | libfoddi::net::BADGE_ADMIN)
-            .expect("init: mint");
+    // exposed-service rule, and put back the ones it closed (ADR-0061).
+    let securityd_net = ipc::cap_mint(
+        netd_ep,
+        rights::SEND | rights::GRANT,
+        7 | libfoddi::net::BADGE_FIREWALL_CARE,
+    )
+    .expect("init: mint");
     let timed_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 8).expect("init: mint");
     // The NVIDIA driver downloads its firmware licence and, once the user
     // accepts it, the firmware (ADR-0049). devmgr passes its endpoint on to
@@ -806,8 +817,17 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
-        // Plays two tones and captures (the sound test only).
-        Service::new("audio-check", &[Grant::only(audio_check, rights::SEND)], [0; 4], false),
+        // Plays two tones and captures, or plays one long tone (the sound
+        // tests only).
+        Service::new(
+            "audio-check",
+            &[
+                Grant::only(audio_check, rights::SEND),
+                Grant::only(audio_plain, rights::SEND | rights::GRANT),
+            ],
+            [if sound_test { 2 } else { 0 }, 0, 0, 0],
+            false,
+        ),
         // Checks system information, the process list and ending processes.
         Service::new("sys-check", &[Grant::all(SYSTEM)], [0; 4], false),
         // Checks the local model engine on the tiny test models, when the
@@ -1289,15 +1309,16 @@ fn main() -> i32 {
         {
             continue;
         }
-        if s.name == "audio-check" && (!audio_test || RELEASE) {
+        if s.name == "audio-check" && (!(audio_test || sound_test) || RELEASE) {
             continue;
         }
         // The sound test keeps the machine quiet for the tones: of the
-        // Windows test programs only the sound one runs, and only there.
+        // Windows test programs only the sound one runs, and only there
+        // (in the sound controls test, none).
         // The same for the real programs test and its runner.
         let fixture = |exe| s.name == "winrun" && s.grants[1].is_some_and(|g| g.handle == exe);
         let (winaudio, winapps) = (fixture(winaudio_exe), fixture(winapps_exe));
-        if s.name == "winrun" && (winaudio != audio_test || winapps != winapps_test) {
+        if s.name == "winrun" && (winaudio != audio_test || winapps != winapps_test || sound_test) {
             continue;
         }
         if s.name == "gpu-check" && (!net_test || RELEASE) {
@@ -1374,7 +1395,8 @@ fn main() -> i32 {
         );
     }
     if vmmd_test {
-        match process::spawn("vms-check", &[Grant::only(vmmd_ep, rights::SEND)], [0; 4]) {
+        let grants = [Grant::only(vmmd_ep, rights::SEND), Grant::only(vfs_ep, rights::SEND)];
+        match process::spawn("vms-check", &grants, [0; 4]) {
             Ok(_) => println!("init: started vms-check"),
             Err(e) => println!("init: cannot start vms-check: error {e}"),
         }

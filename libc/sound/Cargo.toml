@@ -1,0 +1,8 @@
+[package]
+name = "foddi-sound"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS sound logic without hardware: HD Audio codec paths and jacks, volume, sound settings and microphone permissions"
+publish = false
+
+[dependencies]

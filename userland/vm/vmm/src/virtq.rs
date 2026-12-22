@@ -9,6 +9,7 @@
 //! bounds-checked [`Memory`].
 
 use crate::guest::Memory;
+use core::sync::atomic::{Ordering, fence};
 
 pub const DESC_NEXT: u16 = 1;
 pub const DESC_WRITE: u16 = 2;
@@ -61,6 +62,9 @@ impl Queue {
         if self.pfn == 0 || mem.read16(self.avail_ring() + 2)? == self.next_avail {
             return None;
         }
+        // The guest's other processors may be writing: read the entry (and
+        // its descriptors) after the index that announced it.
+        fence(Ordering::Acquire);
         let slot = (self.next_avail % self.size) as u64;
         let head = mem.read16(self.avail_ring() + 4 + 2 * slot)?;
         self.next_avail = self.next_avail.wrapping_add(1);
@@ -102,6 +106,8 @@ impl Queue {
         let _ = mem.write32(e, head as u32);
         let _ = mem.write32(e + 4, len);
         self.used = self.used.wrapping_add(1);
+        // The entry and the data before the index that announces them.
+        fence(Ordering::Release);
         let _ = mem.write16(self.used_ring() + 2, self.used);
     }
 }

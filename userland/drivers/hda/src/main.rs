@@ -8,30 +8,41 @@
 //! controller interface and codecs from Realtek, Conexant, IDT and others.
 //!
 //! The driver resets the controller, finds the codecs, and in each
-//! codec's audio function group looks for a path from an output converter
-//! to an output pin (line out, speaker or headphones) and from an input
-//! pin (line in or microphone) to an input converter, through mixers and
-//! selectors if there are any. It powers the path up, unmutes it and
-//! picks the connections. It then runs one output and one input stream in
-//! the device format of `libfoddi::audio` (48 kHz, 16-bit, stereo), each
-//! over a cyclic buffer split into four parts.
+//! codec's audio function group looks for paths from output converters to
+//! output pins (line out, speaker, headphones, HDMI and DisplayPort) and
+//! from input pins (line in, microphone) to input converters, through
+//! mixers and selectors if there are any (`foddi_sound::codec`). It powers
+//! the path in use up, unmutes it and picks the connections. It then runs
+//! one output and one input stream in the device format of
+//! `libfoddi::audio` (48 kHz, 16-bit, stereo), each over a cyclic buffer
+//! split into parts of about 10 ms.
 //!
-//! The streams are polled every 10 ms while they run (the position in
-//! buffer register says how far the card got), as the network drivers
-//! poll: interrupt routing needs ACPI work FoddiOS does not do yet. When
-//! nothing is queued for a while the output stream stops, so an idle
-//! machine does not wake up for sound.
+//! The card interrupts after every part (ADR-0090); the driver then
+//! follows its position and signals audiod, which mixes the next part. A
+//! slower timer watches over it while a stream runs, and drives the
+//! streams alone when no interrupt arrives. When nothing is queued for a
+//! while the output stream stops, so an idle machine does not wake up for
+//! sound. Pins that sense their plug send an event when it comes or goes:
+//! the driver then moves to the best output and input, unless the user
+//! chose one.
 //!
 //! Capabilities: 0 = the registers (BAR0, device memory), 1 = the sound
-//! endpoint to serve (receive right). Start arguments: 0 = the size of the
-//! register window, 1 = the PCI vendor and device id (for the log).
+//! endpoint to serve (receive right), 2 = the interrupt, if start argument
+//! 2 is not `IRQ_NONE`. Start arguments: 0 = the size of the register
+//! window, 1 = the PCI vendor and device id (for the log), 2 = the
+//! interrupt's kind (`device::IRQ_*`).
 
 #![no_std]
 #![no_main]
 
 use core::ptr::{read_volatile, write_bytes, write_volatile};
 use core::sync::atomic::{Ordering, fence};
+use foddi_sound::codec::{
+    self, Codec, Kind, MAX_CONN, MAX_PORTS, MAX_WIDGETS, Path, Port, W_INPUT, W_OUTPUT, W_PIN,
+    W_SELECTOR, Widget,
+};
 use libfoddi::audio;
+use libfoddi::device::{DeviceIrq, IRQ_NONE};
 use libfoddi::fs::Clients;
 use libfoddi::ipc::{self, Handle, Message, NO_CAP, NOTIFICATION};
 use libfoddi::println;
@@ -41,6 +52,7 @@ libfoddi::entry!(main);
 
 const REGS: Handle = 0;
 const ENDPOINT: Handle = 1;
+const IRQ: Handle = 2;
 
 const REGS_ADDR: u64 = 0x1000_0000;
 const DMA_ADDR: u64 = 0x1100_0000;
@@ -51,6 +63,7 @@ const GCAP: usize = 0x00;
 const GCTL: usize = 0x08;
 const STATESTS: usize = 0x0e;
 const INTCTL: usize = 0x20;
+const INTSTS: usize = 0x24;
 const CORBLBASE: usize = 0x40;
 const CORBUBASE: usize = 0x44;
 const CORBWP: usize = 0x48;
@@ -80,6 +93,14 @@ const SD_BDPU: usize = 0x1c;
 
 const CTL_SRST: u8 = 1 << 0;
 const CTL_RUN: u8 = 1 << 1;
+/// Interrupt on completion of a part.
+const CTL_IOCE: u8 = 1 << 2;
+/// Interrupt control and status: any interrupt, controller interrupts
+/// (the response ring).
+const INT_GLOBAL: u32 = 1 << 31;
+const INT_CONTROLLER: u32 = 1 << 30;
+/// GCTL: accept unsolicited responses (jack events).
+const GCTL_UNSOL: u32 = 1 << 8;
 
 // Verbs (12-bit ones take an 8-bit payload, 4-bit ones a 16-bit one).
 const GET_PARAMETER: u32 = 0xf00;
@@ -89,7 +110,15 @@ const SET_CONNECTION_SELECT: u32 = 0x701;
 const SET_POWER_STATE: u32 = 0x705;
 const SET_STREAM_CHANNEL: u32 = 0x706;
 const SET_PIN_CONTROL: u32 = 0x707;
+const SET_UNSOLICITED: u32 = 0x708;
+const GET_PIN_SENSE: u32 = 0xf09;
+const SET_PIN_SENSE: u32 = 0x709;
 const SET_EAPD: u32 = 0x70c;
+const SET_DIGITAL: u32 = 0x70d;
+const SET_CHANNEL_COUNT: u32 = 0x72d;
+const SET_INFOFRAME_INDEX: u32 = 0x730;
+const SET_INFOFRAME_DATA: u32 = 0x731;
+const SET_INFOFRAME_SEND: u32 = 0x732;
 const SET_FORMAT: u32 = 0x2;
 const SET_AMP: u32 = 0x3;
 
@@ -103,13 +132,6 @@ const P_IN_AMP: u32 = 0x0d;
 const P_CONN_LEN: u32 = 0x0e;
 const P_OUT_AMP: u32 = 0x12;
 
-// Widget types (bits 23:20 of the widget capabilities).
-const W_OUTPUT: u8 = 0;
-const W_INPUT: u8 = 1;
-const W_MIXER: u8 = 2;
-const W_SELECTOR: u8 = 3;
-const W_PIN: u8 = 4;
-
 /// 48 kHz, 16 bits, 2 channels (stream format: base 48 kHz, multiple and
 /// divisor 1, bits per sample 001, channels - 1).
 const FORMAT: u16 = 0x0011;
@@ -121,14 +143,15 @@ const IN_TAG: u8 = 2;
 const CORB_OFF: usize = 0x0000;
 const RIRB_OFF: usize = 0x0400;
 const OUT_BDL_OFF: usize = 0x0c00;
-const IN_BDL_OFF: usize = 0x0c80;
+const IN_BDL_OFF: usize = 0x0e00;
 const OUT_RING_OFF: usize = 0x1000;
 const OUT_RING: usize = 64 * 1024;
 const IN_RING_OFF: usize = OUT_RING_OFF + OUT_RING;
 const IN_RING: usize = 32 * 1024;
 const DMA_SIZE: usize = IN_RING_OFF + IN_RING;
-/// Parts of each cyclic buffer (buffer descriptor list entries).
-const PARTS: usize = 4;
+/// Bytes in each part of the cyclic buffers: one buffer descriptor list
+/// entry and one interrupt, every 10.7 ms.
+const PART: usize = 2048;
 /// Bytes kept free between what the card fetched and what we write: the
 /// card reads a little ahead of its position (its FIFO).
 const GUARD: usize = 4096;
@@ -136,40 +159,17 @@ const GUARD: usize = 4096;
 const IDLE_MS: u64 = 500;
 
 const POLL: u64 = 1 << 1;
-const POLL_MS: u64 = 10;
-
-const MAX_WIDGETS: usize = 96;
-const MAX_CONN: usize = 8;
-
-#[derive(Clone, Copy)]
-struct Widget {
-    nid: u8,
-    caps: u32,
-    pin_caps: u32,
-    config: u32,
-    conn: [u8; MAX_CONN],
-    conn_len: u8,
-}
-
-impl Widget {
-    const EMPTY: Widget =
-        Widget { nid: 0, caps: 0, pin_caps: 0, config: 0, conn: [0; MAX_CONN], conn_len: 0 };
-
-    fn kind(&self) -> u8 {
-        (self.caps >> 20 & 0xf) as u8
-    }
-}
-
-/// A path through a codec: `nodes[0]` is the pin (output paths) or the
-/// converter (input paths); each node is connected to the next through its
-/// connection list entry `index[i]`.
-#[derive(Clone, Copy)]
-struct Path {
-    cad: u8,
-    nodes: [u8; 6],
-    index: [u8; 6],
-    len: usize,
-}
+/// The interrupt.
+const EVENT_IRQ: u64 = 1 << 2;
+/// A plug came or went a moment ago (its contacts have settled).
+const JACKS: u64 = 1 << 3;
+const JACKS_MS: u64 = 200;
+/// The slowest poll of a running stream: well inside the input ring's
+/// 170 ms, so its position is never lost.
+const MAX_POLL_MS: u64 = 80;
+/// Without interrupts the plugs are looked at this often while a stream
+/// runs.
+const JACK_POLL_MS: u64 = 1000;
 
 struct Hda {
     regs: *mut u8,
@@ -179,13 +179,26 @@ struct Hda {
     corb_entries: usize,
     rirb_entries: usize,
     rirb_read: usize,
-    widgets: [Widget; MAX_WIDGETS],
-    widget_count: usize,
+    /// The interrupts are on.
+    irq: bool,
+    /// The codec read last.
+    codec: Codec,
     afg_amp_in: u32,
     afg_amp_out: u32,
-    out: Option<Path>,
-    input: Option<Path>,
+    /// Where sound can leave and enter, over all codecs, the one of each
+    /// in use and the one the user chose (0: none).
+    outs: [Option<Port>; MAX_PORTS],
+    ins: [Option<Port>; MAX_PORTS],
+    out: Option<usize>,
+    input: Option<usize>,
+    want_out: u32,
+    want_in: u32,
     codec_id: u32,
+    /// Each codec's vendor and device id.
+    vendors: [u32; 16],
+    /// A jack event arrived (possibly while waiting for an answer).
+    jack_event: bool,
+    jacks_checked: u64,
     // Output stream: absolute byte counts since the driver started.
     playing: bool,
     written: u64,
@@ -253,13 +266,20 @@ impl Hda {
             corb_entries: 0,
             rirb_entries: 0,
             rirb_read: 0,
-            widgets: [Widget::EMPTY; MAX_WIDGETS],
-            widget_count: 0,
+            irq: false,
+            codec: Codec::EMPTY,
             afg_amp_in: 0,
             afg_amp_out: 0,
+            outs: [None; MAX_PORTS],
+            ins: [None; MAX_PORTS],
             out: None,
             input: None,
+            want_out: 0,
+            want_in: 0,
             codec_id: 0,
+            vendors: [0; 16],
+            jack_event: false,
+            jacks_checked: 0,
             playing: false,
             written: 0,
             played: 0,
@@ -299,7 +319,7 @@ impl Hda {
         syscall::sleep_ms(2);
         let codecs = hda.r16(STATESTS) & 0x7fff;
         hda.w16(STATESTS, codecs);
-        // Interrupts stay off: the driver polls.
+        // Interrupts stay off until everything is set up.
         hda.w32(INTCTL, 0);
 
         // The command ring: stop it, pick the largest size, reset the
@@ -352,18 +372,8 @@ impl Hda {
         self.w16(CORBWP, next as u16);
         let start = syscall::uptime_ms();
         loop {
-            let wp = (self.r16(RIRBWP) as usize & 0xff) % self.rirb_entries;
-            while self.rirb_read != wp {
-                self.rirb_read = (self.rirb_read + 1) % self.rirb_entries;
-                fence(Ordering::SeqCst);
-                // SAFETY: entry `rirb_read` lies in the response ring.
-                let (resp, ex) = unsafe {
-                    let e = (self.dma.add(RIRB_OFF) as *const u32).add(2 * self.rirb_read);
-                    (read_volatile(e), read_volatile(e.add(1)))
-                };
-                self.w8(RIRBSTS, 0x05);
-                // Unsolicited responses (jack events) are not ours.
-                if ex & 1 << 4 == 0 && (ex & 0xf) as u8 == cad {
+            while let Some((resp, ex)) = self.response() {
+                if ex & 0xf == cad as u32 {
                     return Some(resp);
                 }
             }
@@ -371,6 +381,30 @@ impl Hda {
                 return None;
             }
             syscall::yield_now();
+        }
+    }
+
+    /// The next answer in the response ring and its flags. Unsolicited
+    /// ones (jack events) are only noted.
+    fn response(&mut self) -> Option<(u32, u32)> {
+        loop {
+            let wp = (self.r16(RIRBWP) as usize & 0xff) % self.rirb_entries;
+            if self.rirb_read == wp {
+                return None;
+            }
+            self.rirb_read = (self.rirb_read + 1) % self.rirb_entries;
+            fence(Ordering::SeqCst);
+            // SAFETY: entry `rirb_read` lies in the response ring.
+            let (resp, ex) = unsafe {
+                let e = (self.dma.add(RIRB_OFF) as *const u32).add(2 * self.rirb_read);
+                (read_volatile(e), read_volatile(e.add(1)))
+            };
+            self.w8(RIRBSTS, 0x05);
+            if ex & 1 << 4 != 0 {
+                self.jack_event = true;
+                continue;
+            }
+            return Some((resp, ex));
         }
     }
 
@@ -401,9 +435,10 @@ impl Hda {
         self.afg_amp_out = self.param(cad, afg, P_OUT_AMP);
         let count = self.param(cad, afg, P_NODE_COUNT);
         let (first, n) = ((count >> 16 & 0xff) as u8, (count & 0xff) as u8);
-        self.widget_count = 0;
+        self.codec.cad = cad;
+        self.codec.count = 0;
         for nid in first..first.saturating_add(n) {
-            if self.widget_count == MAX_WIDGETS {
+            if self.codec.count == MAX_WIDGETS {
                 break;
             }
             let caps = self.param(cad, nid, P_WIDGET_CAPS);
@@ -435,98 +470,9 @@ impl Hda {
                 }
                 w.conn_len = len.min(MAX_CONN) as u8;
             }
-            self.widgets[self.widget_count] = w;
-            self.widget_count += 1;
+            self.codec.push(w);
         }
         true
-    }
-
-    fn widget(&self, nid: u8) -> Option<&Widget> {
-        self.widgets[..self.widget_count].iter().find(|w| w.nid == nid)
-    }
-
-    /// Depth-first search from `path.nodes[..path.len]` to a widget of
-    /// type `goal` through connection lists.
-    fn search(&self, path: &mut Path, goal: u8) -> bool {
-        let last = path.nodes[path.len - 1];
-        let Some(w) = self.widget(last).copied() else { return false };
-        if path.len > 1 && w.kind() == goal {
-            return true;
-        }
-        if path.len == path.nodes.len() {
-            return false;
-        }
-        for i in 0..w.conn_len as usize {
-            let next = w.conn[i];
-            let Some(nw) = self.widget(next) else { continue };
-            let kind = nw.kind();
-            if path.nodes[..path.len].contains(&next)
-                || !(kind == goal || kind == W_MIXER || kind == W_SELECTOR)
-            {
-                continue;
-            }
-            path.index[path.len - 1] = i as u8;
-            path.nodes[path.len] = next;
-            path.len += 1;
-            if self.search(path, goal) {
-                return true;
-            }
-            path.len -= 1;
-        }
-        false
-    }
-
-    /// The best output path of the codec just read: from a connected
-    /// output pin (line out first, then speaker, then headphones) to an
-    /// output converter.
-    fn find_output(&self, cad: u8) -> Option<Path> {
-        // Default device: 0 line out, 1 speaker, 2 headphones.
-        for want in [0u32, 1, 2, 0xff] {
-            for w in &self.widgets[..self.widget_count] {
-                let device = w.config >> 20 & 0xf;
-                let connected = w.config >> 30 != 1;
-                if w.kind() != W_PIN
-                    || w.pin_caps & 1 << 4 == 0
-                    || !connected
-                    || (want != 0xff && device != want)
-                {
-                    continue;
-                }
-                let mut p = Path { cad, nodes: [0; 6], index: [0; 6], len: 1 };
-                p.nodes[0] = w.nid;
-                if self.search(&mut p, W_OUTPUT) {
-                    return Some(p);
-                }
-            }
-        }
-        None
-    }
-
-    /// The best input path: from an input converter to a connected input
-    /// pin (line in first, then a microphone, then any).
-    fn find_input(&self, cad: u8) -> Option<Path> {
-        // Default device: 8 line in, 0xa microphone.
-        for want in [8u32, 0xa, 0xff] {
-            for w in &self.widgets[..self.widget_count] {
-                if w.kind() != W_INPUT {
-                    continue;
-                }
-                let mut p = Path { cad, nodes: [0; 6], index: [0; 6], len: 1 };
-                p.nodes[0] = w.nid;
-                if !self.search(&mut p, W_PIN) {
-                    continue;
-                }
-                let Some(pin) = self.widget(p.nodes[p.len - 1]) else { continue };
-                let device = pin.config >> 20 & 0xf;
-                if pin.pin_caps & 1 << 5 != 0
-                    && pin.config >> 30 != 1
-                    && (want == 0xff || device == want)
-                {
-                    return Some(p);
-                }
-            }
-        }
-        None
     }
 
     /// Powers up, unmutes and connects every node of `path`; `output` is
@@ -535,7 +481,7 @@ impl Hda {
         let cad = path.cad;
         for i in 0..path.len {
             let nid = path.nodes[i];
-            let Some(w) = self.widget(nid).copied() else { continue };
+            let Some(w) = self.codec.widget(nid).copied() else { continue };
             if w.caps & 1 << 10 != 0 {
                 let _ = self.verb(cad, nid, SET_POWER_STATE, 0);
             }
@@ -563,19 +509,25 @@ impl Hda {
                 W_PIN if output => {
                     // Output enable, plus the headphone amplifier on
                     // headphone jacks.
-                    let hp = w.pin_caps & 1 << 3 != 0 && w.config >> 20 & 0xf == 2;
+                    let hp = w.headphone_amp() && w.device() == 2;
                     let _ = self.verb(cad, nid, SET_PIN_CONTROL, 0x40 | if hp { 0x80 } else { 0 });
-                    if w.pin_caps & 1 << 16 != 0 {
+                    if w.eapd() {
                         let _ = self.verb(cad, nid, SET_EAPD, 0x02);
                     }
                 }
                 W_PIN => {
-                    let _ = self.verb(cad, nid, SET_PIN_CONTROL, 0x20);
+                    // Input enable; a microphone gets its bias voltage.
+                    let bias = if w.device() == 0xa { w.mic_bias() } else { 0 };
+                    let _ = self.verb(cad, nid, SET_PIN_CONTROL, 0x20 | bias);
                 }
                 W_OUTPUT | W_INPUT => {
                     let tag = if output { OUT_TAG } else { IN_TAG };
                     let _ = self.verb(cad, nid, SET_STREAM_CHANNEL, (tag as u32) << 4);
                     let _ = self.verb16(cad, nid, SET_FORMAT, FORMAT);
+                    if output && w.digital() {
+                        let _ = self.verb(cad, nid, SET_DIGITAL, 1);
+                        let _ = self.verb(cad, nid, SET_CHANNEL_COUNT, 1);
+                    }
                 }
                 _ => {}
             }
@@ -593,6 +545,165 @@ impl Hda {
             self.afg_amp_in
         };
         (caps & 0x7f) as u16
+    }
+
+    /// The ports of a direction, the one in use and the user's choice.
+    fn ports(&self, output: bool) -> (&[Option<Port>; MAX_PORTS], Option<usize>, u32) {
+        if output {
+            (&self.outs, self.out, self.want_out)
+        } else {
+            (&self.ins, self.input, self.want_in)
+        }
+    }
+
+    /// Asks every pin that can tell whether something is plugged in.
+    fn sense(&mut self) {
+        for output in [true, false] {
+            for i in 0..MAX_PORTS {
+                let Some(port) = self.ports(output).0[i].filter(|p| p.detects) else { continue };
+                let (cad, nid) = (port.path.cad, port.pin());
+                // Some pins measure only when told to.
+                let _ = self.verb(cad, nid, SET_PIN_SENSE, 0);
+                let sense = self.verb(cad, nid, GET_PIN_SENSE, 0).unwrap_or(0);
+                let plugged = sense & 1 << 31 != 0;
+                if plugged != port.plugged {
+                    println!(
+                        "hda: codec {cad}: {} on pin {nid} {}",
+                        port.kind.name(),
+                        if plugged { "plugged in" } else { "empty" }
+                    );
+                }
+                let list = if output { &mut self.outs } else { &mut self.ins };
+                list[i] = Some(Port { plugged, ..port });
+            }
+        }
+        self.jacks_checked = syscall::uptime_ms();
+    }
+
+    /// Moves each direction to the port it should use now. Returns
+    /// whether one changed.
+    fn choose_ports(&mut self) -> bool {
+        let mut changed = false;
+        for output in [true, false] {
+            let (ports, now, wanted) = self.ports(output);
+            let ports = *ports;
+            let next = codec::choose(&ports, wanted);
+            if next == now {
+                continue;
+            }
+            changed = true;
+            if let Some(old) = now.and_then(|i| ports[i]) {
+                self.release(&old, output);
+            }
+            if output {
+                self.out = next;
+            } else {
+                self.input = next;
+            }
+            if let Some(port) = next.and_then(|i| ports[i]) {
+                self.read_codec(port.path.cad);
+                self.configure(&port.path, output);
+                if port.kind == Kind::Display {
+                    self.send_infoframe(&port);
+                }
+                if output || self.codec_id == 0 {
+                    self.codec_id = self.vendors[port.path.cad as usize & 15];
+                }
+                let (cad, last, first) = (port.path.cad, port.path.last(), port.path.nodes[0]);
+                if output {
+                    println!(
+                        "hda: codec {cad}: output path pin {first} -> converter {last} ({} nodes), {}",
+                        port.path.len,
+                        port.kind.name()
+                    );
+                } else {
+                    println!(
+                        "hda: codec {cad}: input path pin {last} -> converter {first} ({} nodes), {}",
+                        port.path.len,
+                        port.kind.name()
+                    );
+                }
+            }
+        }
+        changed
+    }
+
+    /// Silences a port that is no longer used: its pin off, its converter
+    /// off the stream.
+    fn release(&mut self, port: &Port, output: bool) {
+        let cad = port.path.cad;
+        let converter = if output { port.path.last() } else { port.path.nodes[0] };
+        let _ = self.verb(cad, port.pin(), SET_PIN_CONTROL, 0);
+        let _ = self.verb(cad, converter, SET_STREAM_CHANNEL, 0);
+    }
+
+    /// Tells an HDMI or DisplayPort screen that two channels of PCM come.
+    fn send_infoframe(&mut self, port: &Port) {
+        let (cad, nid) = (port.path.cad, port.pin());
+        let _ = self.verb(cad, nid, SET_INFOFRAME_INDEX, 0);
+        let _ = self.verb(cad, nid, SET_INFOFRAME_SEND, 0);
+        for b in codec::audio_infoframe() {
+            // The index moves on by itself after each byte.
+            let _ = self.verb(cad, nid, SET_INFOFRAME_DATA, b as u32);
+        }
+        let _ = self.verb(cad, nid, SET_INFOFRAME_INDEX, 0);
+        // Send it with every frame.
+        let _ = self.verb(cad, nid, SET_INFOFRAME_SEND, 0xc0);
+    }
+
+    /// Looks at the plugs again and follows them.
+    fn follow_jacks(&mut self) -> bool {
+        self.jack_event = false;
+        self.sense();
+        self.choose_ports()
+    }
+
+    fn has_jacks(&self) -> bool {
+        self.outs.iter().chain(&self.ins).flatten().any(|p| p.detects)
+    }
+
+    /// Turns the card's interrupts on: both streams, the response ring,
+    /// and the events of the pins that sense their plug.
+    fn enable_interrupts(&mut self) {
+        self.w8(RIRBSTS, 0x05);
+        let rirb = self.r8(RIRBCTL);
+        self.w8(RIRBCTL, rirb | 1);
+        self.w32(GCTL, self.r32(GCTL) | GCTL_UNSOL);
+        let streams = 1u32 | 1 << self.input_streams;
+        self.irq = true;
+        self.w32(INTCTL, INT_GLOBAL | INT_CONTROLLER | streams);
+    }
+
+    /// Asks codec `cad`, just read, to report plugs coming and going.
+    fn watch_jacks(&mut self, cad: u8) {
+        for i in 0..self.codec.count {
+            let w = self.codec.widgets[i];
+            if w.kind() == W_PIN && w.detects() && w.can_notify() {
+                let _ = self.verb(cad, w.nid, SET_UNSOLICITED, 0x80 | 1);
+            }
+        }
+    }
+
+    /// Answers the card's interrupt: clears its causes and reads the
+    /// response ring. Returns whether there was one.
+    fn interrupt(&mut self) -> bool {
+        let mut ours = false;
+        // A message comes only when the first cause appears: look again
+        // until none is left.
+        for _ in 0..8 {
+            let status = self.r32(INTSTS);
+            if status & INT_GLOBAL == 0 || status == u32::MAX {
+                break;
+            }
+            ours = true;
+            for output in [true, false] {
+                let sd = self.sd(output);
+                self.w8(sd + SD_STS, 0x1c);
+            }
+            self.w8(RIRBSTS, 0x05);
+            while self.response().is_some() {}
+        }
+        ours
     }
 
     fn sd(&self, output: bool) -> usize {
@@ -615,14 +726,15 @@ impl Hda {
         if !self.wait(|h| h.r8(sd + SD_CTL) & CTL_SRST == 0, 10) {
             return false;
         }
-        let part = ring / PARTS;
-        for i in 0..PARTS {
+        let parts = ring / PART;
+        for i in 0..parts {
             // SAFETY: entry i of the list lies in the DMA region.
             unsafe {
                 let e = self.dma.add(bdl_off + 16 * i);
-                write_volatile(e as *mut u64, self.dma_phys + (ring_off + i * part) as u64);
-                write_volatile(e.add(8) as *mut u32, part as u32);
-                write_volatile(e.add(12) as *mut u32, 0);
+                write_volatile(e as *mut u64, self.dma_phys + (ring_off + i * PART) as u64);
+                write_volatile(e.add(8) as *mut u32, PART as u32);
+                // Bit 0: interrupt when this part is done.
+                write_volatile(e.add(12) as *mut u32, 1);
             }
         }
         fence(Ordering::SeqCst);
@@ -630,7 +742,7 @@ impl Hda {
         self.w32(sd + SD_BDPL, bdl as u32);
         self.w32(sd + SD_BDPU, (bdl >> 32) as u32);
         self.w32(sd + SD_CBL, ring as u32);
-        self.w16(sd + SD_LVI, (PARTS - 1) as u16);
+        self.w16(sd + SD_LVI, (parts - 1) as u16);
         self.w16(sd + SD_FMT, FORMAT);
         self.w8(sd + SD_CTL_STREAM, tag << 4);
         self.w8(sd + SD_STS, 0x1c);
@@ -640,7 +752,9 @@ impl Hda {
     fn run(&self, output: bool, on: bool) {
         let sd = self.sd(output);
         let ctl = self.r8(sd + SD_CTL);
-        self.w8(sd + SD_CTL, if on { ctl | CTL_RUN } else { ctl & !CTL_RUN });
+        let irq = if self.irq { CTL_IOCE } else { 0 };
+        let run = CTL_RUN | CTL_IOCE;
+        self.w8(sd + SD_CTL, if on { ctl | CTL_RUN | irq } else { ctl & !run });
         let _ = self.wait(|h| (h.r8(sd + SD_CTL) & CTL_RUN != 0) == on, 10);
     }
 
@@ -800,7 +914,7 @@ fn ring_size(caps: u8) -> (u8, usize) {
 }
 
 fn main() -> i32 {
-    let [size, id, _, _] = libfoddi::start_args();
+    let [size, id, irq_kind, _] = libfoddi::start_args();
     if let Err(e) = ipc::mem_map(REGS, REGS_ADDR) {
         println!("hda: cannot map the registers ({size} bytes): error {e}");
         return 1;
@@ -821,7 +935,7 @@ fn main() -> i32 {
         gcap >> 8 & 0xf
     );
     for cad in 0..15u8 {
-        if codecs & 1 << cad == 0 || hda.out.is_some() && hda.input.is_some() {
+        if codecs & 1 << cad == 0 {
             continue;
         }
         let vendor = hda.param(cad, 0, P_VENDOR);
@@ -837,37 +951,15 @@ fn main() -> i32 {
             "hda: codec {cad}: {:04x}:{:04x}, {} widgets",
             vendor >> 16,
             vendor & 0xffff,
-            hda.widget_count
+            hda.codec.count
         );
-        if hda.out.is_none()
-            && let Some(p) = hda.find_output(cad)
-        {
-            hda.configure(&p, true);
-            println!(
-                "hda: codec {cad}: output path pin {} -> converter {} ({} nodes)",
-                p.nodes[0],
-                p.nodes[p.len - 1],
-                p.len
-            );
-            hda.out = Some(p);
-            hda.codec_id = vendor;
-        }
-        if hda.input.is_none()
-            && let Some(p) = hda.find_input(cad)
-        {
-            hda.configure(&p, false);
-            println!(
-                "hda: codec {cad}: input path pin {} -> converter {} ({} nodes)",
-                p.nodes[p.len - 1],
-                p.nodes[0],
-                p.len
-            );
-            hda.input = Some(p);
-            if hda.codec_id == 0 {
-                hda.codec_id = vendor;
-            }
-        }
+        hda.vendors[cad as usize] = vendor;
+        hda.codec.outputs(&mut hda.outs);
+        hda.codec.inputs(&mut hda.ins);
+        hda.watch_jacks(cad);
     }
+    hda.sense();
+    hda.choose_ports();
     if hda.out.is_none() {
         println!("hda: no output path on any codec");
     }
@@ -882,32 +974,63 @@ fn main() -> i32 {
         println!("hda: cannot bind the poll timer");
         return 1;
     }
+    let mut irq = DeviceIrq::new("hda", (irq_kind != IRQ_NONE).then_some(IRQ), irq_kind);
+    if irq.bind(events, EVENT_IRQ) {
+        hda.enable_interrupts();
+    }
     let mut armed = false;
+    // audiod's notification, the bits for a part played or captured and
+    // the bits for a change of the ports.
+    let mut watcher: Option<(Handle, u64, u64)> = None;
     let mut clients = Clients::new(CLIENTS_BASE);
     let mut msg = Message::new(0);
     loop {
         let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == NOTIFICATION {
-            armed = false;
+            let bits = msg.data[0];
+            if bits & EVENT_IRQ != 0 {
+                let ours = hda.interrupt();
+                irq.serviced(ours);
+            }
+            if bits & POLL != 0 {
+                armed = false;
+                if !irq.working() && syscall::uptime_ms() - hda.jacks_checked > JACK_POLL_MS {
+                    hda.jack_event |= hda.has_jacks();
+                }
+            }
+            let part = hda.active();
+            let mut ports = false;
             hda.update();
-            if hda.active() {
-                armed = ipc::notify_after(events, POLL, POLL_MS).is_ok();
+            if bits & JACKS != 0 {
+                ports = hda.follow_jacks();
+            } else if hda.jack_event {
+                hda.jack_event = false;
+                let _ = ipc::notify_after(events, JACKS, JACKS_MS);
+            }
+            if let Some((n, part_bits, port_bits)) = watcher
+                && (part || ports)
+            {
+                let bits = if part { part_bits } else { 0 } | if ports { port_bits } else { 0 };
+                let _ = ipc::notify_signal(n, bits);
+            }
+            if hda.active() && !armed {
+                armed = ipc::notify_after(events, POLL, irq.poll_ms().min(MAX_POLL_MS)).is_ok();
             }
             continue;
         }
-        let result: Result<[u64; 3], i64> = match msg.label {
+        let result: Result<[u64; 4], i64> = match msg.label {
             audio::DEV_ATTACH if msg.cap != NO_CAP => {
-                clients.attach(badge, msg.cap as Handle).map(|_| [0; 3])
+                clients.attach(badge, msg.cap as Handle).map(|_| [0; 4])
             }
             audio::DEV_INFO => {
                 let flags = if hda.out.is_some() { audio::CAN_PLAY } else { 0 }
                     | if hda.input.is_some() { audio::CAN_CAPTURE } else { 0 };
-                Ok([audio::RATE as u64, audio::CHANNELS as u64, flags])
+                Ok([audio::RATE as u64, audio::CHANNELS as u64, flags, hda.codec_id as u64])
             }
             audio::DEV_PLAY => match clients.buffer(badge) {
                 Some(buf) if (msg.data[0] as usize) <= buf.len() => {
                     hda.update();
-                    Ok([hda.play(&buf[..msg.data[0] as usize]) as u64, 0, 0])
+                    Ok([hda.play(&buf[..msg.data[0] as usize]) as u64, 0, 0, 0])
                 }
                 _ => Err(EINVAL),
             },
@@ -919,31 +1042,58 @@ fn main() -> i32 {
                 } else {
                     OUT_RING - GUARD
                 };
-                Ok([free as u64, queued as u64, hda.played_frames()])
+                Ok([free as u64, queued as u64, hda.played_frames(), 0])
             }
-            audio::DEV_CAPTURE => hda.capture(msg.data[0] != 0).map(|_| [0; 3]),
+            audio::DEV_CAPTURE => hda.capture(msg.data[0] != 0).map(|_| [0; 4]),
             audio::DEV_RECORD => match clients.buffer(badge) {
                 Some(buf) => {
                     hda.update();
-                    Ok([hda.record(buf) as u64, 0, 0])
+                    Ok([hda.record(buf) as u64, 0, 0, 0])
                 }
                 None => Err(EINVAL),
             },
+            audio::DEV_WATCH if msg.cap != NO_CAP => {
+                let new = (msg.cap as Handle, msg.data[0], msg.data[1]);
+                if let Some((old, _, _)) = watcher.replace(new) {
+                    let _ = ipc::cap_close(old);
+                }
+                Ok([0; 4])
+            }
+            audio::DEV_PORT => {
+                let (ports, now, _) = hda.ports(msg.data[1] == audio::PLAYBACK);
+                let count = ports.iter().flatten().count() as u64;
+                match ports.get(msg.data[0] as usize) {
+                    Some(Some(p)) => {
+                        let flags = if p.empty() { audio::PORT_EMPTY } else { 0 }
+                            | if now == Some(msg.data[0] as usize) {
+                                audio::PORT_IN_USE
+                            } else {
+                                0
+                            };
+                        Ok([count, p.kind as u64, flags, p.id() as u64])
+                    }
+                    _ => Ok([count, 0, 0, 0]),
+                }
+            }
+            audio::DEV_USE => {
+                if msg.data[1] == audio::PLAYBACK {
+                    hda.want_out = msg.data[0] as u32;
+                } else {
+                    hda.want_in = msg.data[0] as u32;
+                }
+                hda.choose_ports();
+                Ok([0; 4])
+            }
             _ => Err(EINVAL),
         };
         let mut reply = Message::new(0);
         match result {
-            Ok(v) => {
-                reply.data[..3].copy_from_slice(&v);
-                if msg.label == audio::DEV_INFO {
-                    reply.data[3] = hda.codec_id as u64;
-                }
-            }
+            Ok(v) => reply.data[..4].copy_from_slice(&v),
             Err(e) => reply.label = e as u64,
         }
         let _ = ipc::reply(token, &reply);
         if hda.active() && !armed {
-            armed = ipc::notify_after(events, POLL, POLL_MS).is_ok();
+            armed = ipc::notify_after(events, POLL, irq.poll_ms().min(MAX_POLL_MS)).is_ok();
         }
     }
 }

@@ -12,7 +12,13 @@
 //! - a PCI bus (`pci.rs`) with a host bridge, a virtio network card
 //!   (`net.rs`, IRQ 11) connected to a port of netd's virtual switch, and
 //!   a virtio disk (`blk.rs`, IRQ 10) backed by an image file;
+//! - with more than one processor, a local APIC for each and an I/O APIC
+//!   (`apic.rs`) besides the PICs;
 //! - a linear framebuffer in guest memory (800x600, 32 bits per pixel).
+//!
+//! Each processor of the machine has its own thread here (`run_cpu`), which
+//! runs it, handles its exits and sleeps while it is halted. The devices
+//! are shared, behind one lock that is never held while the guest runs.
 //!
 //! Two kinds of guest:
 //! - mode 0, the test guest: an ELF64 kernel from `/boot/vm-guest`,
@@ -33,8 +39,8 @@
 //! (`libfoddi::vmsvc::KeyRing`), through which `vmmd` passes on keys and
 //! the power button. Start arguments: 0 = VM number (1-255, gives the
 //! MAC address 02:fd:00:00:00:NN and the name "vmNN"), 1 = mode (low
-//! byte) and memory in MiB (bits 8-23, 0: 16 MiB for the test guest, 128
-//! MiB for Linux), 2 = switch (0 external, 1 internal, 2 NAT), 3 = the
+//! byte), memory in MiB (bits 8-23, 0: 16 MiB for the test guest, 128
+//! MiB for Linux) and processors (bits 24-31, 0: one), 2 = switch (0 external, 1 internal, 2 NAT), 3 = the
 //! test guest's ping targets (two IPv4 addresses, low half first; 0: FoddiOS's own).
 //! Exit code: 0 when the guest stopped or turned the machine off,
 //! `vmsvc::EXIT_RESTART` when it asked for a restart, 1 after an error.
@@ -43,11 +49,14 @@
 #![no_main]
 
 mod acpi;
+mod apic;
 mod blk;
 mod cpu;
 mod guest;
 mod kbd;
 mod linux;
+mod lock;
+mod mmio;
 mod net;
 mod pci;
 mod pic;
@@ -56,12 +65,16 @@ mod rtc;
 mod serial;
 mod virtq;
 
+use core::sync::atomic::{AtomicU32, Ordering};
 use guest::Memory;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
+use libfoddi::syscall;
 use libfoddi::vm::{self, Run, Segment, exit, reg, seg};
 use libfoddi::vmsvc::{self, KeyRing, WAKE_KEYS, WAKE_POWER};
+use lock::Lock;
+use mmio::Access;
 
 libfoddi::entry!(main);
 
@@ -93,6 +106,11 @@ const SCREEN: Handle = 4;
 const CONTROL: Handle = 5;
 const KEYS: Handle = 6;
 const KEYS_AT: u64 = 0x5100_0000;
+/// The stacks of the threads of processors 1 and up, one every
+/// `STACK_STEP` bytes, with unmapped memory in between.
+const STACKS_AT: u64 = 0x5200_0000;
+const STACK_STEP: u64 = 0x10_0000;
+const STACK_SIZE: u64 = 0x1_0000;
 
 /// What `vmmd` gives a machine besides its folder.
 #[derive(Clone, Copy, Default)]
@@ -132,8 +150,9 @@ enum End {
 fn folder() -> &'static str {
     static mut PATH: [u8; FOLDER_MAX] = [0; FOLDER_MAX];
     static mut LEN: usize = usize::MAX;
-    // SAFETY: vmm runs one thread; PATH and LEN are written once, here,
-    // before any reference to PATH is handed out.
+    // SAFETY: PATH and LEN are written once, by the call `main` starts
+    // with, while vmm has one thread and before any reference to PATH is
+    // handed out; later calls only read.
     unsafe {
         let path = &mut *core::ptr::addr_of_mut!(PATH);
         let len = &mut *core::ptr::addr_of_mut!(LEN);
@@ -197,6 +216,8 @@ const BLK_SLOT: usize = 2;
 /// Notification bits on the wake-up notification: the switch port (netd
 /// signals bit 0) and the monitor's own timer.
 const WAKE_TIMER: u64 = 1 << 40;
+/// Another processor, or a device it touched, has something for this one.
+const WAKE_KICK: u64 = 1 << 43;
 
 const PROMPT: &[u8] = b"linux# ";
 
@@ -210,11 +231,11 @@ fn main() -> i32 {
         screen: ipc::mem_map(SCREEN, FB_AT).is_ok().then_some(SCREEN),
         control: ipc::mem_map(KEYS, KEYS_AT).is_ok().then_some(CONTROL),
     };
-    let result = match args[1] {
-        m if m & 0xff == 1 => {
-            run_linux(id, memory_size(m >> 8 & 0xffff, 128 << 20), args[2], given)
-        }
-        m => run_test_guest(id, memory_size(m >> 8 & 0xffff, 16 << 20), args[2], args[3], given),
+    let (mode, memory) = (args[1] & 0xff, args[1] >> 8 & 0xffff);
+    let cpus = (args[1] >> 24 & 0xff).clamp(1, vmsvc::MAX_CPUS as u64) as usize;
+    let result = match mode {
+        1 => run_linux(id, memory_size(memory, 128 << 20), cpus, args[2], given),
+        _ => run_test_guest(id, memory_size(memory, 16 << 20), cpus, args[2], args[3], given),
     };
     match result {
         Ok(End::Off) => 0,
@@ -226,12 +247,32 @@ fn main() -> i32 {
     }
 }
 
+/// One of the machine's processors.
+#[derive(Clone, Copy, Default)]
+struct Cpu {
+    handle: Handle,
+    /// The notification that wakes its thread or ends its turn in the
+    /// guest. The first processor's is the machine's wake-up notification.
+    wake: Handle,
+    /// TSC deadline of the wake-up timer already asked for.
+    timer_armed: Option<u64>,
+    /// Halted with interrupts off, or never started.
+    stopped: bool,
+}
+
 /// The machine's devices and its memory.
 struct Machine {
     id: u64,
     mem: Memory,
     serial: serial::Serial,
     pic: pic::Pic,
+    apics: apic::Apics,
+    cpus: [Cpu; apic::MAX],
+    /// Processors start in 64-bit mode with the first one's page tables
+    /// (the test guest) instead of in real mode.
+    long_start: bool,
+    /// How the machine ended; every processor's thread then leaves.
+    end: Option<Result<End, &'static str>>,
     pit: pit::Pit,
     rtc: rtc::Rtc,
     keyboard: kbd::Keyboard,
@@ -247,9 +288,6 @@ struct Machine {
     script_len: usize,
     script_at: usize,
     tsc_hz: u64,
-    /// TSC deadline of the wake-up timer already asked for.
-    timer_armed: Option<u64>,
-    wake: Handle,
 }
 
 impl Machine {
@@ -305,19 +343,151 @@ impl Machine {
     }
 
     /// Brings the interrupt lines up to date: the timer's ticks and the
-    /// level of every device's line.
+    /// level of every device's line. Both the PICs and the I/O APIC see
+    /// them; the guest masks the one it does not use.
     fn update_interrupts(&mut self) {
+        // ISA interrupt 0 is wired to input 2 of the I/O APIC (the MADT
+        // says so), the others to the input with their number.
         if self.pit.poll(cpu::rdtsc()) {
             self.pic.pulse(0);
+            self.apics.pulse(2);
         }
         if self.keyboard.take_interrupt() {
             self.pic.pulse(kbd::IRQ);
+            self.apics.pulse(kbd::IRQ as usize);
         }
-        self.pic.set_irq(serial::IRQ, self.serial.irq());
-        self.pic.set_irq(acpi::IRQ, self.acpi.irq());
-        self.pic.set_irq(NET_IRQ, self.nic.irq());
-        let disk = self.disk.as_ref().is_some_and(|d| d.irq());
-        self.pic.set_irq(BLK_IRQ, disk);
+        for (irq, high) in [
+            (serial::IRQ, self.serial.irq()),
+            (acpi::IRQ, self.acpi.irq()),
+            (NET_IRQ, self.nic.irq()),
+            (BLK_IRQ, self.disk.as_ref().is_some_and(|d| d.irq())),
+        ] {
+            self.pic.set_irq(irq, high);
+            self.apics.set_line(irq as usize, high);
+        }
+    }
+
+    /// Tells the other processors' threads what this one, `from`, or its
+    /// devices brought them.
+    fn kick_others(&mut self, from: usize) {
+        let mut kicks = self.apics.take_kicks();
+        // The PICs interrupt the first processor.
+        if from != 0 && self.apics.local[0].takes_pic() && self.pic.has_pending() {
+            kicks |= 1;
+        }
+        for i in (0..self.apics.cpus).filter(|&i| i != from && kicks >> i & 1 != 0) {
+            let _ = ipc::notify_signal(self.cpus[i].wake, WAKE_KICK);
+        }
+    }
+
+    /// Whether processor `i` has an interrupt to take.
+    fn has_interrupt(&self, i: usize) -> bool {
+        let l = &self.apics.local[i];
+        l.nmi || l.pending().is_some() || l.takes_pic() && self.pic.has_pending()
+    }
+
+    /// Gives processor `i` its next interrupt when it can take one, or asks
+    /// to be told when it can.
+    fn inject(&mut self, i: usize, run: &mut Run) {
+        const EVENT: u64 = 1 << 31;
+        const NMI: u64 = 2 << 8 | 2;
+        if !self.has_interrupt(i) {
+            return;
+        }
+        let clear = run.guest_int_state & 0b110 == 0;
+        let l = &mut self.apics.local[i];
+        if l.nmi && clear {
+            l.nmi = false;
+            run.inject = NMI | EVENT;
+        } else if !clear || run.rflags & 0x200 == 0 {
+            run.request = 1;
+        } else if l.takes_pic() && self.pic.has_pending() {
+            run.inject = self.pic.acknowledge() as u64 | EVENT;
+        } else if let Some(v) = l.pending() {
+            l.accept(v);
+            run.inject = v as u64 | EVENT;
+        }
+    }
+
+    /// Processor `i` touched unbacked memory: the registers of an APIC.
+    fn mmio(&mut self, i: usize, run: &mut Run) -> Result<(), &'static str> {
+        let (page, offset) = (run.info[0] & !0xfff, (run.info[0] & 0xfff) as u32);
+        let io = match page {
+            apic::LOCAL if self.apics.present() => false,
+            apic::IO if self.apics.present() => true,
+            _ => {
+                println!(
+                    "vm{}: access to unbacked guest memory at {:#x} (rip {:#x})",
+                    self.id, run.info[0], run.rip
+                );
+                return Err("unhandled MMIO");
+            }
+        };
+        let state = vm::vcpu_get_state(self.cpus[i].handle).map_err(|_| "no CPU state")?;
+        let Some((access, length)) = mmio::access(&self.mem, &state, run) else {
+            println!("vm{}: unknown instruction on an APIC at {:#x}", self.id, run.rip);
+            return Err("unhandled MMIO");
+        };
+        let now = cpu::rdtsc();
+        let read =
+            if io { self.apics.read_io(offset) } else { self.apics.read_local(i, offset, now) };
+        let written = match access {
+            Access::Load { reg } => {
+                run.gprs[reg as usize] = read as u64;
+                None
+            }
+            Access::Exchange { reg } => {
+                let old = run.gprs[reg as usize] as u32;
+                run.gprs[reg as usize] = read as u64;
+                Some(old)
+            }
+            Access::Store { value } => Some(value),
+        };
+        match written {
+            Some(v) if io => self.apics.write_io(offset, v),
+            Some(v) => self.apics.write_local(i, offset, v, now),
+            None => {}
+        }
+        run.rip += length;
+        run.guest_int_state &= !0b010;
+        Ok(())
+    }
+
+    /// Processor `i` stopped for good, unless another one starts it again.
+    /// The machine ends when none is left.
+    fn stop(&mut self, i: usize) {
+        self.cpus[i].stopped = true;
+        if self.cpus[..self.apics.cpus].iter().all(|c| c.stopped) {
+            println!("vm{}: guest halted", self.id);
+            self.finish(Ok(End::Off));
+        }
+    }
+
+    /// Ends the machine: every processor's thread leaves.
+    fn finish(&mut self, end: Result<End, &'static str>) {
+        if self.end.is_none() {
+            self.end = Some(end);
+        }
+        for c in &self.cpus[..self.apics.cpus] {
+            let _ = ipc::notify_signal(c.wake, WAKE_KICK);
+        }
+    }
+
+    /// Starts processor `i` at page `page`, as a start-up interrupt does.
+    fn start_cpu(&mut self, i: usize, page: u8, run: &mut Run) -> Result<(), &'static str> {
+        let at = (page as u64) << 12;
+        *run = Run { rflags: 2, ..Run::default() };
+        let state = if self.long_start {
+            run.rip = at;
+            long_mode_state(0x08, 0x10, 0x18, 0, 0)
+        } else {
+            real_mode_state(at)
+        };
+        vm::vcpu_set_state(self.cpus[i].handle, &state).map_err(|_| "bad CPU state")?;
+        self.apics.local[i].start = apic::Start::Running;
+        self.cpus[i].stopped = false;
+        println!("vm{}: processor {i} started at {at:#x}", self.id);
+        Ok(())
     }
 
     /// Types the next script line once the shell shows its prompt.
@@ -342,24 +512,28 @@ impl Machine {
         self.script_at += end;
     }
 
-    /// Asks for a wake-up when the timer is due next, unless an earlier
-    /// one is already on its way.
-    fn arm_timer(&mut self) {
-        let Some(deadline) = self.pit.deadline() else { return };
-        if self.timer_armed.is_some_and(|t| t <= deadline) {
+    /// Asks for a wake-up of processor `i` when its next timer is due,
+    /// unless an earlier one is already on its way. The first processor
+    /// also looks after the machine's timer.
+    fn arm_timer(&mut self, i: usize) {
+        let mine = self.apics.local[i].deadline(self.tsc_hz);
+        let board = if i == 0 { self.pit.deadline() } else { None };
+        let Some(deadline) = mine.into_iter().chain(board).min() else { return };
+        if self.cpus[i].timer_armed.is_some_and(|t| t <= deadline) {
             return;
         }
         let now = cpu::rdtsc();
         let per_ms = (self.tsc_hz / 1000).max(1);
         let ms = deadline.saturating_sub(now).div_ceil(per_ms).max(1);
-        if ipc::notify_after(self.wake, WAKE_TIMER, ms).is_ok() {
-            self.timer_armed = Some(deadline);
+        if ipc::notify_after(self.cpus[i].wake, WAKE_TIMER, ms).is_ok() {
+            self.cpus[i].timer_armed = Some(deadline);
         }
     }
 
-    fn woke(&mut self, bits: u64) {
+    /// Processor `i`'s notification brought `bits`.
+    fn woke(&mut self, i: usize, bits: u64) {
         if bits & WAKE_TIMER != 0 {
-            self.timer_armed = None;
+            self.cpus[i].timer_armed = None;
         }
         if bits & WAKE_KEYS != 0
             && let Some(ring) = self.keys
@@ -376,27 +550,132 @@ impl Machine {
     }
 }
 
-/// Runs the virtual CPU of a machine with interrupts until the guest
-/// stops.
-fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<End, &'static str> {
-    let id = m.id;
-    loop {
-        m.feed_console();
-        m.update_interrupts();
-        // Deliver an interrupt when the guest can take one, or ask to be
-        // told when it can.
-        if m.pic.has_pending() {
-            let ready = run.rflags & 0x200 != 0 && run.guest_int_state & 0b110 == 0;
-            if ready {
-                run.inject = m.pic.acknowledge() as u64 | 1 << 31;
-            } else {
-                run.request = 1;
-            }
+/// What the processors' threads share.
+struct Shared {
+    machine: Lock<Machine>,
+    /// Threads of processors 1 and up that have not left yet.
+    threads: AtomicU32,
+}
+
+/// The machine `cpu_thread` works on, set by `run_machine`.
+static SHARED: core::sync::atomic::AtomicPtr<Shared> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Runs the machine until its guest stops, its first processor with the
+/// registers in `run`; returns how it ended and the machine.
+fn run_machine(machine: Machine, run: &mut Run) -> (Result<End, &'static str>, Machine) {
+    let cpus = machine.apics.cpus;
+    let shared = Shared { machine: Lock::new(machine), threads: AtomicU32::new(0) };
+    SHARED.store(&raw const shared as *mut Shared, Ordering::Release);
+    for i in 1..cpus {
+        shared.threads.fetch_add(1, Ordering::Relaxed);
+        let stack = STACKS_AT + i as u64 * STACK_STEP;
+        let started = ipc::mem_create(STACK_SIZE).and_then(|mem| {
+            ipc::mem_map(mem, stack)?;
+            ipc::cap_close(mem)
+        });
+        // As after a call: the stack pointer is 8 below a multiple of 16.
+        let top = stack + STACK_SIZE - 8;
+        if started.is_err()
+            || syscall::thread_create(cpu_thread as *const () as u64, top, i as u64) <= 0
+        {
+            shared.threads.fetch_sub(1, Ordering::Relaxed);
+            shared.machine.lock().finish(Err("no thread for a processor"));
+            break;
         }
-        m.arm_timer();
-        vm::vcpu_run(cpu, run, Some(m.wake)).map_err(|_| "vcpu_run failed")?;
+    }
+    run_cpu(&shared.machine, 0, run);
+    // The threads use `shared` until they leave.
+    loop {
+        let left = shared.threads.load(Ordering::Acquire);
+        if left == 0 {
+            break;
+        }
+        syscall::futex_wait(shared.threads.as_ptr(), left, syscall::FOREVER);
+    }
+    let mut machine = shared.machine.into_inner();
+    (machine.end.take().unwrap_or(Ok(End::Off)), machine)
+}
+
+/// The thread of processor `i`, 1 or higher.
+extern "C" fn cpu_thread(i: u64) -> ! {
+    // SAFETY: `run_machine` set the pointer before it made this thread, and
+    // keeps what it points to until `threads` is back to zero.
+    let shared = unsafe { &*SHARED.load(Ordering::Acquire) };
+    run_cpu(&shared.machine, i as usize, &mut Run::default());
+    let word = shared.threads.as_ptr();
+    shared.threads.fetch_sub(1, Ordering::Release);
+    // Only the address is used from here on.
+    syscall::futex_wake(word, 1);
+    syscall::thread_exit(STACKS_AT + i * STACK_STEP)
+}
+
+/// Runs processor `i` until the machine ends.
+fn run_cpu(machine: &Lock<Machine>, i: usize, run: &mut Run) {
+    loop {
+        let mut m = machine.lock();
+        if i == 0 {
+            m.feed_console();
+        }
+        m.update_interrupts();
+        let (now, tsc_hz) = (cpu::rdtsc(), m.tsc_hz);
+        m.apics.local[i].poll_timer(now, tsc_hz);
+        m.kick_others(i);
+        if m.end.is_some() {
+            return;
+        }
+        // Started, stopped or restarted by another processor?
+        let asleep = match m.apics.local[i].start {
+            apic::Start::At(page) => {
+                if let Err(e) = m.start_cpu(i, page, run) {
+                    m.finish(Err(e));
+                    return;
+                }
+                false
+            }
+            apic::Start::Waiting => {
+                m.cpus[i].stopped = true;
+                true
+            }
+            // Halted with interrupts off: only an NMI wakes it.
+            apic::Start::Running if m.cpus[i].stopped => !m.apics.local[i].nmi,
+            apic::Start::Running => false,
+        };
+        if asleep || run.reason == exit::HLT && !m.has_interrupt(i) {
+            m.arm_timer(i);
+            let wake = m.cpus[i].wake;
+            drop(m);
+            let bits = ipc::notify_wait(wake);
+            let mut m = machine.lock();
+            match bits {
+                Ok(bits) => m.woke(i, bits),
+                Err(_) => m.finish(Err("wait failed")),
+            }
+            continue;
+        }
+        m.cpus[i].stopped = false;
+        m.inject(i, run);
+        m.arm_timer(i);
+        let (handle, wake) = (m.cpus[i].handle, m.cpus[i].wake);
+        drop(m);
+        let ran = vm::vcpu_run(handle, run, Some(wake));
         run.inject = 0;
         run.request = 0;
+        let mut m = machine.lock();
+        let handled = match ran {
+            Ok(_) => m.exit(i, run),
+            Err(_) => Err("vcpu_run failed"),
+        };
+        if let Err(e) = handled {
+            m.finish(Err(e));
+        }
+    }
+}
+
+impl Machine {
+    /// Handles the exit of processor `i` in `run`.
+    fn exit(&mut self, i: usize, run: &mut Run) -> Result<(), &'static str> {
+        let id = self.id;
         match run.reason {
             exit::IO => {
                 let port = (run.info[0] & 0xffff) as u16;
@@ -408,44 +687,38 @@ fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<End, &'sta
                 }
                 let mask = if size == 4 { u32::MAX } else { (1u32 << (size * 8)) - 1 };
                 if is_in {
-                    let v = m.io_in(port, size) & mask;
+                    let v = self.io_in(port, size) & mask;
                     let rax = &mut run.gprs[reg::RAX];
                     *rax = if size == 4 { v as u64 } else { (*rax & !(mask as u64)) | v as u64 };
                 } else {
-                    m.io_out(port, size, run.gprs[reg::RAX] as u32 & mask);
-                    if m.acpi.off {
+                    self.io_out(port, size, run.gprs[reg::RAX] as u32 & mask);
+                    if self.acpi.off {
                         println!("vm{id}: guest powered off");
-                        return Ok(End::Off);
-                    }
-                    if m.reset || m.keyboard.reset {
+                        self.finish(Ok(End::Off));
+                    } else if self.reset || self.keyboard.reset {
                         println!("vm{id}: guest asked for a restart");
-                        return Ok(End::Restart);
+                        self.finish(Ok(End::Restart));
                     }
                 }
                 run.rip = run.next_rip;
             }
-            exit::NOTIFIED => m.woke(run.info[0]),
+            exit::NOTIFIED => self.woke(i, run.info[0]),
             exit::INTERRUPT_WINDOW => {}
             exit::HLT => {
+                // The thread sleeps until the timer or a device has
+                // something (`run_cpu`).
                 run.rip += 1;
                 // The shadow of an STI right before HLT ends with HLT.
                 run.guest_int_state &= !0b010;
                 if run.rflags & 0x200 == 0 {
-                    // Halted with interrupts off: the guest has stopped.
-                    println!("vm{id}: guest halted");
-                    return Ok(End::Off);
-                }
-                // Sleep until the timer or a device has something.
-                m.update_interrupts();
-                while !m.pic.has_pending() {
-                    m.arm_timer();
-                    let bits = ipc::notify_wait(m.wake).map_err(|_| "wait failed")?;
-                    m.woke(bits);
-                    m.update_interrupts();
+                    // Halted with interrupts off: the processor has stopped.
+                    self.stop(i);
                 }
             }
             exit::CPUID => {
-                let [a, b, c, d] = cpu::cpuid(run.gprs[reg::RAX] as u32, run.gprs[reg::RCX] as u32);
+                let (leaf, sub) = (run.gprs[reg::RAX] as u32, run.gprs[reg::RCX] as u32);
+                let apic = self.apics.present().then_some(i as u8);
+                let [a, b, c, d] = cpu::cpuid(leaf, sub, apic);
                 run.gprs[reg::RAX] = a as u64;
                 run.gprs[reg::RBX] = b as u64;
                 run.gprs[reg::RCX] = c as u64;
@@ -453,19 +726,20 @@ fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<End, &'sta
                 run.rip += 2;
             }
             exit::MSR_READ => {
-                let v = cpu::read_msr(run.gprs[reg::RCX] as u32);
+                let v = match run.gprs[reg::RCX] as u32 {
+                    // The local APIC's address: enabled; the first
+                    // processor is the one that boots.
+                    0x1b if self.apics.present() => {
+                        apic::LOCAL | 1 << 11 | if i == 0 { 1 << 8 } else { 0 }
+                    }
+                    msr => cpu::read_msr(msr),
+                };
                 run.gprs[reg::RAX] = v & 0xffff_ffff;
                 run.gprs[reg::RDX] = v >> 32;
                 run.rip += 2;
             }
             exit::MSR_WRITE => run.rip += 2,
-            exit::MMIO => {
-                println!(
-                    "vm{id}: access to unbacked guest memory at {:#x} (rip {:#x})",
-                    run.info[0], run.rip
-                );
-                return Err("unhandled MMIO");
-            }
+            exit::MMIO => self.mmio(i, run)?,
             exit::SHUTDOWN => return Err("the guest shut down (triple fault)"),
             exit::FAILED => return Err("the processor refused the guest state"),
             _ => {
@@ -476,7 +750,22 @@ fn run_machine(m: &mut Machine, cpu: Handle, run: &mut Run) -> Result<End, &'sta
                 return Err("unhandled exit");
             }
         }
+        Ok(())
     }
+}
+
+/// The machine's virtual processors; the first one wakes up on `wake`.
+fn make_cpus(vm_h: Handle, cpus: usize, wake: Handle) -> Result<[Cpu; apic::MAX], &'static str> {
+    let mut out = [Cpu::default(); apic::MAX];
+    for (i, c) in out[..cpus].iter_mut().enumerate() {
+        c.handle = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
+        c.wake = match i {
+            0 => wake,
+            _ => ipc::notify_create().map_err(|_| "no notification")?,
+        };
+        c.stopped = i != 0;
+    }
+    Ok(out)
 }
 
 /// The largest memory object the kernel makes: guest RAM is built from
@@ -526,6 +815,7 @@ fn nic_function() -> pci::Function {
 fn run_test_guest(
     id: u64,
     ram_size: u64,
+    cpus: usize,
     switch: u64,
     targets: u64,
     given: Given,
@@ -548,10 +838,10 @@ fn run_test_guest(
         0 => (nic.host_address() as u64, 0),
         t => (t & 0xffff_ffff, t >> 32),
     };
-    let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
-    vm::vcpu_set_state(cpu, &long_mode_state(0x08, 0x10, 0x18, 0, 0))
+    let processors = make_cpus(vm_h, cpus, wake)?;
+    vm::vcpu_set_state(processors[0].handle, &long_mode_state(0x08, 0x10, 0x18, 0, 0))
         .map_err(|_| "bad CPU state")?;
-    println!("vm{id}: started, {} MiB, entry {entry:#x}", ram_size >> 20);
+    println!("vm{id}: started, {} MiB, {cpus} processor(s), entry {entry:#x}", ram_size >> 20);
 
     let mut run = Run { rip: entry, rflags: 2, ..Run::default() };
     run.gprs[reg::RSP] = ram_size - 8;
@@ -561,11 +851,15 @@ fn run_test_guest(
     let mut pci = pci::Pci::new();
     pci.slots[NET_SLOT] = Some(nic_function());
     nic.deliver(&mut mem);
-    let mut m = Machine {
+    let m = Machine {
         id,
         mem,
         serial: serial::Serial::new(id),
         pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ | 1 << acpi::IRQ),
+        apics: apic::Apics::new(cpus, libfoddi::system::info().tsc_hz),
+        cpus: processors,
+        long_start: true,
+        end: None,
         pit: pit::Pit::new(libfoddi::system::info().tsc_hz),
         rtc: rtc::Rtc::new(),
         keyboard: kbd::Keyboard::new(),
@@ -579,10 +873,8 @@ fn run_test_guest(
         script_len: 0,
         script_at: 0,
         tsc_hz: libfoddi::system::info().tsc_hz,
-        timer_armed: None,
-        wake,
     };
-    run_machine(&mut m, cpu, &mut run)
+    run_machine(m, &mut run).0
 }
 
 /// Reads the test guest kernel (ELF64) from /boot and copies its segments
@@ -637,7 +929,13 @@ fn read_small(disk: &mut Mount, name: &str, out: &mut [u8]) -> usize {
     done
 }
 
-fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &'static str> {
+fn run_linux(
+    id: u64,
+    ram_size: u64,
+    cpus: usize,
+    switch: u64,
+    given: Given,
+) -> Result<End, &'static str> {
     let vm_h = vm::vm_create(HYPERVISOR).map_err(|_| "no hardware virtualization")?;
     let mut mem = make_ram(vm_h, ram_size)?;
     let mut files = Mount::connect(VFS, "disk", FS_BUF_AT).map_err(|_| "no /disk")?;
@@ -670,7 +968,7 @@ fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &
     n += k;
     let screen = linux::Screen { base: FB_GPA, width: FB_WIDTH, height: FB_HEIGHT, size: FB_SIZE };
     linux::finish(&mut mem, &cmdline[..n], &screen);
-    acpi::write_tables(&mut mem, &[(NET_SLOT as u8, NET_IRQ), (BLK_SLOT as u8, BLK_IRQ)]);
+    acpi::write_tables(&mut mem, &[(NET_SLOT as u8, NET_IRQ), (BLK_SLOT as u8, BLK_IRQ)], cpus);
     guest::identity_map(&mut mem);
     let mut script = [0u8; 1024];
     let script_len = read_small(&mut files, "console.txt", &mut script);
@@ -686,7 +984,7 @@ fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &
     let wake = given.wake()?;
     let nic = make_nic(id, wake, 256, switch);
     vm::vm_map(vm_h, fb_obj, FB_GPA, 0).map_err(|_| "cannot give the guest its screen")?;
-    let cpu = vm::vcpu_create(vm_h).map_err(|_| "cannot create a virtual CPU")?;
+    let processors = make_cpus(vm_h, cpus, wake)?;
     let state = long_mode_state(
         linux::CODE_SELECTOR,
         linux::DATA_SELECTOR,
@@ -694,7 +992,7 @@ fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &
         linux::GDT,
         6 * 8 - 1,
     );
-    vm::vcpu_set_state(cpu, &state).map_err(|_| "bad CPU state")?;
+    vm::vcpu_set_state(processors[0].handle, &state).map_err(|_| "bad CPU state")?;
 
     let mut pci = pci::Pci::new();
     pci.slots[NET_SLOT] = Some(nic_function());
@@ -711,7 +1009,7 @@ fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &
         });
     }
     println!(
-        "vm{id}: Linux, {} MiB, command line \"{}\"",
+        "vm{id}: Linux, {} MiB, {cpus} processor(s), command line \"{}\"",
         ram_size >> 20,
         core::str::from_utf8(&cmdline[..n]).unwrap_or("?")
     );
@@ -719,11 +1017,15 @@ fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &
     let mut run = Run { rip: boot.entry, rflags: 2, ..Run::default() };
     run.gprs[reg::RSI] = linux::ZERO_PAGE;
     run.gprs[reg::RSP] = linux::ZERO_PAGE;
-    let mut m = Machine {
+    let m = Machine {
         id,
         mem,
         serial: serial::Serial::new(id),
         pic: pic::Pic::new(1 << NET_IRQ | 1 << BLK_IRQ | 1 << acpi::IRQ),
+        apics: apic::Apics::new(cpus, tsc_hz),
+        cpus: processors,
+        long_start: false,
+        end: None,
         pit: pit::Pit::new(tsc_hz),
         rtc: rtc::Rtc::new(),
         keyboard: kbd::Keyboard::new(),
@@ -737,10 +1039,8 @@ fn run_linux(id: u64, ram_size: u64, switch: u64, given: Given) -> Result<End, &
         script_len,
         script_at: 0,
         tsc_hz,
-        timer_armed: None,
-        wake,
     };
-    let result = run_machine(&mut m, cpu, &mut run);
+    let (result, m) = run_machine(m, &mut run);
     if let Some(d) = m.disk.as_ref() {
         println!("vm{id}: disk: {} reads, {} writes", d.reads, d.writes);
     }
@@ -829,5 +1129,23 @@ fn long_mode_state(cs: u16, ds: u16, tr: u16, gdt: u64, gdt_limit: u64) -> vm::S
     }
     s.segments[seg::TR] = Segment::new(tr, 0x8b, 0x67, 0);
     s.segments[seg::LDTR] = Segment::new(0, 0x82, 0, 0);
+    s
+}
+
+/// Real mode at the start of the page at `at`, below 1 MiB: how a
+/// start-up interrupt leaves a processor (AMD64 APM volume 2, 14.1.3).
+fn real_mode_state(at: u64) -> vm::SystemState {
+    let mut s = vm::SystemState {
+        cr0: 0x6000_0010,
+        pat: 0x0007_0406_0007_0406,
+        dr7: 0x400,
+        gdtr_limit: 0xffff,
+        idtr_limit: 0xffff,
+        ..Default::default()
+    };
+    s.segments = [Segment::new(0, 0x93, 0xffff, 0); 8];
+    s.segments[seg::CS] = Segment::new((at >> 4) as u16, 0x9b, 0xffff, at);
+    s.segments[seg::LDTR] = Segment::new(0, 0x82, 0xffff, 0);
+    s.segments[seg::TR] = Segment::new(0, 0x8b, 0xffff, 0);
     s
 }

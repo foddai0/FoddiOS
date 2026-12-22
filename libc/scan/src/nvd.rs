@@ -8,14 +8,19 @@
 //! [`Cve::parse`]. NVD's terms of use ask every product that uses the API
 //! to show [`NOTICE`].
 
+use core::cmp::Ordering;
+
 use crate::kev::Field;
 
 pub const HOST: &str = "services.nvd.nist.gov";
 pub const PATH: &str = "/rest/json/cves/2.0";
-/// Records asked for per keyword.
-pub const PER_QUERY: u32 = 20;
+/// Records asked for per keyword: a few for a maker, more when the
+/// product's version is known and each record is checked against it.
+pub const PER_QUERY: &str = "20";
+pub const PER_VERSION: &str = "200";
 /// Without an API key NVD allows 5 requests in 30 seconds; one every this
-/// many milliseconds stays well below.
+/// many milliseconds stays well below. With at most a few searches a day
+/// a personal key would save under a minute, so none is asked for.
 pub const GAP_MS: u64 = 7_000;
 /// The notice NVD's terms of use ask products to display.
 pub const NOTICE: &str =
@@ -24,14 +29,14 @@ pub const NOTICE: &str =
 /// Writes the query path for `keyword` into `out`; `None` when the
 /// keyword has characters that would need escaping (makers and products
 /// come from banners: only letters, digits, `-`, `_` and `.` are sent).
-pub fn query<'a>(keyword: &str, out: &'a mut [u8]) -> Option<&'a str> {
+pub fn query<'a>(keyword: &str, records: &str, out: &'a mut [u8]) -> Option<&'a str> {
     let ok = !keyword.is_empty()
         && keyword.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_' | b'.'));
     if !ok {
         return None;
     }
     let mut n = 0;
-    for part in [PATH, "?keywordSearch=", keyword, "&resultsPerPage=20"] {
+    for part in [PATH, "?keywordSearch=", keyword, "&resultsPerPage=", records] {
         out.get_mut(n..n + part.len())?.copy_from_slice(part.as_bytes());
         n += part.len();
     }
@@ -112,6 +117,84 @@ impl Cve {
     }
 }
 
+/// Compares two versions part by part, numbers as numbers: `1.10` is after
+/// `1.9`, `9.6p1` after `9.6`.
+fn compare(a: &str, b: &str) -> Ordering {
+    /// The next run of digits or of letters; dots only separate.
+    fn part<'a>(s: &mut &'a str) -> &'a str {
+        *s = s.trim_start_matches(|c: char| !c.is_ascii_alphanumeric());
+        let digits = s.starts_with(|c: char| c.is_ascii_digit());
+        let end = s
+            .find(|c: char| !c.is_ascii_alphanumeric() || c.is_ascii_digit() != digits)
+            .unwrap_or(s.len());
+        let (p, rest) = s.split_at(end);
+        *s = rest;
+        p
+    }
+    let (mut a, mut b) = (a, b);
+    loop {
+        let (x, y) = (part(&mut a), part(&mut b));
+        if x.is_empty() || y.is_empty() {
+            return x.len().cmp(&y.len());
+        }
+        let order = match (x.parse::<u64>(), y.parse::<u64>()) {
+            (Ok(x), Ok(y)) => x.cmp(&y),
+            _ => x
+                .bytes()
+                .map(|c| c.to_ascii_lowercase())
+                .cmp(y.bytes().map(|c| c.to_ascii_lowercase())),
+        };
+        if order != Ordering::Equal {
+            return order;
+        }
+    }
+}
+
+/// Whether one `cpeMatch` of a record covers `product` at `version`.
+fn covers(m: &[u8], product: &str, version: &str) -> bool {
+    if foddi_json::field(m, "vulnerable") != Some(b"true") {
+        return false;
+    }
+    let criteria = Field::<160>::from_value(foddi_json::field(m, "criteria"));
+    // cpe:2.3:part:vendor:product:version:update:...
+    let mut parts = criteria.as_str().split(':').skip(4);
+    let (Some(p), Some(v)) = (parts.next(), parts.next()) else { return false };
+    if !p.eq_ignore_ascii_case(product) {
+        return false;
+    }
+    if v != "*" {
+        return v != "-" && compare(version, v) == Ordering::Equal;
+    }
+    let bound = |key, ok: fn(Ordering) -> bool| {
+        let limit = Field::<32>::from_value(foddi_json::field(m, key));
+        (!limit.as_str().is_empty()).then(|| ok(compare(version, limit.as_str())))
+    };
+    let bounds = [
+        bound("versionStartIncluding", Ordering::is_ge),
+        bound("versionStartExcluding", Ordering::is_gt),
+        bound("versionEndIncluding", Ordering::is_le),
+        bound("versionEndExcluding", Ordering::is_lt),
+    ];
+    // Without any bound every version is meant.
+    bounds.into_iter().flatten().all(|ok| ok)
+}
+
+/// Whether a `{"cve": {...}}` entry says that `product` at `version` is
+/// affected (NVD's `configurations`). A record that is not analysed yet
+/// has none, and counts as not affected.
+pub fn affects(entry: &[u8], product: &str, version: &str) -> bool {
+    let Some(list) = foddi_json::path(entry, &["cve", "configurations"]) else { return false };
+    let mut hit = false;
+    foddi_json::items(list, |c| {
+        let Some(nodes) = foddi_json::field(c, "nodes") else { return };
+        foddi_json::items(nodes, |n| {
+            let Some(matches) = foddi_json::field(n, "cpeMatch") else { return };
+            foddi_json::items(matches, |m| hit |= covers(m, product, version));
+        });
+    });
+    hit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -151,13 +234,37 @@ mod tests {
     fn queries() {
         let mut b = [0u8; 128];
         assert_eq!(
-            query("FoddiCam", &mut b),
+            query("FoddiCam", PER_QUERY, &mut b),
             Some("/rest/json/cves/2.0?keywordSearch=FoddiCam&resultsPerPage=20")
         );
-        assert_eq!(query("two words", &mut b), None);
-        assert_eq!(query("a&b", &mut b), None);
-        assert_eq!(query("", &mut b), None);
+        assert_eq!(query("two words", PER_QUERY, &mut b), None);
+        assert_eq!(query("a&b", PER_QUERY, &mut b), None);
+        assert_eq!(query("", PER_QUERY, &mut b), None);
         assert_eq!(total(b"{\"totalResults\": 1234,"), Some(1234));
         assert_eq!(total(b"{\"resultsPerPage\":20"), None);
+    }
+
+    #[test]
+    fn versions() {
+        for (a, b) in [("1.9", "1.10"), ("9.6", "9.6p1"), ("0.94.13", "0.94.14rc21"), ("1", "1.0")]
+        {
+            assert_eq!(compare(a, b), Ordering::Less, "{a} {b}");
+            assert_eq!(compare(b, a), Ordering::Greater, "{b} {a}");
+        }
+        assert_eq!(compare("1.4.35", "1.4.35"), Ordering::Equal);
+
+        let entry = br#"{"cve":{"id":"CVE-2099-0002","configurations":[{"nodes":[{"operator":"OR","negate":false,"cpeMatch":[
+            {"vulnerable":true,"criteria":"cpe:2.3:a:foddi:foddicam:*:*:*:*:*:*:*:*","versionStartIncluding":"1.2","versionEndExcluding":"2.0"},
+            {"vulnerable":true,"criteria":"cpe:2.3:a:foddi:foddicam:3.1:*:*:*:*:*:*:*"},
+            {"vulnerable":true,"criteria":"cpe:2.3:a:foddi:foddicam:-:*:*:*:*:*:*:*"},
+            {"vulnerable":false,"criteria":"cpe:2.3:h:foddi:camera:*:*:*:*:*:*:*:*"}]}]}]}}"#;
+        for (v, yes) in
+            [("1.1", false), ("1.2", true), ("1.10", true), ("2.0", false), ("3.1", true)]
+        {
+            assert_eq!(affects(entry, "FoddiCam", v), yes, "{v}");
+        }
+        assert!(!affects(entry, "camera", "1.2"));
+        assert!(!affects(entry, "Foddi", "1.2"));
+        assert!(!affects(br#"{"cve":{"id":"CVE-1"}}"#, "FoddiCam", "1.2"));
     }
 }

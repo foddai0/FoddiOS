@@ -60,6 +60,8 @@ const TPPOLL_NPQ: u8 = 1 << 6;
 const CR9346_UNLOCK: u8 = 0xc0;
 /// Accept broadcast, multicast and frames for our address.
 const RCR_ACCEPT: u32 = 1 << 3 | 1 << 2 | 1 << 1;
+/// Accept frames for every address.
+const RCR_ALL: u32 = 1 << 0;
 /// No receive FIFO threshold (whole frames) and unlimited DMA bursts.
 const RCR_DMA: u32 = 7 << 13 | 7 << 8;
 /// Standard inter-frame gap and unlimited DMA bursts.
@@ -354,6 +356,11 @@ fn main() -> i32 {
                 Some(buf) => Ok(nic.take_frame(buf) as u64),
                 None => Err(EINVAL),
             },
+            net::NIC_ALL_FRAMES => {
+                let all = if msg.data[0] != 0 { RCR_ALL } else { 0 };
+                nic.w32(RCR, RCR_DMA | RCR_ACCEPT | all);
+                Ok(0)
+            }
             _ => Err(EINVAL),
         };
         let mut reply = Message::new(0);

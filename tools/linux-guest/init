@@ -10,7 +10,7 @@ mount -t devtmpfs devtmpfs /dev
 # Late kernel messages (the TSC clocksource switch, for one) would land in
 # the middle of the shell's prompt and commands, which the test reads.
 dmesg -n 1
-echo "FoddiOS test guest: Linux $(uname -r) is up"
+echo "FoddiOS test guest: Linux $(uname -r) is up, $(grep -c ^processor /proc/cpuinfo) processor(s)"
 acpid
 export HOME=/ PATH=/bin
 PS1='vm# ' setsid -c sh </dev/tty1 >/dev/tty1 2>&1 &

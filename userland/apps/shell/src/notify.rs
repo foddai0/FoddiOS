@@ -22,9 +22,10 @@ use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, time, tr, tr_fmt};
-use libfoddi::display::{Display, FLAG_ALPHA, FLAG_POPUP, LAYER_TOP, Surface};
+use libfoddi::display::{Display, FLAG_ALPHA, FLAG_NO_FOCUS, FLAG_POPUP, LAYER_TOP, Surface};
 use libfoddi::fs::Mount;
-use libfoddi::ipc::Handle;
+use libfoddi::health::{self, FAMILY_MALICIOUS, FIX_CLOSE, FIX_END, FIX_QUARANTINE, Fix};
+use libfoddi::ipc::{Handle, notify_after};
 use libfoddi::println;
 use libfoddi::storage::{Alerts, Storage, WATCH_DESKTOP};
 use libfoddi::syscall;
@@ -48,12 +49,19 @@ const BACKUP_STATE: &str = "FoddiOS/backup/state";
 /// The Calendar app's reminders, by time: `<remind at>\t<start>\t<title>`,
 /// times in UTC seconds.
 const REMINDERS: &str = "FoddiOS/calendar/reminders";
+/// Fixes of one family within this time share one notification.
+const FIX_BATCH_MS: u64 = 10 * 60_000;
+/// The card of a fix asks for nothing, so it goes away by itself after
+/// this long; the list keeps it.
+const FIX_SHOWN_MS: u64 = 12_000;
 
 /// What a notification is about.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     /// Disk n (from 1) is failing.
     DiskFailing(u8),
+    /// FoddiOS fixed something by itself under the repair rules (ADR-0061).
+    Fixed(Fix),
     /// Disk n (from 1) needs attention.
     DiskAttention(u8),
     /// A check for updates failed.
@@ -154,6 +162,11 @@ impl Short {
     }
 }
 
+/// What was fixed, for the log: Claude may read it, so a file is not named.
+fn logged(f: &Fix) -> &str {
+    if f.action == FIX_QUARANTINE { "a file" } else { f.name() }
+}
+
 impl Kind {
     fn is_alarm(self) -> bool {
         matches!(self, Kind::DiskFailing(_))
@@ -163,7 +176,7 @@ impl Kind {
         match self {
             Kind::DiskFailing(_) => color::danger(),
             Kind::DiskAttention(_) | Kind::UpdateFailed | Kind::BackupFailed => color::warning(),
-            Kind::UpdateReady(_) | Kind::Reminder(_) => color::primary(),
+            Kind::UpdateReady(_) | Kind::Fixed(_) | Kind::Reminder(_) => color::primary(),
         }
     }
 
@@ -174,13 +187,48 @@ impl Kind {
             }
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
             Kind::Reminder(_) => icons::CALENDAR,
+            Kind::Fixed(f) if is_security(f) => icons::SHIELD_CHECK,
+            Kind::Fixed(_) => icons::GAUGE,
+        }
+    }
+
+    /// The muted last line of the card: where a click leads.
+    fn hint(self, lang: Lang) -> &'static str {
+        match self {
+            Kind::Fixed(f) if f.family == FAMILY_MALICIOUS || f.action == FIX_END => {
+                tr(lang, "notice.fix.see")
+            }
+            Kind::Fixed(_) => tr(lang, "notice.fix.undo"),
+            Kind::Reminder(_) => tr(lang, "notice.open_calendar"),
+            _ => tr(lang, "notice.open_settings"),
         }
     }
 
     /// Title and explanation, in `lang`.
-    fn text(self, lang: Lang, buf: &mut [u8; 96]) -> (&str, &'static str) {
+    fn text<'a>(
+        self,
+        lang: Lang,
+        buf: &'a mut [u8; 96],
+        buf2: &'a mut [u8; 96],
+    ) -> (&'a str, &'a str) {
         let mut n = [0u8; 4];
         match self {
+            Kind::Fixed(f) => {
+                let title =
+                    if is_security(f) { "notice.fix.security" } else { "notice.fix.performance" };
+                // What was done, said for the incident that made FoddiOS do it.
+                let what = match (f.action, f.family) {
+                    (FIX_END, 0) => "notice.fix.memory",
+                    (FIX_END, 1) => "notice.fix.cpu",
+                    (FIX_END, 4) => "notice.fix.idle",
+                    (FIX_END, _) => "notice.fix.end",
+                    (FIX_QUARANTINE, FAMILY_MALICIOUS) => "notice.fix.malicious",
+                    (FIX_QUARANTINE, _) => "notice.fix.quarantine",
+                    (FIX_CLOSE, _) => "notice.fix.close",
+                    _ => "notice.fix.other",
+                };
+                (tr_fmt(lang, title, "", buf), tr_fmt(lang, what, f.name(), buf2))
+            }
             Kind::DiskFailing(d) => (
                 tr_fmt(lang, "notice.disk.failing", number(d as usize, &mut n), buf),
                 tr(lang, "notice.disk.failing.text"),
@@ -204,22 +252,19 @@ impl Kind {
         }
     }
 
-    /// What a click on it does.
-    fn click(self) -> Click {
-        match self {
-            Kind::Reminder(_) => Click::OpenCalendar,
-            _ => Click::OpenSettings,
-        }
-    }
-
     /// The words for the log.
-    fn describe(self, out: &mut [u8; 32]) -> &str {
+    fn describe(self, out: &mut [u8; 48]) -> &str {
         let mut n = [0u8; 4];
+        let fixed = match self {
+            Kind::Fixed(f) => Some(f),
+            _ => None,
+        };
         let (head, arg, tail) = match self {
             Kind::DiskFailing(d) => ("disk ", number(d as usize, &mut n), " is failing"),
             Kind::DiskAttention(d) => ("disk ", number(d as usize, &mut n), " needs attention"),
             Kind::UpdateFailed => ("update check failed", "", ""),
             Kind::UpdateReady(_) => ("update ready", "", ""),
+            Kind::Fixed(_) => ("fixed by FoddiOS: ", fixed.as_ref().map_or("", logged), ""),
             Kind::BackupFailed => ("the last backup failed", "", ""),
             Kind::Reminder(_) => ("a calendar reminder", "", ""),
         };
@@ -249,6 +294,31 @@ pub enum Click {
     OpenSettings,
     /// Open the Calendar app.
     OpenCalendar,
+    /// Open Settings at the History of fixes (ADR-0061).
+    OpenHistory,
+}
+
+/// Whether a fix is about security (the families of securityd).
+fn is_security(f: Fix) -> bool {
+    f.family >= 5
+}
+
+/// Where a click on a notification of `kind` leads.
+fn opens(kind: Kind) -> Click {
+    match kind {
+        Kind::Fixed(_) => {
+            println!("shell: notification opens the History");
+            Click::OpenHistory
+        }
+        Kind::Reminder(_) => {
+            println!("shell: notification opens Calendar");
+            Click::OpenCalendar
+        }
+        _ => {
+            println!("shell: notification opens Settings");
+            Click::OpenSettings
+        }
+    }
 }
 
 pub struct Center {
@@ -258,6 +328,8 @@ pub struct Center {
     updates: Option<Updates>,
     /// The notification on the card, while the card shows.
     showing: Option<Kind>,
+    /// When the card was shown (uptime).
+    shown_ms: u64,
     list_open: bool,
     /// Newest first.
     entries: [Option<Entry>; KEEP],
@@ -269,6 +341,8 @@ pub struct Center {
     told: (u64, u64),
     /// The update service's last state.
     update_state: Option<update::State>,
+    /// The number of the last fix told (healthd counts them from 1).
+    fix_seq: u64,
     /// The end time of the failed backup run already told.
     backup_told: u64,
     /// The reminders up to here were shown (UTC seconds; 0 at the start).
@@ -299,7 +373,7 @@ impl Center {
         let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
         let lh = LIST_H + 2 * MARGIN;
         let (x, bottom) = Self::corner(origin, w, h, space);
-        let toast = d.create(sw, sh, x, bottom - sh, LAYER_TOP | FLAG_ALPHA, "")?;
+        let toast = d.create(sw, sh, x, bottom - sh, LAYER_TOP | FLAG_ALPHA | FLAG_NO_FOCUS, "")?;
         let list = d.create(sw, lh, x, bottom - lh, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "")?;
         let storage = Storage(storage);
         let storage = match storage.watch(d.notification, bits.0, WATCH_DESKTOP) {
@@ -323,10 +397,12 @@ impl Center {
             storage,
             updates,
             showing: None,
+            shown_ms: 0,
             list_open: false,
             entries: [None; KEEP],
             unread: 0,
             told: (0, 0),
+            fix_seq: 0,
             update_state: None,
             backup_told: 0,
             reminded: 0,
@@ -486,10 +562,38 @@ impl Center {
         changed
     }
 
+    /// Asks healthd for its newest automatic fix and tells it if it is new;
+    /// returns true when the list changed.
+    pub fn check_fixes(&mut self, d: &Display, f: &Fonts, lang: Lang, healthd: Handle) -> bool {
+        self.put_away(d);
+        let Ok(Some(fix)) = health::last_fix(healthd) else { return false };
+        if fix.seq == self.fix_seq {
+            return false;
+        }
+        self.fix_seq = fix.seq;
+        // One card every ten minutes per family (ADR-0061): a further fix of
+        // the same family only updates the notification already in the list.
+        let now = syscall::time_now_ms();
+        let recent = self.entries.iter_mut().flatten().find(|e| {
+            matches!(e.kind, Kind::Fixed(old) if old.family == fix.family)
+                && now.saturating_sub(e.at_ms) < FIX_BATCH_MS
+        });
+        if let Some(e) = recent {
+            e.kind = Kind::Fixed(fix);
+            println!("shell: notification updated: fix {} joins one of its family", fix.seq);
+            if self.list_open {
+                self.draw_list(d, f, lang);
+            }
+            return false;
+        }
+        self.push(d, f, lang, Kind::Fixed(fix));
+        true
+    }
+
     /// Adds a notification and shows its card (unless the list is open, or
     /// a failing disk is on the card and this is less urgent).
     fn push(&mut self, d: &Display, f: &Fonts, lang: Lang, kind: Kind) {
-        let mut log = [0u8; 32];
+        let mut log = [0u8; 48];
         println!("shell: notification: {}", kind.describe(&mut log));
         self.entries.copy_within(0..KEEP - 1, 1);
         self.entries[0] = Some(Entry { kind, at_ms: syscall::time_now_ms() });
@@ -504,6 +608,22 @@ impl Center {
         self.showing = Some(kind);
         self.draw_toast(d, f, lang, kind);
         let _ = d.show(&self.toast, true);
+        self.shown_ms = syscall::uptime_ms();
+        if matches!(kind, Kind::Fixed(_)) {
+            // The signal that also announces fixes: see `check_fixes`.
+            let _ = notify_after(d.notification, crate::TIMER_HEALTH, FIX_SHOWN_MS);
+        }
+    }
+
+    /// Hides the card of a fix that was shown long enough.
+    fn put_away(&mut self, d: &Display) {
+        if let Some(kind @ Kind::Fixed(_)) = self.showing
+            && syscall::uptime_ms() >= self.shown_ms + FIX_SHOWN_MS
+        {
+            let mut log = [0u8; 48];
+            println!("shell: notification put away: {}", kind.describe(&mut log));
+            self.hide_toast(d);
+        }
     }
 
     fn hide_toast(&mut self, d: &Display) {
@@ -621,7 +741,7 @@ impl Center {
             if close.contains(x, y) {
                 return Some(Click::Done);
             }
-            return Some(kind.click());
+            return Some(opens(kind));
         }
         if surface != self.list.id || !self.list_open {
             return None;
@@ -635,7 +755,7 @@ impl Center {
         let row = (0..KEEP).find(|&i| self.row_rect(i).contains(x, y));
         if let Some(e) = row.and_then(|i| self.entries[i]) {
             self.set_list(d, f, lang, false);
-            return Some(e.kind.click());
+            return Some(opens(e.kind));
         }
         None
     }
@@ -650,16 +770,12 @@ impl Center {
         let accent = kind.accent();
         c.fill_round_rect(Rect::new(card.x + 1, card.y + 1, 4, card.h - 2), 2, accent);
         icon::draw(&mut c, kind.glyph(), card.x + 18, card.y + 18, 24, accent);
-        let mut buf = [0u8; 96];
-        let (title, text) = kind.text(lang, &mut buf);
+        let (mut buf, mut buf2) = ([0u8; 96], [0u8; 96]);
+        let (title, text) = kind.text(lang, &mut buf, &mut buf2);
         let x = card.x + 54;
         f.semibold16.draw(&mut c, x, card.y + 30, title, color::foreground());
         f.regular14.draw(&mut c, x, card.y + 54, text, color::foreground());
-        let open = match kind {
-            Kind::Reminder(_) => tr(lang, "notice.open_calendar"),
-            _ => tr(lang, "notice.open_settings"),
-        };
-        f.regular14.draw(&mut c, x, card.y + 76, open, color::muted());
+        f.regular14.draw(&mut c, x, card.y + 76, kind.hint(lang), color::muted());
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
         icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
         let _ = d.set_glass(&self.toast, (glass.x, glass.y, glass.w, glass.h), round);
@@ -713,8 +829,8 @@ impl Center {
             }
             let accent = e.kind.accent();
             icon::draw(&mut c, e.kind.glyph(), r.x + 12, r.y + 18, 20, accent);
-            let mut buf = [0u8; 96];
-            let (title, text) = e.kind.text(lang, &mut buf);
+            let (mut buf, mut buf2) = ([0u8; 96], [0u8; 96]);
+            let (title, text) = e.kind.text(lang, &mut buf, &mut buf2);
             let x = r.x + 44;
             f.medium14.draw(&mut c, x, r.y + 24, title, color::foreground());
             f.regular14.draw(&mut c, x, r.y + 46, text, color::muted());

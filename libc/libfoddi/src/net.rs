@@ -22,6 +22,9 @@ pub const NIC_SEND: u64 = 3;
 /// NIC: copy the next received frame into the buffer. Reply: `data[0]` its
 /// length, 0 when no frame is waiting.
 pub const NIC_RECV: u64 = 4;
+/// NIC: `data[0]` 1: also receive the frames for other addresses, which
+/// virtual machines on the external switch have; 0: only our own.
+pub const NIC_ALL_FRAMES: u64 = 5;
 
 /// netd: attach the shared buffer.
 pub const NET_ATTACH: u64 = 1;
@@ -110,8 +113,28 @@ pub const NET_IPV4_SET: u64 = 38;
 /// Settings; the badges it gives other programs never have it.
 pub const BADGE_ADMIN: u64 = 1 << 63;
 
+/// Badge bit of a look-only netd capability (SEC8): its holder may attach
+/// its buffer and read the counters and the status, nothing else. The
+/// shell gives one to the Task Manager.
+pub const BADGE_LOOK: u64 = 1 << 61;
+
+/// Whether a look-only client may send a request with `label`.
+pub const fn look_allows(label: u64) -> bool {
+    matches!(label, NET_ATTACH | NET_COUNTERS | NET_STATUS)
+}
+
+/// The badge bit of the Security Center's capability: it may close
+/// firewall rules and put back exactly the rules it closed, nothing else
+/// (ADR-0061). netd keeps the list of what it closed.
+pub const BADGE_FIREWALL_CARE: u64 = 1 << 62;
+
 /// `Status::dhcp_state` of an IPv4 address set by hand (no DHCP).
 pub const DHCP_MANUAL: u8 = 5;
+
+/// True when a client's badge may close firewall rules and open them again.
+pub const fn is_firewall_care(badge: u64) -> bool {
+    badge & BADGE_FIREWALL_CARE != 0
+}
 
 /// True when a client's badge may change the firewall.
 pub const fn is_admin(badge: u64) -> bool {
@@ -125,9 +148,9 @@ pub const fn is_admin(badge: u64) -> bool {
 pub const APP_BADGE_BASE: u64 = 0x1000;
 
 /// Whether `badge` is an app's (not a system service's, not an
-/// administrator's).
+/// administrator's or the Security Center's).
 pub const fn is_app(badge: u64) -> bool {
-    !is_admin(badge) && badge >= APP_BADGE_BASE
+    !is_admin(badge) && !is_firewall_care(badge) && badge >= APP_BADGE_BASE
 }
 
 pub use foddi_netfilter::{Blocked, MAX_RULES, Proto, Reason, Rule, Scope};

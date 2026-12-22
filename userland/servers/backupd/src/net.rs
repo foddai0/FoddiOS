@@ -1,12 +1,13 @@
-//! HTTPS for the network destinations (WebDAV, S3): one TLS connection per
+//! HTTPS for the network destinations (WebDAV, S3, the cloud drives): one TLS connection per
 //! request through netd, the system's trusted roots (the test root in the
 //! boot tests).
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use foddi_backup::Error;
+use foddi_backup::cloud::{Web, WebResponse};
 use foddi_backup::http::{Http, Response};
-use foddi_tls::http::request;
+use foddi_tls::http::Streaming;
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::x509;
 use libfoddi::ipc::Handle;
@@ -16,13 +17,15 @@ use libfoddi::syscall;
 const NET_BUF: u64 = 0x1200_0000;
 /// The largest response: a whole pack (8 MiB) and its head.
 const MAX_RESPONSE: usize = 9 << 20;
+/// Read at a time.
+const READ: usize = 8192;
 
 static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();
-/// One response buffer for every destination (requests run one at a time).
-static mut RESPONSE: Vec<u8> = Vec::new();
+/// The answer being read (requests run one at a time).
+static mut RESPONSE: Streaming = Streaming::new();
 
 /// Set once at start: netd's handle, and whether this is a boot test
 /// (test DNS server and test root).
@@ -44,7 +47,7 @@ fn net() -> Result<&'static mut Net, i64> {
     Ok(slot.as_mut().unwrap())
 }
 
-fn test_mode() -> bool {
+pub fn test_mode() -> bool {
     // SAFETY: as in `net`.
     unsafe { NETD }.is_some_and(|(_, t)| t)
 }
@@ -97,14 +100,15 @@ fn io(what: &str, e: impl core::fmt::Display) -> Error {
     Error::Io(alloc::format!("{what}: {e}"))
 }
 
-impl Http for Https {
-    fn request(
-        &mut self,
+impl Https {
+    /// Sends one request and reads the whole answer.
+    fn exchange(
+        &self,
         method: &str,
         path: &str,
         headers: &[(&str, &str)],
         body: &[u8],
-    ) -> Result<Response, Error> {
+    ) -> Result<WebResponse, Error> {
         let test = test_mode();
         let dns = test.then_some((Ipv4::new(10, 0, 2, 2), 5353));
         let n = net().map_err(|e| io("no network", e))?;
@@ -119,21 +123,79 @@ impl Http for Https {
             pin: None,
         };
         // SAFETY: one thread and one connection at a time.
-        let (bufs, buf) = unsafe {
+        let (bufs, r) = unsafe {
             (&mut *core::ptr::addr_of_mut!(TLS), &mut *core::ptr::addr_of_mut!(RESPONSE))
         };
         let mut tls = Client::connect(Tcp { socket }, bufs, &cfg)
             .map_err(|e| io("secure connection failed", e))?;
-        if buf.len() < MAX_RESPONSE {
-            buf.resize(MAX_RESPONSE, 0);
-        }
-        let r = request(&mut tls, method, &self.authority, path, headers, body, buf)
+        r.begin(&mut tls, method, &self.authority, path, headers, body)
             .map_err(|e| io("request failed", e))?;
-        tls.close();
-        if r.truncated {
-            return Err(Error::Io(String::from("the answer is too large")));
+        let location = r.header("Location").map(String::from);
+        let retry_after = r.header("Retry-After").and_then(|v| v.parse().ok());
+        // The body grows as it comes, so small answers take little memory.
+        let mut body = Vec::new();
+        let mut len = 0;
+        loop {
+            if body.len() < len + READ {
+                body.resize((2 * len).clamp(READ, MAX_RESPONSE) + READ, 0);
+            }
+            let n = r
+                .read(&mut tls, &mut body[len..len + READ])
+                .map_err(|e| io("request failed", e))?;
+            len += n;
+            if n == 0 {
+                break;
+            }
+            if len > MAX_RESPONSE {
+                return Err(Error::Io(String::from("the answer is too large")));
+            }
         }
-        Ok(Response { status: r.status, body: buf[..r.body_len].to_vec() })
+        tls.close();
+        if !r.complete() {
+            return Err(Error::Io(String::from("the connection was cut")));
+        }
+        body.truncate(len);
+        Ok(WebResponse { status: r.status, location, retry_after, body })
+    }
+}
+
+impl Http for Https {
+    fn request(
+        &mut self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<Response, Error> {
+        let r = self.exchange(method, path, headers, body)?;
+        Ok(Response { status: r.status, body: r.body })
+    }
+}
+
+/// HTTPS to whatever host an address names, for the cloud drives.
+pub struct AnyHost;
+
+impl Web for AnyHost {
+    fn send(
+        &mut self,
+        method: &str,
+        url: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+    ) -> Result<WebResponse, Error> {
+        let rest = url
+            .strip_prefix("https://")
+            .ok_or(Error::Unsupported("only https:// addresses are used"))?;
+        let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+        let (authority, path) = rest.split_at(end);
+        if !path.starts_with('/') || url.bytes().any(|b| !b.is_ascii_graphic()) {
+            return Err(Error::Unsupported("the address is not valid"));
+        }
+        Https::new(authority)?.exchange(method, path, headers, body)
+    }
+
+    fn wait(&mut self, seconds: u32) {
+        syscall::sleep_ms(u64::from(seconds) * 1000);
     }
 }
 

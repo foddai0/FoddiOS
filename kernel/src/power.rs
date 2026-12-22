@@ -224,6 +224,7 @@ pub fn power_off() {
 pub fn reboot() -> ! {
     let fadt = *FADT.lock();
     crate::arch::context::disable_interrupts();
+    crate::hv::off();
     // SAFETY: each step is a documented way to reset a PC; a step that does
     // nothing on this machine is followed by the next one.
     unsafe {

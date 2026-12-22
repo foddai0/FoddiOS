@@ -65,9 +65,14 @@ fn launch_block(cmd: &str, out: &mut [u8]) -> Option<usize> {
     Some(len)
 }
 
+/// The registry hive while it is read: a quarter of the 128 KiB stack
+/// would be too much beside the app's own state.
+static mut HIVE: [u8; 32768] = [0; 32768];
+
 impl Settings<'_> {
     pub fn reload_winapps(&mut self) {
-        let mut hive = [0u8; 32768];
+        // SAFETY: Settings has one thread, and only this function uses HIVE.
+        let hive = unsafe { &mut *core::ptr::addr_of_mut!(HIVE) };
         let mut n = 0;
         if let Ok(mut m) = crate::disk()
             && let Ok(f) = m.open(foddi_winapps::MACHINE_HIVE)

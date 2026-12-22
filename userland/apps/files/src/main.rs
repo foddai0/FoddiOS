@@ -352,7 +352,7 @@ struct Explorer<'a> {
     /// The letters typed to jump to a name (type-ahead), lower case, and
     /// when the last one came (milliseconds since boot).
     typed: Text<32>,
-    typed_at: u64,
+    typed_at: u32,
     /// Window size.
     w: i32,
     h: i32,
@@ -1507,7 +1507,7 @@ impl Explorer<'_> {
         }
     }
 
-    fn key(&mut self, d: &mut Display, code: u32) {
+    fn key(&mut self, d: &mut Display, code: u32, time: u32) {
         if let Some(edit) = self.edit.as_mut() {
             if code == key::CTRL | 'v' as u32 {
                 // Paste: the clipboard's text, without line breaks.
@@ -1589,7 +1589,7 @@ impl Explorer<'_> {
                 // it, as in desktop explorers (key codes from U+E000 are
                 // navigation keys).
                 Some(c) if !c.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&c) => {
-                    self.type_ahead(c)
+                    self.type_ahead(c, time)
                 }
                 _ => return,
             },
@@ -1599,10 +1599,11 @@ impl Explorer<'_> {
 
     /// Adds a typed letter to the name being looked for (a pause of a
     /// second starts a new one) and selects the first item whose name
-    /// starts with it.
-    fn type_ahead(&mut self, c: char) {
-        let now = syscall::uptime_ms();
-        if now.saturating_sub(self.typed_at) > 1000 {
+    /// starts with it. `now` is when the key was pressed (the event's
+    /// time), not when it is handled: slow redraws between two letters
+    /// must not split a name.
+    fn type_ahead(&mut self, c: char, now: u32) {
+        if now.wrapping_sub(self.typed_at) > 1000 {
             self.typed = Text::new();
         }
         self.typed_at = now;
@@ -1622,7 +1623,7 @@ impl Explorer<'_> {
     /// Returns true if the window needs redrawing.
     fn event(&mut self, d: &mut Display, e: Event) -> bool {
         if e.is(EventKind::Key) {
-            self.key(d, e.code);
+            self.key(d, e.code, e.time);
             return true;
         }
         if e.is(EventKind::Scroll) {

@@ -14,6 +14,7 @@
 
 use crate::fs::BUF_SIZE;
 use crate::ipc::{self, Handle, Message};
+use crate::syscall::EINVAL;
 
 /// The device format: samples per second.
 pub const RATE: u32 = 48_000;
@@ -45,12 +46,35 @@ pub const DEV_RECORD: u64 = 6;
 pub const CAN_PLAY: u64 = 1;
 /// `DEV_INFO` flag: the card has an input path.
 pub const CAN_CAPTURE: u64 = 2;
-/// Badge bit of an audiod capability that may record (ADR-0084). Without
-/// it `AUDIO_INFO` hides capture and `AUDIO_OPEN` of a capture stream
-/// fails with `EACCES`: only capabilities that init mints for allowed
-/// programs carry it (today the sound test's; backlog AUD3 adds the
-/// user's permission).
+/// `AUDIO_INFO` flag: there is an input, but the program may not record
+/// (yet): the user has not allowed it (ADR-0090).
+pub const ASK_CAPTURE: u64 = 4;
+/// Driver: signal the notification `cap` with `data[0]` after each part
+/// (about 10 ms) played or captured, and with `data[1]` when another
+/// output or input is in use.
+pub const DEV_WATCH: u64 = 7;
+/// Driver: the output (`data[1]` `PLAYBACK`) or input (`CAPTURE`) number
+/// `data[0]`. Reply: `data[0]` how many there are, `data[1]` its kind
+/// (`foddi_sound::codec::Kind`, 0 past the last), `data[2]` `PORT_*`
+/// flags, `data[3]` its id.
+pub const DEV_PORT: u64 = 8;
+/// Driver: use the port with id `data[0]` (0: choose by the plugs) in
+/// direction `data[1]`.
+pub const DEV_USE: u64 = 9;
+
+/// `DEV_PORT` flag: sound goes through this port.
+pub const PORT_IN_USE: u64 = 1;
+/// `DEV_PORT` flag: nothing is plugged in.
+pub const PORT_EMPTY: u64 = 2;
+
+/// Badge bit of an audiod capability that may record without the user's
+/// permission (ADR-0084): only the sound test's programs carry it. Other
+/// programs record when the user allowed them (ADR-0090).
 pub const MAY_CAPTURE: u64 = 1 << 48;
+/// Badge bit of an audiod capability that may change the sound settings
+/// and permissions: Settings. (The shell's capability has no badge at
+/// all, which allows the same.)
+pub const MAY_CONTROL: u64 = 1 << 49;
 
 /// audiod: attach the shared buffer. Reply: `data[0]` the session, which
 /// every later call names in `data[5]` (several processes may share a
@@ -82,6 +106,55 @@ pub const AUDIO_CLOSE: u64 = 8;
 /// audiod: end the session, closing its streams and forgetting its buffer.
 pub const AUDIO_DETACH: u64 = 9;
 
+/// audiod: the sound settings. Reply: `data[0]` the volume (0-100),
+/// `data[1]` 1 when muted; with control also `data[2]` 1 when programs
+/// may use the microphone at all, `data[3]` the open capture streams,
+/// `data[4]` and `data[5]` the output and input the user chose (0: by the
+/// plugs).
+pub const AUDIO_SOUND: u64 = 10;
+/// audiod (control): set `data[0]` (`SET_*`) to `data[1]`.
+pub const AUDIO_SET: u64 = 11;
+/// audiod (control): signal the notification `cap` with `data[0]` when
+/// the settings, the recording streams, the ports or a program's request
+/// change; until the session ends.
+pub const AUDIO_WATCH: u64 = 12;
+/// audiod (control): as `DEV_PORT`.
+pub const AUDIO_PORT: u64 = 13;
+/// audiod (control): capabilities with badge `data[0]` belong to the
+/// program whose path is the buffer's first `data[1]` bytes.
+pub const AUDIO_PROGRAM: u64 = 14;
+/// audiod (control): the user's answer number `data[0]`. Reply: the
+/// program's path in the buffer, `data[0]` its length (0 past the last),
+/// `data[1]` 1 when it may record.
+pub const AUDIO_ANSWER: u64 = 15;
+/// audiod (control): the user's answer for the program whose path is the
+/// buffer's first `data[1]` bytes: `data[0]` `DENY`, `ALLOW` or `FORGET`.
+pub const AUDIO_PERMIT: u64 = 16;
+/// audiod (control): the program that wanted to record and waits for the
+/// user's answer. Reply: its path in the buffer, `data[0]` its length (0:
+/// none).
+pub const AUDIO_ASKING: u64 = 17;
+/// audiod (control): who owns capture stream number `data[0]` of the open
+/// ones. Reply: the program's path in the buffer, `data[0]` its length (0
+/// when it is not known).
+pub const AUDIO_RECORDER: u64 = 18;
+/// audiod (control): take the settings file in the buffer's first
+/// `data[0]` bytes (`foddi_sound::settings`).
+pub const AUDIO_LOAD: u64 = 19;
+/// audiod (control): write the settings file into the buffer. Reply:
+/// `data[0]` its length.
+pub const AUDIO_SAVE: u64 = 20;
+
+pub const SET_VOLUME: u64 = 0;
+pub const SET_MUTED: u64 = 1;
+pub const SET_MICROPHONE: u64 = 2;
+pub const SET_OUTPUT: u64 = 3;
+pub const SET_INPUT: u64 = 4;
+
+pub const DENY: u64 = 0;
+pub const ALLOW: u64 = 1;
+pub const FORGET: u64 = 2;
+
 /// `AUDIO_OPEN`: a playback stream.
 pub const PLAYBACK: u64 = 0;
 /// `AUDIO_OPEN`: a capture stream.
@@ -105,6 +178,31 @@ pub struct Info {
     pub channels: u32,
     pub flags: u64,
     pub codec: u32,
+}
+
+/// The sound settings (`AUDIO_SOUND`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct Sound {
+    pub volume: u8,
+    pub muted: bool,
+    /// Programs may use the microphone (those the user allowed).
+    pub microphone: bool,
+    /// Open capture streams.
+    pub recording: usize,
+    /// The ids of the output and input the user chose; 0: the one that
+    /// is plugged in.
+    pub output: u32,
+    pub input: u32,
+}
+
+/// An output or input (`AUDIO_PORT`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PortInfo {
+    /// `foddi_sound::codec::Kind` as a number.
+    pub kind: u64,
+    pub in_use: bool,
+    pub empty: bool,
+    pub id: u32,
 }
 
 /// A program's connection to audiod.
@@ -210,5 +308,109 @@ impl Audio {
         msg.data[0] = stream;
         msg.data[1] = drop_queued as u64;
         self.call(&mut msg)
+    }
+
+    // ---- Control: the shell and Settings ----------------------------------
+
+    pub fn sound(&mut self) -> Result<Sound, i64> {
+        let mut msg = Message::new(AUDIO_SOUND);
+        self.call(&mut msg)?;
+        Ok(Sound {
+            volume: msg.data[0] as u8,
+            muted: msg.data[1] != 0,
+            microphone: msg.data[2] != 0,
+            recording: msg.data[3] as usize,
+            output: msg.data[4] as u32,
+            input: msg.data[5] as u32,
+        })
+    }
+
+    /// Changes one setting (`SET_*`).
+    pub fn set(&mut self, what: u64, value: u64) -> Result<(), i64> {
+        let mut msg = Message::new(AUDIO_SET);
+        msg.data[0] = what;
+        msg.data[1] = value;
+        self.call(&mut msg)
+    }
+
+    /// Has `bits` signalled on `n` when anything about sound changes.
+    pub fn watch(&mut self, n: Handle, bits: u64) -> Result<(), i64> {
+        let mut msg = Message::new(AUDIO_WATCH);
+        msg.cap = n as u64;
+        msg.data[0] = bits;
+        self.call(&mut msg)
+    }
+
+    /// Output (`PLAYBACK`) or input (`CAPTURE`) number `index`; `None`
+    /// past the last.
+    pub fn port(&mut self, index: usize, direction: u64) -> Result<Option<PortInfo>, i64> {
+        let mut msg = Message::new(AUDIO_PORT);
+        msg.data[0] = index as u64;
+        msg.data[1] = direction;
+        self.call(&mut msg)?;
+        let [_, kind, flags, id, ..] = msg.data;
+        Ok((kind != 0).then_some(PortInfo {
+            kind,
+            in_use: flags & PORT_IN_USE != 0,
+            empty: flags & PORT_EMPTY != 0,
+            id: id as u32,
+        }))
+    }
+
+    /// Sends `text` in the buffer: label, two words, text; the length goes
+    /// into word `at`.
+    fn send_text(&mut self, label: u64, word: u64, text: &[u8], at: usize) -> Result<(), i64> {
+        let buf = self.buf.get_mut(..text.len()).ok_or(EINVAL)?;
+        buf.copy_from_slice(text);
+        let mut msg = Message::new(label);
+        msg.data[0] = word;
+        msg.data[at] = text.len() as u64;
+        self.call(&mut msg)
+    }
+
+    /// Asks for text number `index`: the text and the reply's second word.
+    fn ask_text(&mut self, label: u64, index: usize) -> Result<(&str, u64), i64> {
+        let mut msg = Message::new(label);
+        msg.data[0] = index as u64;
+        self.call(&mut msg)?;
+        let n = (msg.data[0] as usize).min(self.buf.len());
+        Ok((core::str::from_utf8(&self.buf[..n]).unwrap_or(""), msg.data[1]))
+    }
+
+    /// Tells which program capabilities with `badge` belong to.
+    pub fn set_program(&mut self, badge: u64, path: &str) -> Result<(), i64> {
+        self.send_text(AUDIO_PROGRAM, badge, path.as_bytes(), 1)
+    }
+
+    /// The user's answer number `index`: the program's path and whether
+    /// it may record; an empty path past the last.
+    pub fn answer(&mut self, index: usize) -> Result<(&str, bool), i64> {
+        self.ask_text(AUDIO_ANSWER, index).map(|(path, allowed)| (path, allowed != 0))
+    }
+
+    /// Gives the user's answer for a program (`DENY`, `ALLOW`, `FORGET`).
+    pub fn permit(&mut self, path: &str, answer: u64) -> Result<(), i64> {
+        self.send_text(AUDIO_PERMIT, answer, path.as_bytes(), 1)
+    }
+
+    /// The program that waits for the user's answer ("" for none).
+    pub fn asking(&mut self) -> Result<&str, i64> {
+        self.ask_text(AUDIO_ASKING, 0).map(|t| t.0)
+    }
+
+    /// The program that owns open capture stream number `index` ("" when
+    /// it is not known).
+    pub fn recorder(&mut self, index: usize) -> Result<&str, i64> {
+        self.ask_text(AUDIO_RECORDER, index).map(|t| t.0)
+    }
+
+    /// Hands audiod a saved settings file.
+    pub fn load_settings(&mut self, file: &[u8]) -> Result<(), i64> {
+        self.send_text(AUDIO_LOAD, 0, file, 0)
+    }
+
+    /// The settings file to save.
+    pub fn settings_file(&mut self) -> Result<&str, i64> {
+        self.ask_text(AUDIO_SAVE, 0).map(|t| t.0)
     }
 }

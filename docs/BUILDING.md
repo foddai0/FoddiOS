@@ -10,6 +10,7 @@ Linux (or WSL2 on Windows) with:
 - `git` and access to github.com and gitlab.com the first time `make test` runs: `tools/win-apps.sh` fetches the open-source programs of the real-programs test (ADR-0086)
 - `qemu-system-x86_64` and `ovmf` (to run and test), `openssl` (its test server, for the AES-GCM TLS test)
 - `flex`, `bison`, `bc`, `libelf-dev`, `libssl-dev`, `cpio` (to build the small Linux kernel the virtual machine test runs as a guest; `tools/mklinux-guest.sh` downloads its source from the Ubuntu archive once and caches it in `~/.cache/foddios`)
+- optional: the Bochs emulator for `make test-vmx` (virtual machines on an emulated Intel PC): `tools/docker/build-bochs.sh build/bochs` downloads and builds it; without it that test is skipped
 
 On Ubuntu/Debian:
 
@@ -31,6 +32,12 @@ inside the pinned container defined in `tools/docker/Dockerfile`.
 | `make test` | Headless boot test with BIOS and UEFI; fails if the expected serial output is missing |
 | `make disk` | Builds `build/disk.img`, a FAT32 test disk (needs mtools) |
 | `make clean` | Removes build outputs (keeps the Limine build) |
+
+## Cloud drives in Settings > Backup
+
+Dropbox, Google Drive and OneDrive are offered only by a build that has the
+app's client ids, from `cloud-registrations.mk` or the environment:
+see [CLOUD-REGISTRATION.md](CLOUD-REGISTRATION.md). Never commit them.
 
 ## Running the ISO on Windows
 

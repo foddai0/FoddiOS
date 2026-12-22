@@ -14,7 +14,10 @@
 //! replica alone. Last, an SMB leg: the check adds an account with a
 //! random password to `FoddiOS/accounts` and backs up to the `Disk` share
 //! of this same machine's smbd, reached through the host's port forward
-//! (`smb://10.0.2.2:18445/Disk/...`), then restores from it.
+//! (`smb://10.0.2.2:18445/Disk/...`), then restores from it. Then the
+//! cloud drives: it signs in to the stand-ins for Dropbox, Google Drive
+//! and OneDrive, backs up to one with the other two as replicas, and
+//! restores from the last replica alone.
 //!
 //! Capabilities: 0 = vfs, 1 = backupd.
 
@@ -415,7 +418,10 @@ fn run_net(disk: &mut Mount, c: &NetCreds) -> i32 {
         return fail("files restored from S3 differ");
     }
     println!("backup-check: first snapshot restored from S3, files match");
-    run_smb(disk, &mut text, pass.as_str(), tag.as_str())
+    match run_smb(disk, &mut text, pass.as_str(), tag.as_str()) {
+        0 => run_clouds(disk, &mut text, pass.as_str(), tag.as_str()),
+        code => code,
+    }
 }
 
 /// Backs up to this machine's own SMB server and restores from it.
@@ -494,6 +500,99 @@ fn run_smb(disk: &mut Mount, text: &mut TextBuf, pass: &str, tag: &str) -> i32 {
         || disk.remove("FoddiOS/accounts").is_err()
     {
         return fail("cleaning up the SMB leg");
+    }
+    0
+}
+
+/// Signs in to the stand-in for the cloud `name`.
+fn sign_in(text: &mut TextBuf, name: &str) -> bool {
+    let Ok(r) = text.call(BACKUPD, bk::BK_SIGNIN, name) else { return false };
+    let mut code = Buf::<64>::new();
+    let interval = r.data[1];
+    let Some((url, user_code)) = text.text(&r).split_once('\n') else { return false };
+    if user_code.is_empty() {
+        // The page would show this code (tools/nethelper.py).
+        let Some((_, c)) = url.split_once("code_challenge=") else { return false };
+        let _ = write!(code, "ok-{}", c.get(..12).unwrap_or(""));
+        // A wrong one is refused, and can be typed again.
+        if text.call(BACKUPD, bk::BK_SIGNIN_POLL, "wrong").err() != Some(syscall::EACCES) {
+            return false;
+        }
+    }
+    for polls in 1..10 {
+        match text.call(BACKUPD, bk::BK_SIGNIN_POLL, code.as_str()) {
+            Ok(r) if r.data[1] == bk::SIGNIN_DONE => {
+                println!("backup-check: signed in to {name} after {polls} poll(s)");
+                return true;
+            }
+            Ok(_) => syscall::sleep_ms(interval * 1000),
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Backs up to the three stand-in cloud drives and restores from one.
+fn run_clouds(disk: &mut Mount, text: &mut TextBuf, pass: &str, tag: &str) -> i32 {
+    let mut req = Buf::<512>::new();
+    let _ = write!(req, "{pass}\nname Clouds\nsource /disk/BackupTest\nschedule manual\n");
+    for name in bk::CLOUDS {
+        let _ = writeln!(req, "destination {name} Backup-{tag}");
+    }
+    // Without a sign-in the plan is refused.
+    if text.call(BACKUPD, bk::BK_SETUP, req.as_str()).err() != Some(syscall::EPERM) {
+        return fail("a cloud plan without a sign-in should be refused");
+    }
+    for name in bk::CLOUDS {
+        if !sign_in(text, name) {
+            println!("backup-check: signing in to {name}");
+            return fail("cloud sign-in");
+        }
+    }
+    if let Err(e) = text.call(BACKUPD, bk::BK_SETUP, req.as_str()) {
+        println!("backup-check: cloud setup refused: error {e}");
+        return 1;
+    }
+    text.clear();
+    let Ok(r) = text.call(BACKUPD, bk::BK_RUN, "") else { return fail("cloud run") };
+    println!(
+        "backup-check: cloud run: {} files, Dropbox {}, Google Drive {}, OneDrive {}",
+        r.data[1],
+        bk::outcome(r.data[5], 0),
+        bk::outcome(r.data[5], 1),
+        bk::outcome(r.data[5], 2)
+    );
+    if r.data[1] != 2
+        || r.data[5] != (bk::OUT_WRITTEN | bk::OUT_MIRRORED << 2 | bk::OUT_MIRRORED << 4)
+    {
+        return fail("cloud run results");
+    }
+    // OneDrive alone, on a "new machine": the accounts were handed to the
+    // plan, so it needs a sign-in of its own.
+    let mut req = Buf::<256>::new();
+    let _ = write!(
+        req,
+        "{pass}\nname One\nsource /disk/BackupTest\nschedule manual\ndestination onedrive Backup-{tag}\n"
+    );
+    if !sign_in(text, "onedrive") {
+        return fail("second sign-in");
+    }
+    match text.call(BACKUPD, bk::BK_SETUP, req.as_str()) {
+        Ok(r) if text.text(&r).is_empty() => {}
+        _ => return fail("joining the OneDrive replica"),
+    }
+    text.clear();
+    if text.call(BACKUPD, bk::BK_RESTORE, "0\nBackupTest\n/disk/BackupRestoreCloud\n").is_err() {
+        return fail("restore from OneDrive");
+    }
+    if !same_text(disk, "BackupRestoreCloud/BackupTest/a.txt", b"second version")
+        || !same_big(disk, "BackupRestoreCloud/BackupTest/big.bin")
+    {
+        return fail("files restored from OneDrive differ");
+    }
+    println!("backup-check: restored from OneDrive alone, files match");
+    if remove_all(disk, "BackupRestoreCloud").is_err() {
+        return fail("cleaning up the cloud leg");
     }
     0
 }

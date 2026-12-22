@@ -9,7 +9,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icon, icons};
 use foddi_locale::{Lang, tr, tr_fmt};
-use libfoddi::display::{Display, FLAG_ALPHA, LAYER_TOP, Surface};
+use libfoddi::display::{Display, FLAG_ALPHA, FLAG_NO_FOCUS, LAYER_TOP, Surface};
 use libfoddi::health::{self, Proposal};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
@@ -56,7 +56,7 @@ impl HealthCard {
     ) -> Result<HealthCard, i64> {
         let (sw, sh) = (CARD_W + 2 * MARGIN, CARD_H + 2 * MARGIN);
         let (x, y) = Self::origin(origin, w, h, space);
-        let surface = d.create(sw, sh, x, y, LAYER_TOP | FLAG_ALPHA, "")?;
+        let surface = d.create(sw, sh, x, y, LAYER_TOP | FLAG_ALPHA | FLAG_NO_FOCUS, "")?;
         health::watch(healthd, d.notification, bits)?;
         println!(
             "shell: health card ready, End at {},{}",
