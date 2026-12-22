@@ -122,9 +122,11 @@ after it, the task goes on to the next one, under that agent's notice.
 FoddiOS does not send your name or settings anywhere by itself. Your name is
 also the name of your folder in `Users`, so Claude sees it when it lists or
 opens files there, and backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services are encrypted with it on the disk; your
-files and the passwords of backup destinations are not, so whoever has the disk
-can read them. Without a password the keys can be read from the disk too.
+keys of Claude and other AI services are encrypted with it on the disk. Your
+files are not, and neither are the backup passphrase and the passwords, keys and
+sign-in tokens of backup destinations, cloud accounts included: these are sealed
+with a key kept on the same disk. Whoever has the disk can read them all and open
+your backups. Without a password the keys can be read from the disk too.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.

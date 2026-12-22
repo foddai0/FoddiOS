@@ -43,9 +43,26 @@ sock_path, log_path, marker, *actions = sys.argv[1:]
 
 KEY_NAMES = {"-": "minus"}
 
+# The first-boot setup (ADR-0096), kept here because the Makefile's scripts
+# repeat it and a recipe is one argument of the shell (128 KiB at most).
+# `name`: Italian, which picks the Italian keyboard too, then the US one again
+# (the scripts type with it) and the name. `skip`: on a disk the next page asks
+# for a password and the last one for Claude; Escape goes on without. `live`:
+# without a disk there is no password page.
+SETUP = {
+    "name": "move:-2000,-2000 move:616,370 press release until:shell:_language_it wait:0.3 "
+    "move:-2000,-2000 move:500,454 press release until:shell:_keyboard_layout_us "
+    "shift-v a l e r i o ret",
+    "skip": "until:shell:_setup_page_Password esc until:shell:_setup_page_Claude esc",
+    "live": "until:shell:_setup_page_Claude esc",
+}
+
 
 def expand(action):
-    """`app:ID` becomes the keys that open it through the Start menu."""
+    """`app:ID` becomes the keys that open it through the Start menu,
+    `setup:STEPS` those that go through steps of the first-boot setup."""
+    if action.startswith("setup:"):
+        return SETUP[action[6:]].split()
     if not action.startswith("app:"):
         return [action]
     app = action[4:]

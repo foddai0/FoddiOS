@@ -1,6 +1,7 @@
 //! `authd`: keeps the user's password and what it protects (ADR-0096).
 //!
-//! Every secret FoddiOS saves is sealed under the device key. `authd` is
+//! The keys of the AI services and the apps' secrets are sealed under the
+//! device key. `authd` is
 //! the only program that reads or writes that key (`FoddiOS/device-key`
 //! without a password, `FoddiOS/user-keys` with one) and hands it to the
 //! services that need it after the user has signed in. It also keeps the

@@ -273,10 +273,15 @@ fn last_part(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
 }
 
+/// Whether `path` is one of `exclude` or below it. Letter case does not
+/// count, as on the FAT volumes the files come from.
 fn excluded(path: &str, exclude: &[&str]) -> bool {
+    let p = path.as_bytes();
     exclude.iter().any(|e| {
-        let e = e.trim_end_matches('/');
-        path == e || (path.starts_with(e) && path.as_bytes().get(e.len()) == Some(&b'/'))
+        let e = e.trim_end_matches('/').as_bytes();
+        p.len() >= e.len()
+            && p[..e.len()].eq_ignore_ascii_case(e)
+            && (p.len() == e.len() || p[e.len()] == b'/')
     })
 }
 

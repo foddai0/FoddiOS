@@ -14,7 +14,9 @@ screens was lost at every start.
 ## Decision
 
 ### One device key, opened by the password
-- One random 32-byte **device key** seals every secret, as before. The new
+- One random 32-byte **device key** seals the keys of Claude and the
+  other AI services and the apps' secrets (`backupd` still has a key of its
+  own, backlog SEC5b). The new
   service `authd` is the only one that reads or writes it. Services that
   seal files with it (`claude-d`, later `backupd`) ask `authd` for it over a
   capability with their own badge (`docs/abi/auth.md`).
@@ -81,8 +83,10 @@ adds the backup credentials; the rest is documented here.
 
 - **Files are not encrypted.** Whoever holds the disk can read documents,
   the profile and the logs. Encrypting the disk is separate work.
-- **Backup credentials** in `FoddiOS/backup/` are still sealed with a key of
-  their own on the same disk, until backlog SEC5b.
+- **The backup passphrase and credentials** (passwords, keys, cloud sign-in
+  tokens) in `FoddiOS/backup/` are still sealed with a key of their own on
+  the same disk, until backlog SEC5b. Whoever has the disk can open the
+  backups.
 - **Somebody who can change the disk** can delete `user-keys`: FoddiOS then
   starts without a password. The secrets stay closed, since their key is
   gone with the file. The same happens when the file is damaged beyond

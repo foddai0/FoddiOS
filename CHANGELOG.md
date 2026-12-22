@@ -17,8 +17,8 @@ release moves it under its version when `develop` is merged into `main`.
   new password when the old one is forgotten.
 - Secrets on the disk: with a password, the key that seals the Claude key
   and those of other AI services is itself encrypted with it (Argon2id).
-  Files and the credentials of backup destinations are not encrypted with
-  it. New service `authd`, which can also keep the secrets of apps, each
+  Files, the backup passphrase and the credentials of backup destinations
+  (cloud sign-ins included) are not encrypted with it. New service `authd`, which can also keep the secrets of apps, each
   apart from the others (`docs/abi/auth.md`). Backups no longer contain
   these keys, but ones made before this version can: after setting a
   password, replace the API keys at the provider or delete those backups.

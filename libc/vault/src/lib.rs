@@ -1,7 +1,7 @@
 //! foddi-vault: the user's password and what it protects (ADR-0096).
 //!
-//! One random 32-byte **device key** seals every secret that FoddiOS keeps
-//! on the disk. Without a password it is saved as it is (`device-key`), so
+//! One random 32-byte **device key** seals the keys of the AI services and
+//! the apps' secrets on the disk. Without a password it is saved as it is (`device-key`), so
 //! the secrets are only unreadable in a copy of their own files. With a
 //! password the plain copy is removed and only wrapped copies remain
 //! (`user-keys`, [`keyfile`]): one opened by the password through Argon2id,
