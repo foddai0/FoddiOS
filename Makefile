@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -1467,13 +1467,13 @@ test-boot-devices: test-deps
 	  printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-desktop.switch; \
 	  mcopy -o -i build/disk-sata-$$fw.img build/remote-desktop.switch ::/FoddiOS/remote-desktop || exit 1; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=400 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
 	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" QEMU_DISK3_SSD=1 \
 	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049,tcp:127.0.0.1:15791-:5791" \
 	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049 \
-	    && FRD_PANEL_PORT=18080 python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-desktop.switch build/frd-screen-'$$fw' "remote-check: done"' \
+	    && FRD_PANEL_PORT=18080 FRD_APP_CHECK="tools/frd-app-check.sh $(ISO) '$$fw' $(DISK) build/remote-desktop.switch $$SERIAL_LOG 15791" python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-desktop.switch build/frd-screen-'$$fw' "remote-check: done"' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
 	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set" \
@@ -1489,6 +1489,7 @@ test-boot-devices: test-deps
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
 	      "display: remote screens gone" "remote-check: done" \
 	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: disconnected by an administrator" \
+	      "remoted: 10.0.2.2: 'FoddiOS (test)' connected, protocol 0" "shell: start menu search 'calc' opens calculator" "calculator: result 23" \
 	      "webadmin: remote desktop: asked to disconnect (saved: true)" "webadmin: remote desktop turned off (saved: true)" \
 	      "remoted: switched off, not listening any more" "webadmin: remote desktop turned on (saved: true)" \
 	      "remoted: 10.0.2.2: unexpected message, closing" \

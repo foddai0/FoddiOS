@@ -37,3 +37,4 @@ stable, versioned interface the apps move to a repository of their own
 | Weather | `weather/` | 1.0.0 |
 | Calculator | `calculator/` | 1.0.0 |
 | Games | `games/` | 1.0.0 |
+| Remote | `remote/` | 1.0.0 |

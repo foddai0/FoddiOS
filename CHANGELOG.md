@@ -9,6 +9,19 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, the Remote app (ADR-0063, day 16): FoddiOS's
+  own client, `apps/remote`, in the Start menu. A form takes the address
+  (with `:port` if not 5791), the name and the password; the first time
+  the other computer's fingerprint is shown to compare and is then
+  remembered in `FoddiOS/remote-known`, and a changed one asks again with
+  a warning. The window's content is the other computer's desktop, one
+  screen of the window's size, made anew when the window is maximized;
+  keys, pointer, wheel and copied text pass, and this desktop's pointer
+  is hidden over it. It is `clients/core`, the same code as the Windows
+  client, over FoddiOS's TCP. In the gate a second virtual machine opens
+  the app, connects to the machine under test and works its Start menu
+  and Calculator (`tools/frd-app-check.sh`; `tools/qemu-keys.py` gained
+  `log:PATH` to follow the other machine's log).
 - FoddiOS Remote Desktop, lossy tiles (ADR-0063, day 15): parts of the
   screen that do not compress (photographs, video) first travel as small
   DCT pictures and are sent again exact as soon as they rest, within

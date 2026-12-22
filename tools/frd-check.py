@@ -42,6 +42,8 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   ends the session, and its switch turns the server off (the port is
   closed, the firewall rule gone) and on again with the same
   fingerprint, without a restart;
+- with a command in FRD_APP_CHECK (tools/frd-app-check.sh): a second
+  machine's Remote app connects and works this one's desktop;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
   record and refuses a server with another fingerprint.
@@ -340,6 +342,8 @@ class Screen:
         self.exact_bytes = 0
         self.lossy_px = {}
         self.lossy_errors = []
+        # The parts since the caller last emptied this: (encoding, x, y, w, h).
+        self.recent = []
         self.w, self.h = w, h
         self.pixels = bytearray(w * h * 4)
         self.covered = set()
@@ -370,6 +374,7 @@ class Screen:
         check(len(body) >= 12, "PART too short")
         enc, x, y, w, h = struct.unpack_from("<B3xHHHH", body)
         data = body[12:]
+        self.recent.append((enc, x, y, w, h))
         check(w > 0 and h > 0 and x + w <= self.w and y + h <= self.h, f"part {x},{y} {w}x{h} outside the screen")
         if enc == RAW:
             check(x // TILE == (x + w - 1) // TILE and y // TILE == (y + h - 1) // TILE, "raw part crosses tiles")
@@ -621,10 +626,19 @@ def lossy_tiles(log, port, password):
     end = time.time() + 90
     while True:
         parts = sum(x.kinds.values())
+        x.recent.clear()
         s.quiet(2)
+        late = list(x.recent)
         if not x.lossy and x.frame is None and parts == sum(x.kinds.values()):
             break
-        check(time.time() < end, f"{len(x.lossy)} tiles stayed lossy, or parts kept coming for a desktop at rest")
+        if time.time() >= end:
+            # Where the last parts were says what on the desktop keeps changing.
+            where = "none in the last 2 s"
+            if late:
+                left, top = min(p[1] for p in late), min(p[2] for p in late)
+                right, bottom = max(p[1] + p[3] for p in late), max(p[2] + p[4] for p in late)
+                where = f"{len(late)} parts in the last 2 s inside {left},{top} to {right},{bottom}"
+            check(False, f"{len(x.lossy)} tiles stayed lossy, or parts kept coming for a desktop at rest ({where})")
     lossy_parts, exact = x.kinds[LOSSY], len(x.lossy_errors)
     check(exact >= 8, f"only {exact} tiles went from lossy to exact")
     # A tile may have changed between its lossy and its exact form, so
@@ -1150,6 +1164,13 @@ def run(log, port, switch, prefix, first):
     headless = os.environ.get("FRD_HEADLESS")
     if headless:
         check_headless(log, port, headless, password, fingerprint, prefix)
+
+    # FoddiOS's own client, in a second machine (tools/frd-app-check.sh).
+    app = os.environ.get("FRD_APP_CHECK")
+    if app:
+        done = subprocess.run(app, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=420)
+        sys.stdout.write(done.stdout.decode(errors="replace"))
+        check(done.returncode == 0, "the Remote app's check failed")
 
     admin = os.environ.get("FODDIOS_TEST_PASSWORD")
     web = os.environ.get("FRD_PANEL_PORT")

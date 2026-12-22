@@ -212,6 +212,14 @@ name = "foddi-frd"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-frd-client"
+version = "0.1.0"
+dependencies = [
+ "foddi-frd",
+ "foddi-tls",
+]
+
+[[package]]
 name = "foddi-games"
 version = "0.1.0"
 dependencies = [
@@ -490,6 +498,19 @@ dependencies = [
 name = "r8169"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "remote"
+version = "1.0.0"
+dependencies = [
+ "foddi-frd",
+ "foddi-frd-client",
+ "foddi-gfx",
+ "foddi-keymap",
+ "foddi-locale",
+ "foddi-tls",
  "libfoddi",
 ]
 
