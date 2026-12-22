@@ -1617,7 +1617,9 @@ impl<'a> Desktop<'a> {
                             // Handle 12: Apps runs and uninstalls Windows
                             // programs through the shell (ADR-0082).
                             Grant::only(crate::SHELL_APPS, rights::SEND),
-                            // Handle 13: audiod, to change the volume and
+                            // Handle 13: wifid (ADR-0097).
+                            Grant::only(crate::WIFI, rights::SEND),
+                            // Handle 14, last because it may be missing: audiod, to change the volume and
                             // the microphone permissions (ADR-0090).
                             Grant::only(audio_cap.unwrap_or(crate::SHELL_APPS), rights::SEND),
                         ];

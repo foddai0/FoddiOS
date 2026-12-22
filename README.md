@@ -169,7 +169,8 @@ also use the network, and what it does with a recording is up to that program.
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
-AES, ChaCha20, X25519, P-256, Ed25519 and others), and the encryption of
+AES, ChaCha20, X25519, P-256, Ed25519 and others, and the WPA2 and WPA3
+sign-in, although no Wi-Fi card is supported yet), and the encryption of
 its backups is experimental and unaudited too. The cryptography offered to
 Windows programs (bcrypt, CryptoAPI, crypt32, DPAPI) runs on the same code;
 DPAPI's key is stored unencrypted in the user's registry hive and its data cannot

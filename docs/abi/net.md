@@ -16,13 +16,26 @@ client simply stays blocked in `ipc_call`.
 | Label | Name | Request | Reply |
 |-------|------|---------|-------|
 | 1 | `NIC_ATTACH` | `cap` = buffer | – |
-| 2 | `NIC_INFO` | – | `data[0]` MAC address (low 48 bits, first byte lowest) |
+| 2 | `NIC_INFO` | – | `data[0]` MAC address (low 48 bits, first byte lowest), `data[1]` link: bit 0 the driver watches it, bit 1 it is up; `data[2]` the Wi-Fi network's number (0 for a cable) |
 | 3 | `NIC_SEND` | `data[0]` frame length, frame in the buffer | – |
 | 4 | `NIC_RECV` | – | `data[0]` length of the frame copied into the buffer, 0 if none |
 | 5 | `NIC_ALL_FRAMES` | `data[0]` 1: also receive frames for other addresses (promiscuous mode), 0: only the card's own | – |
 
 The driver signals bit 0 of the `netd` events notification whenever frames
-arrive, so `netd` never polls.
+arrive, so `netd` never polls, and bit 2 (`NIC_LINK_EVENT`) when the link
+comes or goes. A driver that does not watch the link counts as always up.
+
+`netd` can have two cards, a cable and Wi-Fi (`wifi.md`), and uses one at a
+time: the cable while it is plugged in, otherwise Wi-Fi. Moving to another
+card or another Wi-Fi network ends the connections and asks for the
+addresses again; a link that is back on the same network within 10 seconds
+goes on (for a cable, which has no name, any return within 10 seconds counts
+as the same network). A manual address is kept separately for the cable and for Wi-Fi.
+
+Wi-Fi counts as a public network: rules for the local network let nobody
+in, and the home network map does not look around. Virtual machines on the
+external switch need the cable, because a Wi-Fi network takes frames from
+the joined card's own address only; NAT works on both.
 
 ## NET (program ← netd)
 
@@ -92,7 +105,8 @@ rebinding); 2-7 MAC address; 8 IPv4 address, 12 netmask, 16 gateway (big
 endian, 0 without a lease); 20 lease seconds left (`u32::MAX` = no limit);
 24 number of DNS servers; 25 number of global IPv6 addresses; 26 flags (bit
 0 IPv6 router known, bit 1 M, bit 2 O from its advertisement, bit 3
-link-local address valid); 27 DHCPv6 phase; 28 IPv6 link MTU (2 bytes); 32
+link-local address valid); 27 DHCPv6 phase; 28 IPv6 link MTU (2 bytes);
+30 the Wi-Fi card is in use; 31 there is a link; 32
 link-local address; 48 router; 64 up to four global addresses, 20 bytes
 each (address, prefix length, origin: 1 SLAAC, 2 DHCPv6, 2 bytes padding);
 144 up to six DNS servers, 16 bytes each (IPv4 ones first).
@@ -165,7 +179,7 @@ queueing, window scaling, TIME-WAIT.
 
 `NET_IPV4_SET` replaces DHCP with an address set by hand (Settings >
 Network > Connection, Manual). netd saves it in
-`FoddiOS/network.conf` and uses it from the next start without asking
+`FoddiOS/network.conf` (`network-wifi.conf` for Wi-Fi) and uses it from the next start without asking
 DHCP:
 
 ```

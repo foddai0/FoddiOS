@@ -728,7 +728,7 @@ impl Rules {
 /// say: ending them could take the desktop, the disk or the network with
 /// them. A repair for them is only proposed.
 pub fn protected(name: &str) -> bool {
-    const SYSTEM: [&str; 24] = [
+    const SYSTEM: [&str; 25] = [
         "init",
         "display",
         "ps2",
@@ -739,6 +739,7 @@ pub fn protected(name: &str) -> bool {
         "storaged",
         "mirror",
         "netd",
+        "wifid",
         "eventd",
         "healthd",
         "securityd",

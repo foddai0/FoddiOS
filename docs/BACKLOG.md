@@ -193,3 +193,8 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 
 ## Windows 32-bit thunks (from the legal review of day 22)
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
+
+## Wi-Fi (from the legal review of steps 1 and 2, ADR-0097)
+- With the encrypted store and the first real card: say in the README ("Privacy") and on the website's privacy page where names and passwords of saved networks are kept, that they go neither to the project nor to an AI service, how to forget them, whether a backup of the `FoddiOS` folder includes them, and that nearby access points see the card's address.
+- A "home network" switch for a saved network, so that the home network map and the local firewall rules work there (today every Wi-Fi network counts as public).
+- With the MT7921 driver: a legal review of `LICENCE.mediatek` and of where the driver's facts come from.

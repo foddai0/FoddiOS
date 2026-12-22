@@ -335,6 +335,13 @@ name = "foddi-web"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-wifi"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
+
+[[package]]
 name = "foddi-winapps"
 version = "0.1.0"
 
@@ -536,6 +543,7 @@ dependencies = [
  "foddi-qr",
  "foddi-scan",
  "foddi-sound",
+ "foddi-wifi",
  "foddi-winapps",
  "libfoddi",
 ]
@@ -629,6 +637,7 @@ dependencies = [
  "foddi-math",
  "foddi-smb",
  "foddi-tls",
+ "foddi-wifi",
  "libfoddi",
 ]
 
@@ -721,6 +730,22 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "wifi-sim"
+version = "0.1.0"
+dependencies = [
+ "foddi-wifi",
+ "libfoddi",
+]
+
+[[package]]
+name = "wifid"
+version = "0.1.0"
+dependencies = [
+ "foddi-wifi",
  "libfoddi",
 ]
 
