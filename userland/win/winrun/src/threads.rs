@@ -150,6 +150,41 @@ pub fn current_id() -> u32 {
     v
 }
 
+/// The TEB address and start function of the live thread `id`, and how
+/// many threads the process has (`NtQueryInformationThread`,
+/// `NtQuerySystemInformation`).
+pub fn info(id: u32) -> Option<(u64, u64)> {
+    let t = table();
+    let mut records: Vec<*mut Thread> = t.slots.clone();
+    records.push(t.main);
+    records.into_iter().find_map(|r| {
+        if r.is_null() {
+            return None;
+        }
+        // SAFETY: records are never freed.
+        let r = unsafe { &*r };
+        (r.id == id && (r.in_use || r.slot == SLOT_NONE)).then_some((r.teb, r.start))
+    })
+}
+
+/// The ids of the live threads, the first thread first.
+pub fn ids() -> Vec<u32> {
+    let t = table();
+    let mut out = Vec::new();
+    if !t.main.is_null() {
+        // SAFETY: records are never freed.
+        out.push(unsafe { &*t.main }.id);
+    }
+    for &r in &t.slots {
+        // SAFETY: as above.
+        let r = unsafe { &*r };
+        if r.in_use {
+            out.push(r.id);
+        }
+    }
+    out
+}
+
 // ---- The winrun lock -------------------------------------------------------
 
 /// Takes the winrun lock.

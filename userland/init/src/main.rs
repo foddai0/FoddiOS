@@ -475,6 +475,8 @@ fn main() -> i32 {
     let usp10_exe = text_object(USP10_EXE, 0x5003_c000);
     const IME_EXE: &[u8] = b"/boot/ime.exe";
     let ime_exe = text_object(IME_EXE, 0x5003_d000);
+    const NTQUERY_EXE: &[u8] = b"/boot/ntquery.exe";
+    let ntquery_exe = text_object(NTQUERY_EXE, 0x5003_e000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1297,6 +1299,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(ime_exe, rights::READ)],
             [IME_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // ntdll's query functions and their information classes.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(ntquery_exe, rights::READ)],
+            [NTQUERY_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

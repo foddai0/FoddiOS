@@ -55,6 +55,10 @@ pub struct Startup {
     pub title: Option<String>,
 }
 
+/// When winrun started, in milliseconds since boot (the process's
+/// creation time for `NtQueryInformationProcess` and friends).
+pub static STARTED_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 pub struct Process {
     /// File name of the program ("hello.exe").
     pub name: String,

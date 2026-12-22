@@ -210,6 +210,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 fn main() -> i32 {
     // Start-up time (ADR-0087): from here to the program's entry point.
     let t0 = libfoddi::syscall::uptime_ms();
+    process::STARTED_MS.store(t0, core::sync::atomic::Ordering::Relaxed);
     let launch = launch_block();
     let path = launch.path;
     let Some((mount, file)) = split_path(&path) else {

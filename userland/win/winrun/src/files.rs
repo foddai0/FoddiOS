@@ -272,6 +272,12 @@ pub fn insert(o: Object) -> u64 {
     HANDLE_BASE + i as u64 * 4
 }
 
+/// Every open handle of the files table, lowest first.
+pub fn open_handles() -> alloc::vec::Vec<u64> {
+    let h = &process::get().handles;
+    (0..h.len()).filter(|&i| h[i].is_some()).map(|i| HANDLE_BASE + i as u64 * 4).collect()
+}
+
 fn index(handle: u64) -> Option<usize> {
     let off = handle.checked_sub(HANDLE_BASE)?;
     off.is_multiple_of(4).then_some((off / 4) as usize)

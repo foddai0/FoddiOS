@@ -224,7 +224,7 @@ fn cache_bytes(c: &Cache) -> [u8; 12] {
 /// SYSTEM_LOGICAL_PROCESSOR_INFORMATION entries of 32 bytes: the mask,
 /// the relationship and a 16-byte union (core flags, node number or a
 /// CACHE_DESCRIPTOR).
-extern "win64" fn GetLogicalProcessorInformation(buf: *mut u8, len: *mut u32) -> BOOL {
+pub(super) extern "win64" fn GetLogicalProcessorInformation(buf: *mut u8, len: *mut u32) -> BOOL {
     let mut out = Vec::new();
     for (rel, mask, cache) in relations() {
         let mut e = [0u8; 32];

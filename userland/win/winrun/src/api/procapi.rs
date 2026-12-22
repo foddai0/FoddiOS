@@ -40,7 +40,23 @@ const FALSE: BOOL = 0;
 
 exports! {
     CreatePipe, CreateProcessA, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
-    TerminateProcess,
+    ProcessIdToSessionId, TerminateProcess, WTSGetActiveConsoleSessionId,
+}
+
+/// Every Windows program runs in the signed-in user's session, 1 (as
+/// `NtQueryInformationProcess` reports it).
+const SESSION_ID: u32 = 1;
+
+extern "win64" fn ProcessIdToSessionId(_pid: u32, session: *mut u32) -> BOOL {
+    if session.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    store(session, SESSION_ID);
+    TRUE
+}
+
+extern "win64" fn WTSGetActiveConsoleSessionId() -> u32 {
+    SESSION_ID
 }
 
 /// The longest command line Windows accepts (in characters).
