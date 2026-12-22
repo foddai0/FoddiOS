@@ -30,6 +30,8 @@ import sys
 import time
 import urllib.parse
 
+import mail_standin
+
 BUILD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "build")
 PASSWORD = os.path.join(BUILD, "calendar-test-password")
 # What the services were asked to change, for tools/check-calendar.sh.
@@ -139,14 +141,21 @@ class CalendarHandler(http.server.BaseHTTPRequestHandler):
         self.send(status, json.dumps(obj).encode(), "application/json")
 
     def handle_all(self):
-        body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
         path = urllib.parse.urlsplit(self.path).path
         if path == "/feed/private/basic.ics":
             return self.feed()
         if path.startswith("/graph/"):
-            return self.graph(path[len("/graph"):], body)
+            # Each app has a registration of its own, and its tokens open
+            # nothing of the other's.
+            mail = (b"client_id=" + mail_standin.CLIENT.encode() in body.split(b"&")
+                    or self.headers.get("Authorization", "").removeprefix("Bearer ") in mail_standin.BOX.access)
+            if mail:
+                with mail_standin.BOX.lock:
+                    return mail_standin.graph(self, path[len("/graph"):], body)
+            return self.graph(path[len("/graph"):], body.decode())
         if path == "/.well-known/caldav" or path.startswith("/dav/"):
-            return self.dav(path, body)
+            return self.dav(path, body.decode())
         self.send(404)
 
     do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = do_PROPFIND = do_REPORT = handle_all

@@ -9,6 +9,17 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
+  (personal and work, in builds registered with Microsoft), Gmail and iCloud
+  with an app password (where the service offers one), and other IMAP and
+  SMTP servers. Tested so far against stand-in servers only, not real
+  mailboxes. Reading,
+  answering, attachments, drafts, search, folders and all inboxes together.
+  Messages are shown as text and stay on the server; nothing in them is
+  loaded from the internet.
+- Mail to Calendar: an invitation opens as a new event, and Claude can find
+  the event in a message after you agree each time; you check it in Calendar
+  before it is saved.
 - Calendar (ADR-0092): a new app with day, week and month views, events
   with repeats and reminders, import and export of `.ics` files, and
   several accounts at once: Microsoft (personal and work, in builds

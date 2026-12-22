@@ -72,7 +72,7 @@ them either. Other names are trademarks of their
 owners and are used only to describe compatibility.
 
 Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
-Apple and iCloud are trademarks of Apple Inc. Google Calendar is a trademark
-of Google LLC. Fastmail and Nextcloud are trademarks of their owners. FoddiOS
-is not affiliated with or endorsed by them and names them only to say which
-calendars it can connect to.
+Apple and iCloud are trademarks of Apple Inc. Google Calendar and Gmail are
+trademarks of Google LLC. Fastmail, Libero, Nextcloud and Yahoo are trademarks
+of their owners. FoddiOS is not affiliated with or endorsed by them and names
+them only to say which calendars and mailboxes it can connect to.

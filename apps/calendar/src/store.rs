@@ -14,13 +14,15 @@
 //!   shows them while the app is closed: `<remind at>\t<start>\t<title>`,
 //!   times in UTC seconds, by time.
 //!
+//! - `incoming.ics`: an event Mail leaves here for the form; read once.
+//!
 //! Passwords are not here (see `secrets.rs`).
 
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use foddi_calendar::{Calendar, DAY, ics};
+use foddi_calendar::{Calendar, DAY, Event, ics};
 use foddi_locale::time::Zone;
 use libfoddi::fs::Mount;
 use libfoddi::println;
@@ -28,6 +30,8 @@ use libfoddi::syscall::ENOENT;
 
 const DIR: &str = "FoddiOS/calendar";
 const CONF: &str = "FoddiOS/calendar/calendars.conf";
+/// An event that Mail hands over, for the form.
+const INCOMING: &str = "FoddiOS/calendar/incoming.ics";
 const REMINDERS: &str = "FoddiOS/calendar/reminders";
 /// Room for the reminders file; the shell reads it once a minute.
 const REMINDERS_MAX: usize = 48 * 1024;
@@ -288,6 +292,15 @@ impl Store {
         replace(m, &path(id), text.as_bytes())
             .inspect_err(|e| println!("calendar: calendar {id} not saved: error {e}"))
             .is_ok()
+    }
+
+    /// The event Mail left, if any; it is taken away.
+    pub fn incoming(&mut self) -> Option<Event> {
+        let m = self.disk.as_mut()?;
+        let b = read(m, INCOMING).ok()??;
+        let _ = m.remove(INCOMING);
+        let file = ics::parse(&String::from_utf8_lossy(&b), false).ok()?;
+        file.events.into_iter().next()
     }
 
     /// Takes a calendar and its file away.

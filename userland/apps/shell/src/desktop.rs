@@ -114,6 +114,9 @@ enum Service {
     /// netd with a badge of its own, and the vfs (`service netfiles`: the
     /// weather app's forecasts and saved places).
     NetFiles,
+    /// As `NetFiles`, then claude-d without tools and the shell to open
+    /// Calendar, each with Mail's badge.
+    Mail,
     /// The vfs, system control, claude-d and a netd badge of its own (the
     /// terminal).
     Terminal,
@@ -1651,14 +1654,20 @@ impl<'a> Desktop<'a> {
                 &monitor_grants[..n]
             }
             Service::Storage => &[Grant::all(cap), Grant::only(crate::STORAGE, rights::SEND)],
-            Service::NetFiles => {
+            Service::NetFiles | Service::Mail => {
                 self.net_badge += 1;
                 match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
                     Ok(h) => {
                         net_cap = Some(h);
-                        net_files_grants =
-                            [Grant::all(cap), Grant::all(h), Grant::only(crate::VFS, rights::SEND)];
-                        &net_files_grants[..]
+                        net_files_grants = [
+                            Grant::all(cap),
+                            Grant::all(h),
+                            Grant::only(crate::VFS, rights::SEND),
+                            Grant::only(crate::CLAUDE_MAIL, rights::SEND),
+                            Grant::only(crate::SHELL_MAIL, rights::SEND),
+                        ];
+                        let mail = matches!(app.service, Service::Mail);
+                        &net_files_grants[..if mail { 5 } else { 3 }]
                     }
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
@@ -2165,6 +2174,19 @@ impl<'a> Desktop<'a> {
                 };
                 let _ = ipc::cap_close(path);
                 result
+            }
+            SHELL_OPEN_APP if badge == BADGE_MAIL => {
+                let mut name = [0u8; 32];
+                let n = unpack(&msg.data[0..2], &mut name);
+                match APPS.iter().position(|a| a.program == "calendar") {
+                    Some(i) if &name[..n] == b"calendar" => {
+                        println!("shell: Mail opens Calendar");
+                        self.set_menu(d, false);
+                        self.open_app(d, i);
+                        Ok(())
+                    }
+                    _ => Err(syscall::EPERM),
+                }
             }
             _ if badge != 0 => Err(syscall::EPERM),
             SHELL_OPEN_APP => {

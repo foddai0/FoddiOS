@@ -58,6 +58,7 @@ members = [
     "../apps/weather",
     "../apps/calculator",
     "../apps/calendar",
+    "../apps/mail",
     "../apps/games",
     "vm/vmm",
     "vm/guest",

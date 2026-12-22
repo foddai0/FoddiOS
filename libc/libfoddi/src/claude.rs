@@ -24,6 +24,10 @@ pub const CLAUDE_FORGET: u64 = 4;
 /// turns as: 1 byte role (0 user, 1 Claude), 4 bytes length little
 /// endian, UTF-8 text). `data[1]` bit 0: allow web search.
 pub const CLAUDE_ASK: u64 = 5;
+/// The badge of Mail's capability: its questions carry text from
+/// strangers, so they get no tools, no web search and none of the user's
+/// files, and it may do nothing but attach, look at the status and ask.
+pub const BADGE_MAIL: u64 = 4;
 /// Wait for the next piece of the answer. Reply: `data[0]` = kind
 /// (`PIECE_*`), `data[1]` = text length in the buffer or stop code.
 pub const CLAUDE_NEXT: u64 = 6;

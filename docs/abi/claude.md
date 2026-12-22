@@ -10,7 +10,11 @@ As with the filesystem and network protocols, each client attaches one
 shared buffer (64 KiB) with `ATTACH`, and the server tells clients apart by
 the badge of their endpoint capability. Unlike those servers, a badge may
 attach again: the shell starts the Claude app anew with the same badge each
-time, and the new buffer replaces the old one. A reply's label is 0 on
+time, and the new buffer replaces the old one. The Mail app's badge 4
+(`BADGE_MAIL`, ADR-0093) may only attach, ask, read the status and the
+answer: its questions go to the small model with a fixed system prompt,
+without tools and web search, and `ASK` gives it `EAGAIN` while another
+client's answer streams. A reply's label is 0 on
 success or a negative error code.
 
 | Label | Name | Request | Reply |

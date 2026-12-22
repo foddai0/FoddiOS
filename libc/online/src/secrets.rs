@@ -7,7 +7,8 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use foddi_online::wipe;
+
+use crate::wipe;
 
 #[derive(Default)]
 pub struct Secrets(Vec<(u32, String)>);

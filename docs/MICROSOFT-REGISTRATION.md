@@ -1,8 +1,8 @@
-# Registering Calendar with Microsoft
+# Registering Calendar and Mail with Microsoft
 
-Calendar signs in to Microsoft accounts, personal and of companies, with a
-code (ADR-0092). Microsoft wants to know which app is asking, so whoever
-builds FoddiOS registers the app once and gets a client id. The id is given
+Calendar and Mail sign in to Microsoft accounts, personal and of companies,
+with a code (ADR-0092, ADR-0093). Microsoft wants to know which app is asking, so whoever
+builds FoddiOS registers each app once and gets a client id. The id is given
 to the build and is **never committed**. A build without it does not offer
 Microsoft accounts; everything else works the same.
 
@@ -31,8 +31,18 @@ differ from this one.
 5. Before people get a build with the id, the website's privacy notice and
    terms must cover Calendar (`docs/BACKLOG.md`, A10).
 
-**Accounts of a company.** Under the consent policy Microsoft recommends,
-people cannot approve `Calendars.ReadWrite` themselves: an administrator
-approves the app for the organization, in *Enterprise applications*
+**Mail** is a second registration, made in the same way:
+
+- name **FoddiOS Mail**;
+- permissions, delegated: `Mail.ReadWrite`, `Mail.Send` and
+  `offline_access`;
+- the client id is `MAIL_OAUTH_MICROSOFT_ID`;
+- the website's privacy notice and terms must cover Mail before people get a
+  build with the id.
+
+**Accounts of a company.** Under the consent policy Microsoft recommends (as
+read on 2026-12-22), people cannot approve `Calendars.ReadWrite` or
+`Mail.ReadWrite` themselves: an administrator approves the apps for the
+organization, in *Enterprise applications*
 ([consent policies](https://learn.microsoft.com/en-us/entra/identity/enterprise-apps/manage-app-consent-policies)).
 A company can also block the sign-in with a code altogether.

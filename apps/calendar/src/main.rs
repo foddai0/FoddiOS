@@ -22,7 +22,6 @@
 extern crate alloc;
 
 mod dialogs;
-mod secrets;
 mod store;
 mod view;
 mod work;
@@ -36,6 +35,7 @@ use foddi_gfx::fonts::Fonts;
 use foddi_gfx::{Canvas, Rect};
 use foddi_locale::time::{Zone, civil_from_days, days_from_civil, month_days, weekday};
 use foddi_locale::{Lang, tr};
+use foddi_online::secrets::Secrets;
 use foddi_qr::QrCode;
 use libfoddi::display::{
     self, Display, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, key,
@@ -45,7 +45,6 @@ use libfoddi::ipc::{self, Handle};
 use libfoddi::{println, syscall};
 
 use foddi_calendar::form::{self, Drop as List, Form};
-use secrets::Secrets;
 use store::{Account, Cal, Kind, Store};
 use work::{Change, Done, Job, Login};
 
@@ -916,6 +915,29 @@ impl App {
         self.open_form(f);
     }
 
+    /// Shows an event that Mail handed over in the form, as a new one. What
+    /// the user is writing here is not thrown away for it.
+    fn take_incoming(&mut self) -> bool {
+        if self.dialog.is_some() {
+            return false;
+        }
+        let Some(e) = self.store.incoming() else { return false };
+        let Some(calendar) = self.default_calendar() else {
+            self.note = String::from(self.tr("calendar.none_writable"));
+            return true;
+        };
+        println!("calendar: an event from Mail");
+        let mut f = Form::edit(&e, None, calendar, &self.zone);
+        f.editing = None;
+        // How it repeats is kept only as far as the form can say it.
+        if f.repeat == form::Repeat::Other {
+            f.repeat = form::Repeat::Never;
+        }
+        self.go(f.start_day);
+        self.open_form(f);
+        true
+    }
+
     // ---- files ----------------------------------------------------------
 
     fn find_files(&mut self) {
@@ -1503,6 +1525,7 @@ fn main() -> i32 {
         app.store.save();
     }
     app.recompute();
+    app.take_incoming();
     let draw = |app: &mut App, win: &mut display::Surface| {
         let (w, h) = (app.w, app.h);
         let mut c = Canvas::new(win.pixels(), w, h, w as usize);
@@ -1545,6 +1568,7 @@ fn main() -> i32 {
         if bits & CLOCK != 0 {
             let _ = ipc::notify_after(d.notification, CLOCK, CLOCK_MS);
             app.tick();
+            app.take_incoming();
             dirty = true;
         }
         while let Some(r) = work::result() {
@@ -1564,6 +1588,10 @@ fn main() -> i32 {
                     draw(&mut app, &mut win);
                     let _ = d.resized(&mut win);
                 }
+                continue;
+            }
+            if e.is(EventKind::Focus) {
+                dirty |= e.code == 1 && app.take_incoming();
                 continue;
             }
             if e.is(EventKind::AppearanceChanged) {

@@ -352,6 +352,14 @@ fn main() -> i32 {
     let shell_apps =
         ipc::cap_mint(shell_ep, rights::SEND | rights::GRANT, libfoddi::shell::BADGE_APPS)
             .expect("init: mint");
+    // Mail may open Calendar, and ask Claude questions that come without
+    // any tool: a message is text from a stranger.
+    let shell_mail =
+        ipc::cap_mint(shell_ep, rights::SEND | rights::GRANT, libfoddi::shell::BADGE_MAIL)
+            .expect("init: mint");
+    let claude_mail =
+        ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, libfoddi::claude::BADGE_MAIL)
+            .expect("init: mint");
 
     // The second Windows demo gets its path in a memory object.
     const MISSING_EXE: &[u8] = b"/boot/missing.exe";
@@ -774,6 +782,9 @@ fn main() -> i32 {
                 // The sound server, unbadged: the shell mints a badge for
                 // each Windows program it starts (ADR-0083).
                 Grant::only(audiod_ep, rights::SEND | rights::GRANT),
+                // Both passed on to Mail.
+                Grant::all(claude_mail),
+                Grant::all(shell_mail),
             ],
             [slot, 0, 0, 0],
             true,

@@ -76,7 +76,7 @@ impl Online {
     }
 
     /// The TLS settings for `host`.
-    fn config<'a>(host: &'a str, test: bool, alpn: Option<&'a [u8]>) -> Config<'a> {
+    pub fn config<'a>(host: &'a str, test: bool, alpn: Option<&'a [u8]>) -> Config<'a> {
         Config {
             host,
             now: (syscall::time_now_ms() / 1000) as i64,
@@ -87,7 +87,8 @@ impl Online {
         }
     }
 
-    fn connect(&mut self, host: &str, port: u16) -> Result<(Tcp<'_>, &mut Buffers), Error> {
+    /// A connection to `host`, and the buffers for TLS over it.
+    pub fn connect(&mut self, host: &str, port: u16) -> Result<(Tcp<'_>, &mut Buffers), Error> {
         if self.net.is_none() {
             self.net = Some(Net::connect(self.server, self.buffer).map_err(|_| Error::Offline)?);
         }

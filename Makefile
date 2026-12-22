@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -85,9 +85,10 @@ RELEASE ?=
 -include cloud-registrations.mk
 export BACKUP_OAUTH_DROPBOX_ID BACKUP_OAUTH_GOOGLE_ID BACKUP_OAUTH_GOOGLE_SECRET BACKUP_OAUTH_MICROSOFT_ID
 
-# The id Calendar signs in to Microsoft accounts with; it is never committed
-# (docs/MICROSOFT-REGISTRATION.md). A build without it does not offer them.
-export CALENDAR_OAUTH_MICROSOFT_ID
+# The ids Calendar and Mail sign in to Microsoft accounts with, one each; they
+# are never committed (docs/MICROSOFT-REGISTRATION.md). An app built without
+# its id does not offer them.
+export CALENDAR_OAUTH_MICROSOFT_ID MAIL_OAUTH_MICROSOFT_ID
 
 userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
@@ -875,6 +876,33 @@ CALENDAR_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell
   dump:build/screen-calendar-week-$$fw.ppm n wait:1 type:Cena_con_Anna ret until:calendar:_event_saved wait:1 \
   m until:calendar:_view_Month wait:1 dump:build/screen-calendar-$$fw.ppm
 
+# Mail (A10, ADR-0093), on a disk that sends it to the stand-in services of
+# tools/mail_standin.py. Mail (content at 16,80) connects a mailbox with IMAP
+# and SMTP and a Microsoft one with a code, shows a message that is only
+# HTML, saves an attachment, answers with it and with a hidden receiver, and
+# asks the stand-in for Claude to find the event in a message; Calendar gets
+# it, and the one of an invitation, in its form. Then a search, an answer
+# from the Microsoft account, a message to the trash and a draft. The host
+# checks what the servers got and that no password or token is on the disk.
+MAIL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  until:shell:_desktop_ready wait:1 app:mail until:mail:_ready wait:2 dump:build/screen-mail-empty-$$fw.ppm \
+  move:-2000,-2000 move:860,508 press release wait:2 type:Anna_Serra tab type:anna@foddios.test wait:1 ret wait:2 \
+  type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:listed wait:2 \
+  move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 move:541,527 press release until:mail:_a_sign-in_code wait:1 \
+  dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
+  move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \
+  move:-2000,-2000 move:400,304 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:835,263 press release until:mail:_attachment_saved wait:1 \
+  r wait:2 type:Grazie,_bella_foto. wait:1 move:-2000,-2000 move:227,659 press release wait:3 move:-2000,-2000 move:500,294 press release wait:2 \
+  move:-2000,-2000 move:500,260 press release until:mail:_a_file_is_attached wait:1 move:-2000,-2000 move:820,257 press release wait:1 type:marco@foddios.test wait:2 \
+  dump:build/screen-mail-write-$$fw.ppm move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 \
+  move:-2000,-2000 move:400,172 press release until:mail:_message_shown wait:1 dump:build/screen-mail-$$fw.ppm move:-2000,-2000 move:1052,109 press release wait:2 \
+  ret until:calendar:_an_event_from_Mail until:calendar:_ready wait:2 dump:build/screen-mail-event-$$fw.ppm ret until:calendar:_event_saved wait:1 \
+  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
+  ret until:calendar:_event_saved wait:1 app:mail wait:1 move:-2000,-2000 move:400,109 press release type:pacco ret until:mail:_account_1:_1_messages wait:2 \
+  esc until:account_2:_2_messages wait:2 move:-2000,-2000 move:400,238 press release until:mail:_message_shown wait:1 r wait:2 type:Ricevuto. wait:1 \
+  move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
+  move:-2000,-2000 move:131,109 press release wait:2 type:marco@foddios.test tab tab tab type:Pranzo tab type:Domani. wait:1 esc wait:2 ret until:mail:_draft_kept
+
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
@@ -1481,6 +1509,20 @@ test-boot: test-deps
 	      "calendar: event saved" "calendar: view Month" || exit 1; \
 	  tools/check-calendar.sh build/disk-calendar-$$fw.img build/calendar-test-server.log "$$calpw" || exit 1; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 has=16a34a has=0ea5e9 || exit 1; \
+	  cp $(DISK) build/disk-mail-$$fw.img; mmd -i build/disk-mail-$$fw.img ::/FoddiOS; \
+	  mailpw="$$(python3 -c 'import secrets; print("".join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(12)))')"; \
+	  printf '%s' "$$mailpw" > build/mail-test-password; \
+	  : > build/mail-test-server.log; \
+	  printf 'auto=0\nzone=Europe/Rome\n' | mcopy -i build/disk-mail-$$fw.img - ::/FoddiOS/time.conf; \
+	  printf 'foddios-test-key-not-real' | mcopy -i build/disk-mail-$$fw.img - ::/FoddiOS/claude-key; \
+	  for m in mail calendar claude; do echo stand-in | mcopy -i build/disk-mail-$$fw.img - ::/$$m-test-server; done; \
+	  QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=3 QEMU_NET=1 QEMU_DISK=build/disk-mail-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(MAIL_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (0 accounts, test servers)" "mail: account 1 connected, 7 folders" "mail: a sign-in code is shown" \
+	      "mail: account 2 connected, 6 folders" "mail: attachment saved, 228 bytes" "mail: a file is attached" "mail: message sent" \
+	      "mail: asking Claude for an event" "claude-d: usage chat claude-haiku-5-5" "mail: event handed to Calendar" "calendar: an event from Mail" \
+	      "calendar: event saved" "mail: account 1: 1 messages of 1 listed" "mail: draft kept" || exit 1; \
+	  tools/check-mail.sh build/disk-mail-$$fw.img build/mail-test-server.log "$$mailpw" || exit 1; \
+	  python3 tools/check-screen.py build/screen-mail-$$fw.ppm has=6383c6 || exit 1; \
 	  tools/qemu-test.sh build/test/reboottest.iso $$fw off "[kernel] restarting (ACPI reset register)" || exit 1; \
 	  cp $(DISK) build/disk-sata-$$fw.img; mmd -i build/disk-sata-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-sata-$$fw.img - ::/FoddiOS/sharing; rm -f build/scratch-$$fw.img build/scratch2-$$fw.img; \
 	  : > build/remote-check.flag; mcopy -o -i build/disk-sata-$$fw.img build/remote-check.flag ::/FoddiOS/remote-check || exit 1; \

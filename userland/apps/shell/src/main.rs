@@ -91,6 +91,9 @@ pub const NVGPU: ipc::Handle = 18;
 /// settings (ADR-0090) and mints a badge for each Windows program and for
 /// Settings.
 pub const AUDIO: ipc::Handle = 19;
+/// claude-d and the shell itself with Mail's badges, passed on to Mail.
+pub const CLAUDE_MAIL: ipc::Handle = 20;
+pub const SHELL_MAIL: ipc::Handle = 21;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

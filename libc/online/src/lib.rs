@@ -10,6 +10,7 @@ extern crate alloc;
 #[cfg(feature = "system")]
 pub mod net;
 pub mod oauth;
+pub mod secrets;
 #[cfg(feature = "system")]
 pub mod worker;
 pub mod xml;

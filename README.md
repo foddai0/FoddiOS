@@ -169,6 +169,28 @@ calendars are not written to it. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
 [account.live.com](https://account.live.com/consent/Manage) or, for a work
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
+The Mail app contacts only the mail services you add, over an encrypted
+connection, when it opens, every 5 minutes while it is open and when you
+use it. For Microsoft accounts these are login.microsoftonline.com and
+graph.microsoft.com; for Gmail, iCloud, Yahoo, Fastmail and Libero their
+published IMAP and SMTP servers (listed in
+[outbound-hosts.txt](tools/respect/outbound-hosts.txt)); for the others the
+servers you confirm when you add the account. Your service gets your
+sign-in, what you write and search for, the changes you make to your messages
+and your internet address, under its own privacy policy. It delivers what you
+send to the receivers, and may add your internet address to the message.
+FoddiOS loads nothing from the internet that a message points to and answers
+no read receipts. Messages are not written to your disk, except the
+attachments you save and the events you make out of a message, which Calendar
+keeps there. Your accounts' names, addresses and servers are kept on the disk,
+not encrypted; passwords and sign-in tokens are not written to it. If you
+choose "Ask Claude" to make an event out of a message, and only then, the
+subject, the date and the text of that one message (up to its first 6,000
+bytes) are sent to Anthropic, a US company, with your API key, under your
+agreement with Anthropic and its privacy policy. They can hold personal data
+of the person who wrote the message and of others: do not send messages you
+may not share, such as confidential ones from work. The permission of a
+Microsoft account is withdrawn as for Calendar.
 If you download a model in the Local models app, FoddiOS fetches it from the
 publisher's repository on Hugging Face (huggingface.co, a US company, and its
 storage servers). Like any web request, Hugging Face sees your internet
@@ -226,10 +248,10 @@ Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
 LLC. OneDrive is a trademark of the Microsoft group of companies.
 
 Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
-Apple and iCloud are trademarks of Apple Inc. Google Calendar is a trademark
-of Google LLC. Fastmail and Nextcloud are trademarks of their owners. FoddiOS
-is not affiliated with or endorsed by them and names them only to say which
-calendars it can connect to.
+Apple and iCloud are trademarks of Apple Inc. Google Calendar and Gmail are
+trademarks of Google LLC. Fastmail, Libero, Nextcloud and Yahoo are trademarks
+of their owners. FoddiOS is not affiliated with or endorsed by them and names
+them only to say which calendars and mailboxes it can connect to.
 
 ## Disclaimer
 
