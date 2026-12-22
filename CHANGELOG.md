@@ -128,7 +128,9 @@ release moves it under its version when `develop` is merged into `main`.
   test's journal check allow for slow emulated disks, and the registry
   test program waits up to two minutes for its child process. The test
   guest of the virtual machine tests tries a ping for 15 seconds, not 5,
-  and the USB boot may last eight minutes.
+  answers its neighbour for 20 seconds after the neighbour's first ping,
+  and the USB boot may last eight minutes; the Task Manager screenshot
+  waits three seconds after the filter is typed.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek

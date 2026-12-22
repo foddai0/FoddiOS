@@ -562,8 +562,11 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
     net.wait(5 * SECOND, |_, _| None::<()>);
     if peer != 0 && !net.peer_pinged {
         net.wait(60 * SECOND, |net, _| net.peer_pinged.then_some(()));
-        // Let its last pings be answered too.
-        net.wait(2 * SECOND, |_, _| None::<()>);
+    }
+    if peer != 0 {
+        // Keep answering: on a loaded machine the reply to the peer's first
+        // ping can arrive after it gave up on that one, and it tries again.
+        net.wait(20 * SECOND, |_, _| None::<()>);
     }
     smp::run();
     println!("guest: done");
