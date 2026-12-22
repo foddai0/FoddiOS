@@ -12,6 +12,8 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+mod fuzz;
 mod picture;
 
 use alloc::boxed::Box;
@@ -112,6 +114,14 @@ pub struct Screen {
     last: u32,
 }
 
+/// True if `screens` have sides a screen may have and together no more
+/// pixels than `asked`.
+fn screens_fit(screens: &[foddi_frd::control::Screen], asked: u64) -> bool {
+    let side = |v: u16| (1..=foddi_frd::layout::MAX_SIDE).contains(&v);
+    screens.iter().all(|s| side(s.w) && side(s.h))
+        && screens.iter().map(|s| s.w as u64 * s.h as u64).sum::<u64>() <= asked
+}
+
 /// A connection to a FoddiOS machine.
 pub struct Client<T: Transport> {
     tls: foddi_tls::tls::Client<'static, T>,
@@ -120,6 +130,9 @@ pub struct Client<T: Transport> {
     pub features: u32,
     layout_id: u8,
     screens: Vec<Screen>,
+    /// The pixels of the monitors last sent: the server's screens may
+    /// not have more, whatever it says.
+    asked_pixels: u64,
     /// The message being received.
     message: Vec<u8>,
     out: Vec<u8>,
@@ -164,6 +177,7 @@ impl<T: Transport> Client<T> {
             features: 0,
             layout_id: 0,
             screens: Vec::new(),
+            asked_pixels: 0,
             message: Vec::new(),
             out: vec![0; 2048],
             clip_out: Vec::new(),
@@ -231,6 +245,7 @@ impl<T: Transport> Client<T> {
         }
         let mut list = [Monitor::default(); foddi_frd::MAX_MONITORS];
         list[..monitors.len()].copy_from_slice(monitors);
+        self.asked_pixels = monitors.iter().map(|m| m.w as u64 * m.h as u64).sum();
         self.control(&Control::Monitors { list, count: monitors.len() })
     }
 
@@ -332,6 +347,11 @@ impl<T: Transport> Client<T> {
                 Ok(Event::None)
             }
             Some(Control::Screens { layout_id, list, count }) => {
+                // The pictures are memory of this computer: a server
+                // cannot make them larger than the monitors it was given.
+                if !screens_fit(&list[..count], self.asked_pixels) {
+                    return Err(Error::Protocol("screens larger than the monitors"));
+                }
                 self.layout_id = layout_id;
                 self.screens.clear();
                 for place in &list[..count] {

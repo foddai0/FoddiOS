@@ -128,7 +128,14 @@ reserved for it).
 
 A side that has sent nothing for 10 seconds sends a `PING`; a side that
 has received nothing for 30 seconds may end the connection (`BYE` with
-reason 4). Before `SCREENS` the server allows two minutes in all.
+reason 4). Before `SCREENS` the server allows two minutes in all, and 15
+seconds until `HELLO`. The server has one place: a connection that has
+not signed in after 5 seconds gives way (is closed without a word) when
+another one arrives, so that a connection without a password cannot hold
+the place for long (reconnecting can still compete with a real client);
+a session is never given up this way. A client limits its own memory
+too: it refuses `SCREENS` with a side over 7680 or with more pixels in
+all than the monitors it sent.
 
 `MONITORS` may be sent again at any time: the server finishes the frame
 it is sending, then answers with a new `SCREENS` carrying the next

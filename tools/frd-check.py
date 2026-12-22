@@ -48,6 +48,9 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   switch file as arguments): the desktop, parked while nobody is
   connected, comes to a remote session twice, and keys typed at the
   machine do not reach it;
+- a connection that does not sign in gives way to the next one, and
+  FRD_FUZZ_SECONDS (default 20) of random and damaged messages, before
+  and after sign-in, leave the server running and usable;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
   record and refuses a server with another fingerprint.
@@ -60,6 +63,7 @@ import hashlib
 import http.client
 import math
 import os
+import random
 import re
 import socket
 import ssl
@@ -663,6 +667,109 @@ def lossy_tiles(log, port, password):
     )
 
 
+def fuzz_server(log, port, password, seconds):
+    """Day 18: the server must outlast anything a client sends. First a
+    connection that says HELLO and then nothing: after a few seconds it
+    gives way to the next one instead of keeping the only place. Then
+    `seconds` of connections that send random and damaged messages before
+    HELLO, before signing in and in a session. At the end the server
+    program is still the same one and a client signs in as usual."""
+    idle = connect_when_free(port)
+    idle.send(CONTROL, HELLO, hello(b"idle"))
+    idle.expect(CONTROL, WELCOME)
+    time.sleep(7)
+    c = connect_when_free(port, tries=3)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    wait_log(log, rb"remoted: 10\.0\.2\.2: not signed in, gives way to 10\.0\.2\.2", 20)
+    check(idle.recv(20) is None, "the idle connection was kept beside the new one")
+    idle.close()
+    leave(c)
+    print("frd-check: a connection that does not sign in gives way to the next one")
+
+    rng = random.Random(int(os.environ.get("FRD_FUZZ_SEED", "1")))
+    noise = lambda n: bytes(rng.randrange(256) for _ in range(n))
+    # Valid bodies to damage: (channel, kind, body).
+    valid = [
+        (CONTROL, MONITORS, monitors([(0, 0, 800, 600, True), (800, 0, 800, 600, False)])),
+        (CONTROL, KEYBOARD, b"it\0\0"),
+        (CONTROL, PING, struct.pack("<Q", 1)),
+        (CONTROL, HELLO, hello()),
+        (INPUT, KEY, struct.pack("<HBB", 4, 1, 0)),
+        (INPUT, POINTER, struct.pack("<BBHH6x", 0, 0, 10, 10)),
+        (INPUT, TEXT, "così".encode()),
+        (CLIPBOARD, OFFER, struct.pack("<II", 7, 1)),
+        (CLIPBOARD, 2, struct.pack("<II", 7, 1)),
+        (CLIPBOARD, 3, struct.pack("<IIII", 7, 1, 5, 0) + b"hello"),
+        (SCREEN, 4, struct.pack("<II", 1, 0)),
+    ]
+    end = time.time() + seconds
+    connections = messages = 0
+    while time.time() < end:
+        try:
+            c = connect_when_free(port, tries=20)
+            stage = rng.randrange(3)
+            if stage >= 1:
+                c.send(CONTROL, HELLO, hello(b"fuzz"))
+                c.expect(CONTROL, WELCOME)
+            if stage == 2:
+                check(signed_in(c, b"test", password)[0] == 0, "could not sign in for the fuzz run")
+                c.send(CONTROL, MONITORS, monitors([(0, 0, 640, 480, True)]))
+                c.expect(CONTROL, SCREENS)
+            for _ in range(rng.randrange(1, 40)):
+                how = rng.randrange(6)
+                channel, kind, body = rng.choice(valid)
+                if how == 0:
+                    # Any channel and kind, except a sign-in: wrong passwords
+                    # would pause sign-in for the checks that follow.
+                    channel, kind, body = rng.randrange(256), rng.randrange(256), noise(rng.randrange(300))
+                    if (channel, kind) == (CONTROL, SIGN_IN):
+                        kind = PING
+                elif how == 1 and body:
+                    body = bytearray(body)
+                    body[rng.randrange(len(body))] ^= 1 << rng.randrange(8)
+                elif how == 2:
+                    body = body[: rng.randrange(len(body) + 1)] + noise(rng.randrange(4))
+                elif how == 3:
+                    # A length far beyond what follows.
+                    c.tls.sendall(struct.pack("<BBI", kind, channel, rng.choice([4097, 65536, 1 << 31, 0xFFFFFFFF])) + noise(8))
+                    messages += 1
+                    continue
+                elif how == 4:
+                    c.tls.sendall(noise(rng.randrange(1, 64)))
+                    messages += 1
+                    continue
+                c.send(channel, kind, bytes(body))
+                messages += 1
+            # What the server answers, a goodbye included, is not looked at.
+            c.tls.settimeout(0.3)
+            try:
+                while c.tls.recv(65536):
+                    pass
+            except (OSError, ssl.SSLError):
+                pass
+            c.close()
+        except (OSError, ssl.SSLError, Failed):
+            pass
+        connections += 1
+    with open(log, "rb") as f:
+        text = f.read()
+    check(len(re.findall(rb"init: started remoted \(pid", text)) == 1, "the server program was started again")
+    check(not re.search(rb"\[kernel\] process \d+ \(remoted\)", text), "the server program ended")
+    c = connect_when_free(port, tries=20)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    result = signed_in(c, b"test", password)
+    check(result[0] == 0, f"after the fuzz run sign-in answers {result}")
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 640, 480, True)]))
+    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+    s = Session(c, layout_id, screens)
+    x = s.screens[0]
+    s.until(lambda: x.covered == x.tiles() and x.frame is None, "a whole screen after the fuzz run", 120)
+    leave(c)
+    print(f"frd-check: {messages} random and damaged messages on {connections} connections; the server went on")
+
+
 class Panel:
     """The web panel, signed in as the administrator."""
 
@@ -1175,6 +1282,8 @@ def run(log, port, switch, prefix, first):
         done = subprocess.run(app, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=420)
         sys.stdout.write(done.stdout.decode(errors="replace"))
         check(done.returncode == 0, "the Remote app's check failed")
+
+    fuzz_server(log, port, password, float(os.environ.get("FRD_FUZZ_SECONDS", "20")))
 
     admin = os.environ.get("FODDIOS_TEST_PASSWORD")
     web = os.environ.get("FRD_PANEL_PORT")

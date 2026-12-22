@@ -63,6 +63,21 @@ const SERVER_NAME: &str = "FoddiOS";
 /// Bytes received and not yet handled; the largest message a client sends
 /// is well below this.
 const IN_SIZE: usize = 4096;
+/// The largest body of a message a client may send: every cap below fits,
+/// which the build checks.
+const BODY_SIZE: usize = clipboard::DATA_HEADER + clipboard::PIECE;
+const _: () = {
+    let mut kind = 0u8;
+    loop {
+        assert!(control::cap(kind) <= BODY_SIZE && input::cap(kind) <= BODY_SIZE);
+        assert!(clipboard::cap(kind) <= BODY_SIZE);
+        if kind == u8::MAX {
+            break;
+        }
+        kind += 1;
+    }
+    assert!(screen::cap(screen::ACK) <= BODY_SIZE && HEADER + BODY_SIZE <= IN_SIZE);
+};
 /// Control messages waiting to leave.
 const CTL_SIZE: usize = 4096;
 /// Picture messages waiting to leave: a few raw tiles.
@@ -74,6 +89,13 @@ const FRAME_MS: u64 = 15;
 /// A client that has not signed in and told its monitors after this long
 /// is dropped.
 const SIGN_IN_MS: u64 = 120_000;
+/// A connection that has not even said `HELLO` (the TLS handshake and one
+/// message) after this long is dropped...
+const HELLO_MS: u64 = 15_000;
+/// ...and one that has not signed in yet gives way to a new connection
+/// once it is this old: there is one place, and whoever holds it without
+/// signing in must not keep everybody else out for two minutes.
+const GIVE_WAY_MS: u64 = 5_000;
 /// A `PING` leaves when nothing was sent for this long...
 const PING_MS: u64 = 10_000;
 /// ...and a client that was silent for this long is gone.
@@ -734,7 +756,7 @@ impl Server {
             if s.in_len < HEADER + length {
                 return true;
             }
-            let mut body = [0u8; clipboard::DATA_HEADER + clipboard::PIECE];
+            let mut body = [0u8; BODY_SIZE];
             body[..length].copy_from_slice(&s.inbuf[HEADER..HEADER + length]);
             s.consume(HEADER + length);
             let ok = match h.channel {
@@ -1518,6 +1540,11 @@ fn serve(server: &mut Server, s: &mut Session, t: &mut Tls) -> Stopped {
                         Err(_) => used = server.end(s, t),
                     }
                 }
+                let waiting = s.phase != Phase::Active && s.phase != Phase::Monitors;
+                if used && waiting && uptime_ms().saturating_sub(s.started) > GIVE_WAY_MS {
+                    println!("remoted: {}: not signed in, gives way to {peer}", s.peer);
+                    used = server.end(s, t);
+                }
                 if used {
                     // One session at a time; the sign-in work answers
                     // "in use" properly.
@@ -1578,6 +1605,10 @@ fn serve(server: &mut Server, s: &mut Session, t: &mut Tls) -> Stopped {
             // Whatever was queued, also a goodbye, goes out now.
             let flushed = server.flush(s, t);
             alive = alive && flushed;
+        }
+        if alive && s.phase == Phase::Hello && now.saturating_sub(s.started) > HELLO_MS {
+            println!("remoted: {}: no HELLO in time, closing", s.peer);
+            alive = false;
         }
         if alive && s.phase != Phase::Active && now.saturating_sub(s.started) > SIGN_IN_MS {
             println!("remoted: {}: not signed in in time, closing", s.peer);

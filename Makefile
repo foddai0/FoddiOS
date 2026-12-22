@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
+.PHONY: fuzz-frd force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
 
 all: iso
 
@@ -969,6 +969,17 @@ remote-client:
 # The host-side unit tests of the libc crates.
 test-host: $(LLM_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
+
+# A long fuzz run of FoddiOS Remote Desktop's parsers, decoders and the
+# client's picture (ADR-0063, day 18; libc/frd/tests/fuzz.rs,
+# clients/core/src/fuzz.rs), with overflow checks on: every target for
+# FUZZ_SECONDS (default an hour; the targets of a crate run side by side).
+# `make test-host` runs the same targets for a moment each.
+FUZZ_SECONDS ?= 3600
+FUZZ_SEED ?= 1
+fuzz-frd:
+	cd libc/frd && FRD_FUZZ_MS=$$(( $(FUZZ_SECONDS) * 1000 )) FRD_FUZZ_SEED=$(FUZZ_SEED) cargo test --test fuzz --target-dir ../../build/host-target -- --nocapture
+	cd clients/core && FRD_FUZZ_MS=$$(( $(FUZZ_SECONDS) * 1000 )) FRD_FUZZ_SEED=$(FUZZ_SEED) cargo test --target-dir ../../build/host-target fuzz -- --nocapture
 
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 # The desktop boot may last 720 s at most: without KVM the local model

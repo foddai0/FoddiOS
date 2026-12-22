@@ -56,6 +56,10 @@ const KNOWN_MAX: usize = 8 * 1024;
 /// How long the session waits for the network before it looks at the
 /// keyboard and the pointer again.
 const WAIT_MS: u64 = 10;
+/// The other computer sends something at least every ten seconds (a
+/// `PING` when nothing else): after this long without a word the
+/// connection is taken for lost.
+const SILENT_MS: u64 = 30_000;
 /// How often the local clipboard is looked at.
 const CLIP_MS: u64 = 250;
 /// The most clipboard text passed on (the protocol's limit).
@@ -379,6 +383,8 @@ struct Session {
     clip_seq: u64,
     clip_at: u64,
     frames: u64,
+    /// When the other computer was last heard.
+    heard: u64,
 }
 
 /// Why connecting did not get to a session.
@@ -453,6 +459,7 @@ fn connect(app: &App, disk: &mut Option<Mount>) -> Result<Session, Refused> {
         clip_seq: 0,
         clip_at: 0,
         frames: 0,
+        heard: syscall::uptime_ms(),
     })
 }
 
@@ -617,6 +624,7 @@ fn main() -> i32 {
                     && (s.client.waiting() || (steps == 0 && readable & 1 << s.socket != 0))
                 {
                     steps += 1;
+                    s.heard = syscall::uptime_ms();
                     match s.client.step() {
                         Ok(Event::Frame { screen: 0, changed }) => {
                             if s.frames == 0 {
@@ -653,6 +661,10 @@ fn main() -> i32 {
                 }
                 while let Some(e) = d.next_event() {
                     events.push(e);
+                }
+                if ended.is_none() && syscall::uptime_ms().saturating_sub(s.heard) > SILENT_MS {
+                    println!("remote: nothing heard for {} s", SILENT_MS / 1000);
+                    ended = Some(("remote.error.closed", 0));
                 }
                 if ended.is_none() && s.clipboard(&d, syscall::uptime_ms()).is_err() {
                     ended = Some(("remote.error.closed", 0));

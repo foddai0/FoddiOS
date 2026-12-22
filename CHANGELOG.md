@@ -9,6 +9,21 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, hardening (ADR-0063, day 18): fuzz tests for
+  every parser and decoder of the protocol (`libc/frd/tests/fuzz.rs`; not
+  the TLS layer below) and
+  for the picture a client builds (`clients/core/src/fuzz.rs`), a moment
+  each in `make test-host` and as long as wanted with `make fuzz-frd`
+  (overflow checks on); the boot test sends 20 seconds of random and
+  damaged messages to the running server, before and after sign-in. No
+  panic in the fuzz runs so far; this is testing, not a security audit.
+  Fixed on the way: a client no longer
+  lets a server make its pictures larger than the monitors it sent (a
+  server could ask for gigabytes); a connection that does not sign in
+  no longer keeps the server's one place for two minutes (it gives way
+  to the next after 5 s, and must say `HELLO` within 15 s); the Remote
+  app takes a connection for lost after 30 s of silence; the server's
+  message caps are checked against its buffer when it is built.
 - FoddiOS Remote Desktop, a server without a monitor (ADR-0063, day 17):
   the `server` boot entry now runs the desktop too, for remote sessions
   only. It waits on a parked screen that nobody sees, goes to the
