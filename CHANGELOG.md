@@ -65,6 +65,7 @@ release moves it under its version when `develop` is merged into `main`.
 - Direct3D 11 drawing (ADR-0090): vertex and pixel shaders in DXBC bytecode run by an interpreter, input layouts, blend, depth and rasterizer states, and a software rasterizer for triangles with depth testing and blending.
 - Direct3D 11 textures (ADR-0091): shaders sample textures with point and linear filtering, mip levels, address modes and comparison; `ld` and `resinfo`; instanced drawing.
 - Direct2D (ADR-0092): render targets on DXGI surfaces and windows, solid and gradient brushes, rectangle, ellipse, path and transformed geometries, strokes with dashes, anti-aliased fills, transforms, clips, bitmaps and geometry queries.
+- DirectWrite, part 1 (ADR-0093): the system fonts (Geist and Geist Mono) with their families, faces, names and metrics, glyph indices and metrics, font files and loaders, rendering parameters and text formats.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function

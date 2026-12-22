@@ -196,3 +196,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 
 ## Direct3D 11 (from the legal review of day 33)
 - When Direct3D or Google Chrome first appears in user-facing text, add to README's trademark notes: "DirectX, Direct2D, Direct3D, DirectWrite and HLSL are trademarks of the Microsoft group of companies. Google Chrome and Chromium are trademarks of Google LLC."
+
+## Fonts (from the legal review of day 36)
+- When the bundled Geist faces are next regenerated, refresh `assets/fonts/OFL.txt` to upstream's current header ("Copyright 2026 The Geist Project Authors") and the `COPYRIGHT` string in `winrun/src/api/dwrite.rs` with it.

@@ -219,6 +219,11 @@ pub fn match_face(height: i32, weight: u32, fixed: bool) -> usize {
     best.1
 }
 
+/// The FFNT data of bundled face `i` (for DirectWrite's font files).
+pub fn face_data(i: usize) -> &'static [u8] {
+    FACES[i.min(FACES.len() - 1)].0
+}
+
 /// The weight and pitch of bundled face `i`, and how many there are.
 pub fn face_style(i: usize) -> Option<(u32, bool)> {
     FACES.get(i).map(|f| (f.1, f.2))

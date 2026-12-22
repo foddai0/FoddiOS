@@ -200,6 +200,8 @@ macro_rules! float_results {
     };
 }
 
+pub(super) use {float_args, float_results};
+
 float_args! {
     winrun_d2d_make_rotate => make_rotate, 1;
     winrun_d2d_make_skew => make_skew, 3;

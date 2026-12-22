@@ -25,6 +25,7 @@ pub mod d3d11res;
 pub mod d3d11state;
 pub mod d3d11tex;
 pub mod dwm;
+pub mod dwrite;
 pub mod dxbc;
 pub mod dxgi;
 pub mod envapi;
@@ -123,6 +124,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "dxgi.dll", lookup: dxgi::lookup },
     Dll { name: "d3d11.dll", lookup: d3d11::lookup },
     Dll { name: "d2d1.dll", lookup: d2d1::lookup },
+    Dll { name: "dwrite.dll", lookup: dwrite::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in

@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -308,6 +308,11 @@ build/win/d3d11draw.exe: userland/win/fixtures/mingw/d3d11draw.c build/win/d3d11
 build/win/d2d.exe: userland/win/fixtures/mingw/d2d.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ld2d1 -ld3d11 -luuid -lgdi32
+
+# DirectWrite, part 1: fonts, metrics, font files, text formats (ADR-0093).
+build/win/dwrite.exe: userland/win/fixtures/mingw/dwrite.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -luuid
 
 # Direct3D 11 textures and instancing (ADR-0091).
 build/win/d3d11tex_shaders.h: userland/win/fixtures/mingw/d3d11tex.dxasm tools/dxbcasm.py
@@ -1390,8 +1395,16 @@ test-boot-desktop: test-deps
 	      "d2d.exe: d2d.exe: bitmaps: 2x2 stretched to 32x32, nearest neighbour" \
 	      "d2d.exe: d2d.exe: drawing state: errors and tags reported by EndDraw" \
 	      "d2d.exe: d2d.exe: window target: rounded rectangle shown in the client area" \
-	      "d2d.exe: d2d.exe: All Direct2D checks passed" "winrun: d2d.exe exited with code 77" || exit 1; \
-	  ! grep -aq "d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "d2d.exe: d2d.exe: All Direct2D checks passed" "winrun: d2d.exe exited with code 77" \
+	      "dwrite.exe: dwrite.exe: families: Geist (Regular 400, Medium 500, SemiBold 600), Geist Mono (Regular 400)" \
+	      "dwrite.exe: dwrite.exe: matching: 700 gives 600, 300 gives 400, 450 gives 500, italic is oblique" \
+	      "dwrite.exe: dwrite.exe: Geist Regular: 1024 units per em, ascent 1088, descent 320, cap height 768, x-height 576" \
+	      "dwrite.exe: dwrite.exe: glyph metrics: A advance 684 units, 11 pixels at 16 px; e grave and euro present, CJK missing" \
+	      "dwrite.exe: dwrite.exe: Geist Mono: i and W advance alike" \
+	      "dwrite.exe: dwrite.exe: font files: bundled bitmap, OpenType CFF by path, TrueType through a loader" \
+	      "dwrite.exe: dwrite.exe: text format: Geist 14 it-it, tab 56, uniform spacing 20/16, rendering parameters" \
+	      "dwrite.exe: dwrite.exe: All DirectWrite checks passed" "winrun: dwrite.exe exited with code 78" || exit 1; \
+	  ! grep -aq "dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
