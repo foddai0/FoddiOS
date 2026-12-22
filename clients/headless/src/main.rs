@@ -169,7 +169,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Event::Bye(reason) => {
                 return Err(format!("the server ended the session (reason {reason})"));
             }
-            Event::None => {}
+            Event::None | Event::Clipboard => {}
         }
     }
 

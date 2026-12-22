@@ -29,6 +29,7 @@ Waits for remoted in the serial log, then through the QEMU port forward on
 - a new monitor list during the session gives a new layout, five times
   (a monitor removed, added, another resolution, one window, another
   primary), and the window on the removed screen comes back;
+- clipboard text from the client to FoddiOS, and back to a new session;
 - a second sign-in with another layout;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
@@ -49,14 +50,16 @@ import subprocess
 import time
 import zlib
 
-CONTROL, INPUT = 0, 1
+CONTROL, INPUT, CLIPBOARD = 0, 1, 3
+OFFER, REQUEST, DATA = 1, 2, 3
+PIECE = 1008
 SCREEN = 16
 HELLO, WELCOME, SIGN_IN, SIGNED_IN, MONITORS, SCREENS, PING, PONG, BYE = range(1, 10)
 KEY, TEXT, POINTER, WHEEL, RELEASE_ALL = range(1, 6)
 KEYBOARD = 10
 FRAME, PART, DONE, ACK = range(1, 5)
 RAW, FILL, PALETTE, COMPRESSED, COPY = 0, 1, 2, 3, 4
-FEATURES = 7  # palette tiles, compressed tiles, copies
+FEATURES = 7 | 32  # palette tiles, compressed tiles, copies, clipboard text
 TILE = 64
 
 
@@ -307,6 +310,7 @@ class Session:
         self.screens = [Screen(w, h) for _, _, _, w, h in screens]
         self.ack = True
         self.unacked = [[] for _ in screens]
+        self.clips = []
 
     def step(self, limit):
         """Handles one message; False on a timeout."""
@@ -324,6 +328,9 @@ class Session:
                 self.c.send(CONTROL, PONG, body)
             elif kind == BYE:
                 raise Failed(f"the server said goodbye: {body!r}")
+            return True
+        if channel == CLIPBOARD:
+            self.clips.append((kind, body))
             return True
         check(SCREEN <= channel < SCREEN + len(self.screens), f"message on channel {channel}")
         n = channel - SCREEN
@@ -356,6 +363,17 @@ class Session:
         end = time.time() + limit
         while not done():
             check(time.time() < end, f"timed out: {what}")
+            self.step(1)
+
+    def clip(self, kind, limit=30):
+        """Waits for a clipboard message of `kind`; others are dropped."""
+        end = time.time() + limit
+        while True:
+            while self.clips:
+                k, body = self.clips.pop(0)
+                if k == kind:
+                    return body
+            check(time.time() < end, f"timed out: clipboard message {kind}")
             self.step(1)
 
     def quiet(self, seconds):
@@ -688,6 +706,21 @@ def run(log, port, switch, prefix, first):
         f"{kinds[RAW]} raw; first pictures {first} bytes for {raw} of pixels"
     )
 
+    # Text copied on the client: offered, asked for at once, sent in
+    # pieces, and what FoddiOS's clipboard got is what was sent.
+    copied = ("Copied on the client: perché, 字\n" * 90).encode()
+    check(len(copied) > 2 * PIECE, "the test text fits two pieces")
+    c.send(CLIPBOARD, OFFER, struct.pack("<II", 1, 1))
+    check(s.clip(REQUEST) == struct.pack("<II", 1, 1), "the server did not ask for the offered text")
+    for at in range(0, len(copied), PIECE):
+        c.send(CLIPBOARD, DATA, struct.pack("<IIII", 1, 1, len(copied), at) + copied[at : at + PIECE])
+    theirs = int(wait_log(log, rb"remoted: test: clipboard from the client ([0-9a-f]{8})", 30).group(1), 16)
+    check(theirs == zlib.adler32(copied), "FoddiOS's clipboard did not get the text the client sent")
+    # FoddiOS's own change is not offered back.
+    s.quiet(1)
+    check(not any(k == OFFER for k, _ in s.clips), "the client's own text was offered back to it")
+    print(f"frd-check: {len(copied)} bytes of clipboard text went to FoddiOS")
+
     # Two other monitors, as when the client's window moves.
     s.quiet(1)
     c.send(CONTROL, MONITORS, monitors([(0, 0, 1024, 768, True), (1024, 0, 640, 480, False)]))
@@ -756,6 +789,23 @@ def run(log, port, switch, prefix, first):
     check(screens == [(0, 0, 0, 640, 480)], f"unexpected screens after coming back {screens}")
     s = Session(c, layout_id, screens)
     s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the screen whole after coming back", 120)
+    # FoddiOS's clipboard still holds the text: a new session is offered
+    # it, and gets it back when it asks.
+    serial, formats = struct.unpack("<II", s.clip(OFFER))
+    check(formats == 1, f"the offer has formats {formats}")
+    c.send(CLIPBOARD, REQUEST, struct.pack("<II", serial + 1, 1))
+    c.send(CLIPBOARD, REQUEST, struct.pack("<II", serial, 1))
+    pasted = b""
+    while True:
+        body = s.clip(DATA)
+        got, fmt, total, offset = struct.unpack_from("<IIII", body)
+        check((got, fmt, total, offset) == (serial, 1, len(copied), len(pasted)), f"unexpected piece {got} {fmt} {total} {offset}")
+        check(0 < len(body) - 16 <= PIECE, "a piece of the wrong size")
+        pasted += body[16:]
+        if len(pasted) == total:
+            break
+    check(pasted == copied, "the text that came back is not the text that went")
+    print("frd-check: the clipboard text came back from FoddiOS to a new session")
     print("frd-check: signed in again with another layout")
     leave(c)
 

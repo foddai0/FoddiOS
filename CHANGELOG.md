@@ -9,6 +9,12 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, clipboard text (ADR-0063, day 13): text copied
+  on the client can be pasted in FoddiOS and text copied in FoddiOS on
+  the client, up to 1 MiB. Each side tells the other when its clipboard
+  changed and the text travels when it is asked for, in pieces. The
+  Windows client follows the Windows clipboard (line ends converted both
+  ways). remoted's log says only how many bytes went, never the text.
 - FoddiOS Remote Desktop, live layout changes (ADR-0063, day 12): the
   client may change its monitors during a session (one added or removed,
   another resolution, another window size, another primary) and the

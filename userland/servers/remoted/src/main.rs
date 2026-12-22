@@ -21,6 +21,7 @@ mod identity;
 mod screens;
 
 use accounts::{Accounts, SignIn};
+use foddi_frd::clipboard::{self, Clip, Incoming};
 use foddi_frd::control::{self, Control, Monitor, bye, result};
 use foddi_frd::flate::Deflater;
 use foddi_frd::input::{self, Input};
@@ -55,7 +56,7 @@ const SERVER_NAME: &str = "FoddiOS";
 /// is well below this.
 const IN_SIZE: usize = 4096;
 /// Control messages waiting to leave.
-const CTL_SIZE: usize = 2048;
+const CTL_SIZE: usize = 4096;
 /// Picture messages waiting to leave: a few raw tiles.
 const PIC_SIZE: usize = 96 * 1024;
 /// The largest picture message: a raw tile.
@@ -77,7 +78,10 @@ const GRID: usize = 128;
 const WORDS: usize = GRID * GRID / 64;
 const TILE_AREA: usize = TILE as usize * TILE as usize;
 /// The optional features this server has.
-const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED | feature::COPY;
+const FEATURES: u32 =
+    feature::PALETTE | feature::COMPRESSED | feature::COPY | feature::CLIPBOARD_TEXT;
+/// How often the desktop's clipboard is looked at for a change.
+const CLIP_MS: u64 = 250;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -237,6 +241,15 @@ struct Session {
     wheel: i32,
     frames: u64,
     bytes: u64,
+    /// The sequence number of the desktop's clipboard last looked at.
+    clip_seen: u64,
+    clip_checked: u64,
+    /// The serial of the last offer made to the client.
+    clip_serial: u32,
+    /// Clipboard text on its way to the client: serial, position, length.
+    clip_out: Option<(u32, usize, usize)>,
+    /// Clipboard text arriving from the client.
+    clip_in: Incoming,
 }
 
 impl Session {
@@ -279,6 +292,11 @@ impl Session {
             wheel: 0,
             frames: 0,
             bytes: 0,
+            clip_seen: 0,
+            clip_checked: 0,
+            clip_serial: 0,
+            clip_out: None,
+            clip_in: Incoming::new(),
         }
     }
 
@@ -310,6 +328,9 @@ impl Session {
         self.buttons = 0;
         self.pointer = (0, 0);
         self.wheel = 0;
+        (self.clip_seen, self.clip_checked, self.clip_serial) = (0, 0, 0);
+        self.clip_out = None;
+        self.clip_in.clear();
         self.frames = 0;
         self.bytes = 0;
     }
@@ -328,18 +349,34 @@ impl Session {
     fn control(&mut self, msg: &Control) -> bool {
         let mut body = [0u8; 700];
         let Ok((kind, n)) = control::write(&mut body, msg) else { return false };
+        self.queue(channel::CONTROL, kind, &body[..n])
+    }
+
+    /// Queues a clipboard message, in the same queue. False: no room.
+    fn clip(&mut self, msg: &Clip) -> bool {
+        let mut body = [0u8; clipboard::DATA_HEADER + clipboard::PIECE];
+        let Ok((kind, n)) = clipboard::write(&mut body, msg) else { return false };
+        self.queue(channel::CLIPBOARD, kind, &body[..n])
+    }
+
+    fn queue(&mut self, channel: u8, kind: u8, body: &[u8]) -> bool {
         if self.ctl_pos == self.ctl_len {
             self.ctl_pos = 0;
             self.ctl_len = 0;
         }
-        match foddi_frd::message(&mut self.ctl[self.ctl_len..], channel::CONTROL, kind, &body[..n])
-        {
+        match foddi_frd::message(&mut self.ctl[self.ctl_len..], channel, kind, body) {
             Ok(m) => {
                 self.ctl_len += m;
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// Room left in the queue of control and clipboard messages.
+    fn ctl_room(&self) -> usize {
+        // A queue that was sent whole starts again at its beginning.
+        if self.ctl_pos == self.ctl_len { CTL_SIZE } else { CTL_SIZE - self.ctl_len }
     }
 
     /// Says goodbye; the caller then drops the connection.
@@ -410,6 +447,20 @@ fn clean<'a>(name: &str, out: &'a mut [u8; 48]) -> &'a str {
         len += c.encode_utf8(&mut out[len..]).len();
     }
     core::str::from_utf8(&out[..len]).unwrap_or("")
+}
+
+/// Adler-32 of `bytes`, for the boot tests' log lines only.
+fn adler(bytes: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for chunk in bytes.chunks(4096) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    b << 16 | a
 }
 
 impl Server {
@@ -515,6 +566,11 @@ impl Server {
                 (channel::CONTROL, k) if control::cap(k) > 0 => Some(control::cap(k)),
                 (channel::INPUT, input::RELEASE_ALL) => Some(0),
                 (channel::INPUT, k) if input::cap(k) > 0 => Some(input::cap(k)),
+                (channel::CLIPBOARD, k)
+                    if clipboard::cap(k) > 0 && s.features & feature::CLIPBOARD_TEXT != 0 =>
+                {
+                    Some(clipboard::cap(k))
+                }
                 (c, screen::ACK) if c >= channel::SCREEN => Some(screen::cap(screen::ACK)),
                 _ => None,
             };
@@ -537,12 +593,13 @@ impl Server {
             if s.in_len < HEADER + length {
                 return true;
             }
-            let mut body = [0u8; 700];
+            let mut body = [0u8; clipboard::DATA_HEADER + clipboard::PIECE];
             body[..length].copy_from_slice(&s.inbuf[HEADER..HEADER + length]);
             s.consume(HEADER + length);
             let ok = match h.channel {
                 channel::CONTROL => self.control(s, h.kind, &body[..length]),
                 channel::INPUT => self.input(s, h.kind, &body[..length]),
+                channel::CLIPBOARD => self.clip_message(s, h.kind, &body[..length]),
                 c => self.ack(s, (c - channel::SCREEN) as usize, &body[..length]),
             };
             match ok {
@@ -553,6 +610,115 @@ impl Server {
                     s.bye(bye::PROTOCOL, what);
                     return false;
                 }
+            }
+        }
+    }
+
+    /// A clipboard message from the client.
+    fn clip_message(
+        &mut self,
+        s: &mut Session,
+        kind: u8,
+        body: &[u8],
+    ) -> Result<bool, &'static str> {
+        let msg = clipboard::parse(kind, body).map_err(|_| "malformed clipboard message")?;
+        match msg {
+            Some(Clip::Offer { serial, formats }) => {
+                // The desktop's clipboard holds content, not a promise:
+                // text is fetched as soon as it is offered. An offer
+                // without text leaves the desktop's clipboard alone.
+                if formats & clipboard::format::TEXT != 0 {
+                    s.clip_in.expect(serial);
+                    s.clip(&Clip::Request { serial, format: clipboard::format::TEXT });
+                } else {
+                    s.clip_in.clear();
+                }
+            }
+            Some(Clip::Request { serial, format }) => {
+                // Only the latest offer can be asked for, and only once
+                // at a time.
+                if serial == s.clip_serial && format == clipboard::format::TEXT {
+                    let len = self.screens.clipboard_take().unwrap_or(0);
+                    s.clip_out = Some((serial, 0, len));
+                }
+            }
+            Some(Clip::Data { serial, format, total, offset, bytes }) => {
+                if format != clipboard::format::TEXT {
+                    return Ok(true);
+                }
+                let store = self.screens.clipboard_in();
+                let whole = s
+                    .clip_in
+                    .piece(store, serial, total, offset, bytes)
+                    .map_err(|_| "clipboard pieces out of order")?;
+                if let Some(len) = whole {
+                    let text = &self.screens.clipboard_in()[..len];
+                    if core::str::from_utf8(text).is_err() {
+                        return Err("clipboard text is not UTF-8");
+                    }
+                    let sum = adler(text);
+                    match self.screens.clipboard_put(len) {
+                        // Our own change is not offered back.
+                        Ok(seq) => {
+                            s.clip_seen = seq;
+                            s.clip_out = None;
+                            println!(
+                                "remoted: {}: clipboard text from the client, {len} bytes",
+                                s.peer
+                            );
+                            if self.accounts.has_test_account() {
+                                println!("remoted: test: clipboard from the client {sum:08x}");
+                            }
+                        }
+                        Err(e) => println!("remoted: {}: clipboard not set: error {e}", s.peer),
+                    }
+                }
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+
+    /// Offers the desktop's clipboard when it changed (and once when the
+    /// session starts, if it holds something), and sends the pieces of
+    /// text the client asked for as the queue has room.
+    fn clipboard(&mut self, s: &mut Session, now: u64) {
+        if s.features & feature::CLIPBOARD_TEXT == 0 {
+            return;
+        }
+        if now.saturating_sub(s.clip_checked) >= CLIP_MS {
+            s.clip_checked = now;
+            if let Some((len, seq)) = self.screens.clipboard_state()
+                && seq != s.clip_seen
+            {
+                s.clip_seen = seq;
+                s.clip_serial = s.clip_serial.wrapping_add(1);
+                s.clip_out = None;
+                let text = len > 0 && len <= screens::CLIP_MAX as u64;
+                let formats = if text { clipboard::format::TEXT } else { 0 };
+                s.clip(&Clip::Offer { serial: s.clip_serial, formats });
+            }
+        }
+        while let Some((serial, pos, len)) = s.clip_out {
+            if s.ctl_room() < CTL_SIZE / 2 {
+                break;
+            }
+            let end = (pos + clipboard::PIECE).min(len);
+            let bytes = &self.screens.clipboard_out()[pos..end];
+            let format = clipboard::format::TEXT;
+            let total = len as u32;
+            if !s.clip(&Clip::Data { serial, format, total, offset: pos as u32, bytes }) {
+                break;
+            }
+            if end == len {
+                s.clip_out = None;
+                println!("remoted: {}: clipboard text to the client, {len} bytes", s.peer);
+                if self.accounts.has_test_account() {
+                    let sum = adler(&self.screens.clipboard_out()[..len]);
+                    println!("remoted: test: clipboard to the client {sum:08x}");
+                }
+            } else {
+                s.clip_out = Some((serial, end, len));
             }
         }
     }
@@ -1171,6 +1337,7 @@ fn main() -> i32 {
             alive = server.pump(s);
             if alive && s.phase == Phase::Active {
                 server.pictures(s);
+                server.clipboard(s, now);
                 // A layout change that failed ends the session.
                 alive = s.phase == Phase::Active;
                 if alive && now.saturating_sub(s.last_out) > PING_MS {

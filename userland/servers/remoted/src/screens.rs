@@ -5,8 +5,8 @@
 use foddi_frd::layout::Layout;
 use libfoddi::display::remote::{Damage, Dirty};
 use libfoddi::display::{
-    INPUT_CODE, INPUT_POINTER, KEYBOARD_LAYOUT, MAX_OUTPUTS, REMOTE_BEGIN, REMOTE_COMMIT,
-    REMOTE_END, REMOTE_OUTPUT, pack,
+    CLIPBOARD_GET, CLIPBOARD_SET, INPUT_CODE, INPUT_POINTER, KEYBOARD_LAYOUT, MAX_OUTPUTS,
+    REMOTE_BEGIN, REMOTE_COMMIT, REMOTE_END, REMOTE_OUTPUT, pack,
 };
 use libfoddi::ipc::{self, Handle, Message, rights};
 use libfoddi::syscall::{EINVAL, uptime_ms};
@@ -18,6 +18,11 @@ const SCREEN_ADDR: u64 = 0x1_0000_0000;
 const SCREEN_STEP: u64 = 0x1000_0000;
 /// Where the copy of what the client shows of screen `i` is mapped.
 const SHADOW_ADDR: u64 = 0x2_0000_0000;
+/// Where clipboard text on its way to the client is mapped, and after it
+/// the text arriving from the client.
+const CLIP_ADDR: u64 = 0x3800_0000;
+/// The most clipboard text that travels: the protocol's limit.
+pub const CLIP_MAX: usize = foddi_frd::clipboard::MAX_TOTAL as usize;
 
 #[derive(Clone, Copy)]
 struct Screen {
@@ -32,6 +37,9 @@ pub struct Screens {
     /// How many screens have their copy of the client's picture mapped.
     shadows: usize,
     ring: bool,
+    /// The two memory objects for clipboard text (out, in), mapped at
+    /// `CLIP_ADDR` and `CLIP_MAX` after it once they are made.
+    clip: Option<(Handle, Handle)>,
 }
 
 fn call(ep: Handle, label: u64, data: &[u64], cap: Option<Handle>) -> Result<(), i64> {
@@ -55,6 +63,7 @@ impl Screens {
             count: 0,
             shadows: 0,
             ring: false,
+            clip: None,
         }
     }
 
@@ -276,6 +285,103 @@ impl Screens {
             }
         }
         b << 16 | a
+    }
+
+    // ---- clipboard --------------------------------------------------------
+
+    /// The memory for clipboard text, made at the first use and kept.
+    fn clip_mem(&mut self) -> Result<(Handle, Handle), i64> {
+        if let Some(c) = self.clip {
+            return Ok(c);
+        }
+        let make = |addr: u64| {
+            let mem = ipc::mem_create(CLIP_MAX as u64)?;
+            match ipc::mem_map(mem, addr) {
+                Ok(_) => Ok(mem),
+                Err(e) => {
+                    let _ = ipc::cap_close(mem);
+                    Err(e)
+                }
+            }
+        };
+        let out = make(CLIP_ADDR)?;
+        let into = match make(CLIP_ADDR + CLIP_MAX as u64) {
+            Ok(m) => m,
+            Err(e) => {
+                let _ = ipc::mem_unmap(CLIP_ADDR);
+                let _ = ipc::cap_close(out);
+                return Err(e);
+            }
+        };
+        self.clip = Some((out, into));
+        Ok((out, into))
+    }
+
+    /// Length and sequence number of the desktop's clipboard.
+    pub fn clipboard_state(&self) -> Option<(u64, u64)> {
+        let mut msg = Message::new(CLIPBOARD_GET);
+        ipc::call(self.display, &mut msg).ok()?;
+        (msg.label == 0).then_some((msg.data[0], msg.data[1]))
+    }
+
+    /// Copies the desktop's clipboard text for sending; its length, or
+    /// `None` if it cannot be read or is larger than `CLIP_MAX`.
+    pub fn clipboard_take(&mut self) -> Option<usize> {
+        let (out, _) = self.clip_mem().ok()?;
+        let dup = ipc::cap_dup(out, rights::READ | rights::WRITE | rights::GRANT).ok()?;
+        let mut msg = Message::new(CLIPBOARD_GET);
+        msg.cap = dup as u64;
+        let r = ipc::call(self.display, &mut msg);
+        let _ = ipc::cap_close(dup);
+        r.ok()?;
+        (msg.label == 0 && msg.data[0] <= CLIP_MAX as u64).then_some(msg.data[0] as usize)
+    }
+
+    /// The text copied by `clipboard_take`.
+    pub fn clipboard_out(&self) -> &[u8] {
+        if self.clip.is_none() {
+            return &[];
+        }
+        // SAFETY: while `clip` is set, CLIP_MAX bytes are mapped at
+        // CLIP_ADDR; only this single-threaded program reads them, and the
+        // display server writes them only inside `clipboard_take`.
+        unsafe { core::slice::from_raw_parts(CLIP_ADDR as *const u8, CLIP_MAX) }
+    }
+
+    /// Where text arriving from the client is put together.
+    pub fn clipboard_in(&mut self) -> &mut [u8] {
+        if self.clip_mem().is_err() {
+            return &mut [];
+        }
+        // SAFETY: CLIP_MAX bytes are mapped after the outgoing text for as
+        // long as `clip` is set; `&mut self` makes this borrow unique.
+        unsafe {
+            core::slice::from_raw_parts_mut((CLIP_ADDR + CLIP_MAX as u64) as *mut u8, CLIP_MAX)
+        }
+    }
+
+    /// Makes the first `len` bytes of the arriving text the desktop's
+    /// clipboard; returns the clipboard's new sequence number.
+    pub fn clipboard_put(&mut self, len: usize) -> Result<u64, i64> {
+        let (_, into) = self.clip_mem()?;
+        let mut msg = Message::new(CLIPBOARD_SET);
+        msg.data[0] = len as u64;
+        let dup = if len > 0 {
+            let d = ipc::cap_dup(into, rights::READ | rights::GRANT)?;
+            msg.cap = d as u64;
+            Some(d)
+        } else {
+            None
+        };
+        let r = ipc::call(self.display, &mut msg);
+        if let Some(d) = dup {
+            let _ = ipc::cap_close(d);
+        }
+        r?;
+        match msg.label as i64 {
+            0 => Ok(msg.data[0]),
+            e => Err(e),
+        }
     }
 
     /// A key code of `foddi_keymap` for the window that has the focus.

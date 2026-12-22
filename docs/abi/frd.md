@@ -244,16 +244,36 @@ remains a second, independent client written from this document alone.
 
 ## Clipboard channel (3)
 
+Used only when both sides announced feature 5 (clipboard text).
+
 | Kind | Name | Cap | Body |
 |---|---|---|---|
-| 1 | `OFFER` | 8 | `serial: u32`, `formats: u32` (bit 0 text): this side's clipboard changed |
-| 2 | `REQUEST` | 8 | `serial: u32`, `format: u32` |
-| 3 | `DATA` | 64 KiB per message, 4 MiB in all | `serial: u32`, `format: u32`, `total: u32`, `offset: u32`, bytes |
+| 1 | `OFFER` | 8 | `serial: u32`, `formats: u32` (bit 0 text; 0: the clipboard holds nothing this protocol carries): this side's clipboard changed |
+| 2 | `REQUEST` | 8 | `serial: u32`, `format: u32` (exactly one bit) |
+| 3 | `DATA` | 1024 per message, 1 MiB of content in all | `serial: u32`, `format: u32`, `total: u32`, `offset: u32`, then at most 1008 bytes of content |
 
-Content is sent only when asked for, so copying a large text on one side
-costs nothing until it is pasted on the other. Text is UTF-8 with `\n`
-line ends. Either side may have clipboard sharing off: it then sends no
-`OFFER` and ignores the other's.
+Content is sent only when asked for. Each side numbers its own offers;
+a `REQUEST` names the offer it wants, and only the sender's latest offer
+is answered (a request for an older one is ignored, since a newer `OFFER`
+is on its way). The answer is the content in `DATA` messages, in order
+and without gaps: the first has `offset` 0, each next one continues where
+the last ended, all carry the same `total`, and the last ends at `total`.
+Empty content is one `DATA` with `total` 0 and no bytes. Pieces of an
+offer the receiver did not ask for, or no longer waits for, are skipped;
+pieces out of order end the session as a protocol error. A new `REQUEST`
+for the same offer starts the content again.
+
+Text is UTF-8 with `\n` line ends; text that is not valid UTF-8 is a
+protocol error. A clipboard with more than 1 MiB of text is offered with
+`formats` 0. Either side may have clipboard sharing off: it then does not
+announce the feature.
+
+The FoddiOS server asks for offered text at once, because the desktop's
+clipboard holds content, not a promise of it. It offers the desktop's
+clipboard when it changes (looked at four times a second) and once when
+the session's first screens are made, if it holds text; a change it made
+itself with the client's text is not offered back. A client may ask at
+once or when the user pastes.
 
 ## Techniques and their sources
 
@@ -290,7 +310,7 @@ plainest form meanwhile.
 | The machine's own screens show a fixed picture and its keyboard and mouse are ignored while the desktop is on remote screens. Plainest form: no key sequence is let through and nothing at the machine ends the session | display server | ordinary engineering; the behaviour of Windows XP Remote Desktop (2001), whose documentation says the console "locks down" (no display on the machine's monitor, no input from its keyboard and mouse). lawyer: to confirm, and before any way to take the desktop back at the machine (LEG7) |
 | A new monitor list during a session: the previous screens stay the desktop until the new ones are committed, then one swap; programs are told the screens changed | MONITORS, display server | ordinary engineering (replace only when the new state is complete); screens resized while programs run, with clients notified, in the X Resize and Rotate Extension (Gettys, Packard, USENIX 2001). lawyer: to confirm (LEG7) |
 | Windows left on a screen that went moved to the primary screen; maximized windows refitted to their screen | display server | ordinary engineering of window systems with several monitors (multi-monitor support of Windows 98, 1998; RandR 2001) |
-| Clipboard content sent on request | clipboard | the selection model of X11 (ICCCM, 1988–1989) |
+| Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the sequence number of the clipboard it set is remembered) | clipboard | the selection model of X11 with its incremental transfer of large content (ICCCM, 1988–1989); ordinary engineering |
 | Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG7), for anything beyond the reduced form of ADR-0063 |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |
 

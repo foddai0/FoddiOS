@@ -13,6 +13,7 @@
 
 #[cfg(windows)]
 mod app;
+mod clip;
 mod keys;
 mod known;
 mod screens;

@@ -42,6 +42,8 @@ const WM_LAYOUT: u32 = WM_APP + 4;
 /// A button of the bar was pressed: `wParam` its id. Posted, so that the
 /// bar is not rebuilt while it handles its own click.
 const WM_BAR: u32 = WM_APP + 5;
+/// The server's clipboard text arrived (it waits in `Shared`).
+const WM_CLIP: u32 = WM_APP + 6;
 
 mod status {
     pub const CONNECTED: usize = 0;
@@ -89,6 +91,8 @@ enum Input {
         dx: i16,
     },
     Monitors(Vec<Monitor>),
+    /// The Windows clipboard's text changed.
+    Clipboard(String),
     ReleaseAll,
     Leave,
 }
@@ -106,6 +110,9 @@ struct Shown {
 #[derive(Default)]
 struct Shared {
     monitors: Vec<Shown>,
+    /// Clipboard text from the server, until the window's thread puts it
+    /// on the Windows clipboard.
+    clipboard: Option<String>,
 }
 
 struct Session {
@@ -122,6 +129,8 @@ struct Session {
     pointer: u8,
     /// The pointer report last sent: monitor, place, buttons.
     sent: (u8, u16, u16, u8),
+    /// The Windows clipboard's text was offered when the session began.
+    offered: bool,
 }
 
 #[derive(Default)]
@@ -152,6 +161,11 @@ struct Ui {
     hook: HANDLE,
     /// System keys taken by the hook while down (virtual key codes).
     taken: Vec<u32>,
+    /// The main window is told about clipboard changes.
+    listening: bool,
+    /// The text this program last put on the Windows clipboard: the
+    /// change it causes is not sent back to the server.
+    clip_put: Option<String>,
 }
 
 thread_local! {
@@ -345,6 +359,7 @@ fn connect(hwnd: HWND) {
             monitors: monitors.clone(),
             pointer: 0,
             sent: (0, u16::MAX, u16::MAX, 0),
+            offered: false,
         });
     });
     // SAFETY: asks for this thread's keyboard layout; no pointers.
@@ -495,6 +510,7 @@ impl Job {
                         None => Ok(()),
                     },
                     Ok(Input::Monitors(list)) => c.monitors(&list),
+                    Ok(Input::Clipboard(text)) => c.set_clipboard(&text),
                     Ok(Input::ReleaseAll) => c.release_all(),
                     Ok(Input::Leave) | Err(TryRecvError::Disconnected) => {
                         c.leave();
@@ -545,6 +561,13 @@ impl Job {
                     // SAFETY: as in `connect`.
                     unsafe { PostMessageW(self.hwnd, WM_FRAME, at, size) };
                 }
+                Ok(Event::Clipboard) => {
+                    if let Ok(mut p) = shared.lock() {
+                        p.clipboard = Some(c.clipboard().into());
+                    }
+                    // SAFETY: as in `connect`.
+                    unsafe { PostMessageW(self.hwnd, WM_CLIP, 0, 0) };
+                }
                 Ok(Event::Bye(_)) => return (status::ENDED, 0),
                 Ok(_) => {}
                 Err(_) => return (status::LOST, 0),
@@ -571,6 +594,77 @@ fn send(input: Input) {
             let _ = s.input.send(input);
         }
     });
+}
+
+/// The text on the Windows clipboard, empty if it holds none.
+fn clip_read() -> Option<String> {
+    let main = ui(|u| u.main);
+    // SAFETY: the clipboard is opened for this thread's window and closed
+    // before returning; the memory of its text is locked while it is
+    // read, for at most the size Windows gives for it.
+    unsafe {
+        if OpenClipboard(main) == 0 {
+            return None;
+        }
+        let mem = GetClipboardData(CF_UNICODETEXT);
+        let mut text = String::new();
+        if mem != 0 {
+            let at = GlobalLock(mem) as *const u16;
+            if !at.is_null() {
+                let wide = core::slice::from_raw_parts(at, GlobalSize(mem) / 2);
+                text = crate::clip::to_frd(wide);
+                GlobalUnlock(mem);
+            }
+        }
+        CloseClipboard();
+        Some(text)
+    }
+}
+
+/// The Windows clipboard changed: its text goes to the server, unless it
+/// is the text that just came from there.
+fn clip_changed() {
+    if !active() {
+        return;
+    }
+    let Some(text) = clip_read() else { return };
+    if ui(|u| u.clip_put.as_deref() == Some(text.as_str())) {
+        return;
+    }
+    ui(|u| u.clip_put = None);
+    send(Input::Clipboard(text));
+}
+
+/// Puts text from the server on the Windows clipboard.
+fn clip_put(text: &str) {
+    let wide = crate::clip::to_windows(text);
+    let main = ui(|u| u.main);
+    ui(|u| u.clip_put = Some(text.into()));
+    // SAFETY: the memory is allocated with room for `wide`, locked while
+    // it is filled, and belongs to Windows once SetClipboardData took it;
+    // otherwise it is freed here.
+    unsafe {
+        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+        if mem == 0 {
+            return;
+        }
+        let at = GlobalLock(mem) as *mut u16;
+        if at.is_null() {
+            GlobalFree(mem);
+            return;
+        }
+        core::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
+        GlobalUnlock(mem);
+        if OpenClipboard(main) == 0 {
+            GlobalFree(mem);
+            return;
+        }
+        EmptyClipboard();
+        if SetClipboardData(CF_UNICODETEXT, mem) == 0 {
+            GlobalFree(mem);
+        }
+        CloseClipboard();
+    }
 }
 
 fn active() -> bool {
@@ -759,6 +853,29 @@ fn session_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT
             for view in ui(|u| u.views.clone()) {
                 // SAFETY: a window of this thread; no rectangle means all.
                 unsafe { InvalidateRect(view, core::ptr::null(), 0) };
+            }
+            // The first screens of a session: what Windows has on its
+            // clipboard now can be pasted in FoddiOS.
+            let first = ui(|u| {
+                u.session.as_mut().is_some_and(|s| !core::mem::replace(&mut s.offered, true))
+            });
+            if first {
+                if !ui(|u| core::mem::replace(&mut u.listening, true)) {
+                    // SAFETY: the main window, of this thread.
+                    unsafe { AddClipboardFormatListener(ui(|u| u.main)) };
+                }
+                ui(|u| u.clip_put = None);
+                clip_changed();
+            }
+        }
+        WM_CLIPBOARDUPDATE => clip_changed(),
+        WM_CLIP => {
+            let text = ui(|u| {
+                let s = u.session.as_ref()?;
+                s.shared.lock().ok()?.clipboard.take()
+            });
+            if let Some(text) = text {
+                clip_put(&text);
             }
         }
         WM_MOUSEMOVE..=WM_XBUTTONUP if msg != WM_MOUSEWHEEL => pointer(hwnd, w, l),
