@@ -2,7 +2,7 @@
 name = "foddifs"
 version = "0.1.0"
 edition = "2024"
-description = "FoddiFS filesystem server (ADR-0090)"
+description = "FoddiFS filesystem server (ADR-0091)"
 publish = false
 
 [dependencies]

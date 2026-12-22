@@ -189,7 +189,7 @@ pub const KIND_EFI: u64 = 2;
 pub const KIND_OTHER: u64 = 3;
 /// A member of a mirrored volume.
 pub const KIND_MIRROR: u64 = 4;
-/// A FoddiFS volume (ADR-0090).
+/// A FoddiFS volume (ADR-0091).
 pub const KIND_FODDIFS: u64 = 5;
 /// Item flags.
 pub const ITEM_MOUNTED: u64 = 1 << 0;

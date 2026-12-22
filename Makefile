@@ -1958,7 +1958,7 @@ test-readonly: $(DISK)
 	  fi; \
 	done
 
-# FoddiFS (ADR-0090): disk-check makes volumes on empty disks, checks them
+# FoddiFS (ADR-0091): disk-check makes volumes on empty disks, checks them
 # and writes a file until QEMU is killed in the middle of it; the next
 # boot must find everything that was synced, whole. Two boots a firmware.
 FODDIFS_DISKS = QEMU_DISK_RW=1 QEMU_DISK2=build/journal-$$fw.img QEMU_DISK2_MODEL="FoddiOS journal" \

@@ -1,4 +1,4 @@
-//! `foddifs`: the server of FoddiFS volumes (ADR-0090). The filesystem
+//! `foddifs`: the server of FoddiFS volumes (ADR-0091). The filesystem
 //! itself is the `foddi-foddifs` library; this program runs it on a
 //! partition of a block driver's disk and speaks the FS protocol of
 //! `libfoddi::fs` with its clients, as `fat` does.

@@ -1,7 +1,7 @@
 //! `storaged`: disk management (ADR-0024, protocol in `docs/abi/storage.md`).
 //!
 //! It lists the disks of the block driver and their partitions, creates
-//! and deletes GPT partitions, formats them as FAT32 or FoddiFS (ADR-0090),
+//! and deletes GPT partitions, formats them as FAT32 or FoddiFS (ADR-0091),
 //! and mounts the volumes of every disk but the system one: for each it
 //! starts a `fat` or `foddifs` server bound to that partition and registers
 //! it with vfs as `/volN`. A volume never changes filesystem unless a

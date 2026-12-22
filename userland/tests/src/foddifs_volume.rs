@@ -1,4 +1,4 @@
-//! Part of `disk-check`: FoddiFS volumes (S5, ADR-0090) on a disk whose
+//! Part of `disk-check`: FoddiFS volumes (S5, ADR-0091) on a disk whose
 //! model begins with "FoddiOS journal", over several boots.
 //!
 //! The first boot, on an empty disk, makes the volumes, checks files,

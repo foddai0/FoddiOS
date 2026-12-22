@@ -20,7 +20,7 @@ Mounts: `boot` (initfs over the initrd, read-only), `disk` (fat on the
 first virtio or SATA disk) and `usb` (a second fat on the USB disk served
 by the xHCI driver; requests answer `ENODEV` while no stick is plugged
 in). See ADR-0019. `storaged` adds `vol1`, `vol2`, … for the FAT32
-and FoddiFS volumes of the other disks (ADR-0024, ADR-0090, `storage.md`).
+and FoddiFS volumes of the other disks (ADR-0024, ADR-0091, `storage.md`).
 
 ## Filesystem servers
 
@@ -83,7 +83,7 @@ take as "no sharing modes here".
 
 ### foddifs
 
-FoddiFS volumes (ADR-0090). Changes are made permanent together: when a
+FoddiFS volumes (ADR-0091). Changes are made permanent together: when a
 written file is closed, at `DETACH` and `SYNC`, and at most a second after
 the first of them. An open file that was removed can no longer be used.
 `WRITE` may start past the end and `TRUNCATE` may make a file longer; what

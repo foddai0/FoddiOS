@@ -102,7 +102,7 @@ pub const FS_FRAGMENTATION: u64 = 14;
 /// files left, `data[2]` files that found no free run big enough.
 pub const FS_DEFRAG: u64 = 15;
 
-/// FS: makes every change so far permanent (ADR-0090). Reply once it
+/// FS: makes every change so far permanent (ADR-0091). Reply once it
 /// survives a power cut; `EIO` when earlier changes were lost to a disk
 /// error. Servers that write through answer `EINVAL`.
 pub const FS_SYNC: u64 = 18;
@@ -113,7 +113,7 @@ pub const FS_ATTRIBUTES: u64 = 19;
 /// FS: sets some of them: `data[0]` file id | what to set << 32
 /// ([`SET_MODE`], ...), the rest as [`Attributes::encode`] writes them.
 pub const FS_SET_ATTRIBUTES: u64 = 20;
-/// FS: snapshots (ADR-0090): `data[0]` what to do. [`SNAP_LIST`]: the one
+/// FS: snapshots (ADR-0091): `data[0]` what to do. [`SNAP_LIST`]: the one
 /// at position `data[1]`: its name in the buffer, reply `data[0]` the
 /// name's length, `data[1]` when it was made (milliseconds since 1970);
 /// `ENOENT` past the last. [`SNAP_CREATE`], [`SNAP_DELETE`],
@@ -286,7 +286,7 @@ pub const BLK_TRIM: u64 = 8;
 pub const BLK_STATS: u64 = 9;
 
 /// BLK: returns once everything written so far to the client's disk is on
-/// the medium, past the disk's own write cache (ADR-0090). Drivers from
+/// the medium, past the disk's own write cache (ADR-0091). Drivers from
 /// before it answer `EINVAL`.
 pub const BLK_FLUSH: u64 = 10;
 

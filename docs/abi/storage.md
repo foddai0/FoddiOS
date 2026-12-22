@@ -33,7 +33,7 @@ zero padded.
 
 Items are a disk's partitions and free areas (1 MiB or more) in disk
 order. Kinds: 0 free, 1 FAT32 volume, 2 EFI system partition, 3 another
-partition, 4 mirror member, 5 FoddiFS volume (ADR-0090). Flag 1: mounted. A disk without a partition table shows one
+partition, 4 mirror member, 5 FoddiFS volume (ADR-0091). Flag 1: mounted. A disk without a partition table shows one
 free area (or one FAT32 item when the whole disk holds a volume). The name
 is the volume label for FAT32 and FoddiFS volumes, otherwise the GPT partition name.
 

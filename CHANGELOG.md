@@ -9,6 +9,16 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiFS, our own file system (S5, ADR-0091), as a choice when a partition
+  is formatted: files larger than 4 GB, snapshots (no interface for them
+  yet), checksums, and owners and permissions stored with each file (stored
+  only: nothing enforces them yet, neither for programs nor for network
+  shares). A power cut in the middle of a write leaves the volume
+  consistent, as of its last commit; a file being written may be only partly
+  written. It is new and experimental: keep backups. FAT32 stays the
+  default, no disk is converted, and only FoddiOS reads FoddiFS disks.
+- Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
+  MegaRAID one.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and

@@ -1,4 +1,4 @@
-//! FoddiFS: the filesystem of FoddiOS (S5, ADR-0090).
+//! FoddiFS: the filesystem of FoddiOS (S5, ADR-0091).
 //!
 //! - **Journaled**: every change is part of a transaction that happens as
 //!   a whole or not at all, whatever moment the power goes away

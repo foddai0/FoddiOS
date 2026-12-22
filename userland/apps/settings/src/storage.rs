@@ -42,7 +42,7 @@ pub enum Action {
     Repair,
     /// Second click of Format or Delete.
     Confirm,
-    /// The other second click of Format: with FoddiFS (ADR-0090).
+    /// The other second click of Format: with FoddiFS (ADR-0091).
     ConfirmFoddifs,
     Cancel,
 }

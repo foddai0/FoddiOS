@@ -1,4 +1,4 @@
-# ADR-0090: FoddiFS, our own filesystem
+# ADR-0091: FoddiFS, our own filesystem
 
 - Status: accepted (2026-12-21)
 
@@ -113,7 +113,7 @@ theirs was used.
 
 Early patents on snapshots by kept roots (filed in the 1990s) are past
 their term. Later patents exist and have not been cleared: this needs a
-lawyer before any commercial step (docs/BACKLOG.md, LEG14). Until then the
+lawyer before any commercial step (docs/BACKLOG.md, LEG17). Until then the
 design keeps to these rules, and a change to any of them needs a new
 review:
 - no field that names the checksum function in pointers or extents;
