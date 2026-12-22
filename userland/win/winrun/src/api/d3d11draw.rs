@@ -13,6 +13,7 @@ use super::d3d11res::{self, Kind, Res, colour_clear, view_of};
 use super::d3d11state::{
     self, Blend, DepthStencil, Layout, PixelShader, Rasterizer, Target, VertexShader, child,
 };
+use super::d3d11tex::Bindings;
 use super::dxbc::{self, Bound, Program, Regs};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -99,6 +100,8 @@ struct Pipeline<'a> {
     layout: Option<&'a Layout>,
     vs_cb: Vec<&'static [u8]>,
     ps_cb: Vec<&'static [u8]>,
+    vs_res: Bindings,
+    ps_res: Bindings,
     blend: Blend,
     factor: [f32; 4],
     depth: DepthStencil,
@@ -116,7 +119,7 @@ fn buffer_bytes(p: u64) -> &'static [u8] {
 }
 
 /// `Draw` and `DrawIndexed`: `indices` is `None` for a non-indexed draw.
-pub fn draw(c: &Context, count: u32, first: u32, indexed: Option<i32>) {
+pub fn draw(c: &Context, count: u32, first: u32, indexed: Option<i32>, instances: (u32, u32)) {
     let Some(vs) = child::<VertexShader>(c.vs) else {
         report(2, "drawing without a vertex shader");
         return;
@@ -143,6 +146,8 @@ pub fn draw(c: &Context, count: u32, first: u32, indexed: Option<i32>) {
         layout: child::<Layout>(c.layout).map(|l| &*l),
         vs_cb: c.vs_cb.iter().map(|&b| buffer_bytes(b)).collect(),
         ps_cb: c.ps_cb.iter().map(|&b| buffer_bytes(b)).collect(),
+        vs_res: Bindings::of(&c.vs_srv, &c.vs_samplers),
+        ps_res: Bindings::of(&c.ps_srv, &c.ps_samplers),
         blend: child::<Blend>(c.blend).copied().unwrap_or_else(d3d11state::default_blend),
         factor: c.blend_factor.map(fl),
         depth: child::<DepthStencil>(c.depth_state)
@@ -179,45 +184,52 @@ pub fn draw(c: &Context, count: u32, first: u32, indexed: Option<i32>) {
                 .collect()
         }
     };
-    let mut cache: BTreeMap<u32, Vertex> = BTreeMap::new();
-    let mut shade = |index: u32| -> Vertex {
-        if let Some(v) = cache.get(&index) {
-            return v.clone();
-        }
-        let v = vertex(c, &pipe, index);
-        cache.insert(index, v.clone());
-        v
-    };
     let targets = Targets::of(c);
-    let mut tri = |k: usize, a: u32, b: u32, d: u32, flip: bool| {
-        let (va, vb, vd) = (shade(a), shade(b), shade(d));
-        let (vb, vd) = if flip { (vd, vb) } else { (vb, vd) };
-        triangle(c, &pipe, &targets, [va, vb, vd], k as u32);
-    };
-    match c.topology {
-        TRIANGLE_LIST => {
-            for (k, t) in list.chunks_exact(3).enumerate() {
-                tri(k, t[0], t[1], t[2], false);
+    let (instances, first_instance) = instances;
+    for instance in 0..instances {
+        let mut cache: BTreeMap<u32, Vertex> = BTreeMap::new();
+        let mut shade = |index: u32| -> Vertex {
+            if let Some(v) = cache.get(&index) {
+                return v.clone();
             }
-        }
-        TRIANGLE_STRIP => {
-            for k in 0..list.len().saturating_sub(2) {
-                tri(k, list[k], list[k + 1], list[k + 2], k % 2 == 1);
+            let v = vertex(c, &pipe, index, instance, first_instance);
+            cache.insert(index, v.clone());
+            v
+        };
+        let mut tri = |k: usize, a: u32, b: u32, d: u32, flip: bool| {
+            let (va, vb, vd) = (shade(a), shade(b), shade(d));
+            let (vb, vd) = if flip { (vd, vb) } else { (vb, vd) };
+            triangle(c, &pipe, &targets, [va, vb, vd], k as u32);
+        };
+        match c.topology {
+            TRIANGLE_LIST => {
+                for (k, t) in list.chunks_exact(3).enumerate() {
+                    tri(k, t[0], t[1], t[2], false);
+                }
             }
+            TRIANGLE_STRIP => {
+                for k in 0..list.len().saturating_sub(2) {
+                    tri(k, list[k], list[k + 1], list[k + 2], k % 2 == 1);
+                }
+            }
+            _ => report(16, "this primitive topology"),
         }
-        _ => report(16, "this primitive topology"),
     }
 }
 
-fn vertex(c: &Context, pipe: &Pipeline, index: u32) -> Vertex {
+fn vertex(c: &Context, pipe: &Pipeline, index: u32, instance: u32, first_instance: u32) -> Vertex {
     let mut regs = Regs::new(pipe.vs);
     if let Some(l) = pipe.layout {
         for e in &l.elements {
             let slot = c.vertex[e.slot as usize];
             let data = buffer_bytes(slot.buffer);
-            // Without instancing every draw is instance 0, whose
-            // per-instance data is the buffer's first element.
-            let element = if e.per_instance && e.step != u32::MAX { 0 } else { index };
+            // Per-instance data advances every `step` instances (never
+            // for a step of 0), from the draw's first instance.
+            let element = if e.per_instance {
+                first_instance + instance.checked_div(e.step).unwrap_or(0)
+            } else {
+                index
+            };
             let at =
                 slot.offset as usize + element as usize * slot.stride as usize + e.offset as usize;
             let bytes = data.get(at..).unwrap_or(&[]);
@@ -230,11 +242,11 @@ fn vertex(c: &Context, pipe: &Pipeline, index: u32) -> Vertex {
         if s == dxbc::NAME_VERTEX_ID {
             regs.v[r] = [index; 4];
         } else if s == dxbc::NAME_INSTANCE_ID {
-            regs.v[r] = [0; 4];
+            regs.v[r] = [instance; 4];
         }
     }
     let k = pipe.vs_cb.to_vec();
-    dxbc::run(pipe.vs, &mut regs, &Bound { constants: &k });
+    dxbc::run(pipe.vs, &mut regs, &Bound { constants: &k, resources: &pipe.vs_res });
     let p = pipe.vs.position.map_or([0; 4], |r| regs.o[r as usize % 32]);
     Vertex { pos: p.map(fl), out: regs.o }
 }
@@ -444,7 +456,7 @@ fn clamp_px(v: f32, limit: u32) -> u32 {
 }
 
 /// Rasterizes one triangle of the clipped polygon.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, clippy::needless_range_loop)]
 fn fill(
     pipe: &Pipeline,
     t: &Targets,
@@ -486,85 +498,146 @@ fn fill(
     let by1 = ((max(&|v| v.y) / sub + 1).min(rect.3 as i64)).max(0) as u32;
     let areaf = area as f32;
     let ps = pipe.ps;
-    let mut regs = ps.map(Regs::new);
     let k = pipe.ps_cb.to_vec();
+    let bound = Bound { constants: &k, resources: &pipe.ps_res };
     let early = ps.is_none_or(|p| !p.writes_depth && !p.may_discard);
-    for py in by0..by1 {
-        for px in bx0..bx1 {
-            let (cx, cy) = (px as i64 * sub + sub / 2, py as i64 * sub + sub / 2);
-            let w: [i64; 3] = core::array::from_fn(|k| edge(k, cx, cy));
-            if (0..3).any(|k| w[k] - edges[k].4 < 0) {
-                continue;
-            }
-            // Screen-space barycentrics.
-            let l = w.map(|x| x as f32 / areaf);
-            let z = l[0] * s[0].z + l[1] * s[1].z + l[2] * s[2].z;
-            if early && !depth_test(pipe, t, px, py, z, true) {
-                continue;
-            }
-            let mut out = [[0f32.to_bits(); 4]; 8];
-            let mut depth = z;
-            if let (Some(p), Some(r)) = (ps, regs.as_mut()) {
-                let ql = [l[0] * s[0].q, l[1] * s[1].q, l[2] * s[2].q];
-                let qs = ql[0] + ql[1] + ql[2];
-                let pl = ql.map(|x| x / qs);
-                for reg in 0..32 {
-                    let mode = p.interpolation[reg];
-                    if p.input_system[reg] == dxbc::NAME_POSITION {
-                        r.v[reg] = [
-                            (px as f32 + 0.5).to_bits(),
-                            (py as f32 + 0.5).to_bits(),
-                            z.to_bits(),
-                            qs.to_bits(),
-                        ];
-                        continue;
-                    }
-                    if p.input_system[reg] == dxbc::NAME_IS_FRONT_FACE {
-                        r.v[reg] = [if front { u32::MAX } else { 0 }; 4];
-                        continue;
-                    }
-                    if p.input_system[reg] == dxbc::NAME_PRIMITIVE_ID {
-                        r.v[reg] = [primitive; 4];
-                        continue;
-                    }
-                    let Some(from) = pipe.link[reg] else { continue };
-                    let from = from as usize % 32;
-                    if mode == dxbc::CONSTANT {
-                        r.v[reg] = flat[from];
-                        continue;
-                    }
-                    let wts =
-                        if matches!(mode, dxbc::LINEAR_NOPERSPECTIVE | 5 | 7) { l } else { pl };
-                    r.v[reg] = core::array::from_fn(|c| {
-                        (wts[0] * fl(v[0].out[from][c])
-                            + wts[1] * fl(v[1].out[from][c])
-                            + wts[2] * fl(v[2].out[from][c]))
-                        .to_bits()
-                    });
-                }
-                r.discarded = false;
-                r.depth = z.to_bits();
-                for o in r.o.iter_mut() {
-                    *o = [0; 4];
-                }
-                dxbc::run(p, r, &Bound { constants: &k });
-                if r.discarded {
+    let quads = ps.is_some_and(|p| p.derivatives);
+    let mut lanes: Option<[Regs; 4]> = ps.map(|p| core::array::from_fn(|_| Regs::new(p)));
+    // The pixel shader's inputs at a pixel (helpers outside the triangle
+    // included), and the pixel's depth.
+    let setup = |r: &mut Regs, p: &Program, px: u32, py: u32, l: [f32; 3]| {
+        let z = l[0] * s[0].z + l[1] * s[1].z + l[2] * s[2].z;
+        let ql = [l[0] * s[0].q, l[1] * s[1].q, l[2] * s[2].q];
+        let qs = ql[0] + ql[1] + ql[2];
+        let pl = ql.map(|x| x / qs);
+        for reg in 0..32 {
+            let mode = p.interpolation[reg];
+            match p.input_system[reg] {
+                dxbc::NAME_POSITION => {
+                    r.v[reg] = [
+                        (px as f32 + 0.5).to_bits(),
+                        (py as f32 + 0.5).to_bits(),
+                        z.to_bits(),
+                        qs.to_bits(),
+                    ];
                     continue;
                 }
-                if p.writes_depth {
-                    depth = fl(r.depth).clamp(0.0, 1.0);
+                dxbc::NAME_IS_FRONT_FACE => {
+                    r.v[reg] = [if front { u32::MAX } else { 0 }; 4];
+                    continue;
                 }
-                out.copy_from_slice(&r.o[..8]);
+                dxbc::NAME_PRIMITIVE_ID => {
+                    r.v[reg] = [primitive; 4];
+                    continue;
+                }
+                _ => {}
             }
-            if !early && !depth_test(pipe, t, px, py, depth, true) {
+            let Some(from) = pipe.link[reg] else { continue };
+            let from = from as usize % 32;
+            if mode == dxbc::CONSTANT {
+                r.v[reg] = flat[from];
                 continue;
             }
-            for (i, tgt) in t.colour.iter().enumerate() {
-                if let Some((surf, pack)) = tgt {
-                    write_colour(pipe, surf, *pack, pipe.blend.target(i), px, py, out[i].map(fl));
+            let wts = if matches!(mode, dxbc::LINEAR_NOPERSPECTIVE | 5 | 7) { l } else { pl };
+            r.v[reg] = core::array::from_fn(|c| {
+                (wts[0] * fl(v[0].out[from][c])
+                    + wts[1] * fl(v[1].out[from][c])
+                    + wts[2] * fl(v[2].out[from][c]))
+                .to_bits()
+            });
+        }
+        r.discarded = false;
+        r.depth = z.to_bits();
+        for o in r.o.iter_mut() {
+            *o = [0; 4];
+        }
+        z
+    };
+    let mut py = by0 & !1;
+    while py < by1 {
+        let mut px = bx0 & !1;
+        while px < bx1 {
+            // The quad's pixels: covered, and where.
+            let mut live = 0u8;
+            let mut bary = [[0f32; 3]; 4];
+            let mut depth = [0f32; 4];
+            for q in 0..4 {
+                let (x, y) = (px + (q as u32 & 1), py + (q as u32 >> 1));
+                let (cx, cy) = (x as i64 * sub + sub / 2, y as i64 * sub + sub / 2);
+                let w: [i64; 3] = core::array::from_fn(|e| edge(e, cx, cy));
+                bary[q] = w.map(|e| e as f32 / areaf);
+                let inside = (0..3).all(|e| w[e] - edges[e].4 >= 0)
+                    && x >= bx0
+                    && x < bx1
+                    && y >= by0
+                    && y < by1;
+                if inside {
+                    live |= 1 << q;
                 }
             }
+            if live == 0 {
+                px += 2;
+                continue;
+            }
+            for q in 0..4 {
+                let l = bary[q];
+                depth[q] = l[0] * s[0].z + l[1] * s[1].z + l[2] * s[2].z;
+                if live & (1 << q) != 0 && early {
+                    let (x, y) = (px + (q as u32 & 1), py + (q as u32 >> 1));
+                    if !depth_test(pipe, t, x, y, depth[q], true) {
+                        live &= !(1 << q);
+                    }
+                }
+            }
+            if live == 0 {
+                px += 2;
+                continue;
+            }
+            let mut out = [[[0u32; 4]; 8]; 4];
+            if let (Some(p), Some(r)) = (ps, lanes.as_mut()) {
+                for q in 0..4 {
+                    if quads || live & (1 << q) != 0 {
+                        let (x, y) = (px + (q as u32 & 1), py + (q as u32 >> 1));
+                        setup(&mut r[q], p, x, y, bary[q]);
+                    }
+                }
+                if quads {
+                    dxbc::run_quad(p, r, &bound);
+                } else {
+                    for q in 0..4 {
+                        if live & (1 << q) != 0 {
+                            dxbc::run(p, &mut r[q], &bound);
+                        }
+                    }
+                }
+                for q in 0..4 {
+                    if r[q].discarded {
+                        live &= !(1 << q);
+                    }
+                    if p.writes_depth {
+                        depth[q] = fl(r[q].depth).clamp(0.0, 1.0);
+                    }
+                    out[q].copy_from_slice(&r[q].o[..8]);
+                }
+            }
+            for q in 0..4 {
+                if live & (1 << q) == 0 {
+                    continue;
+                }
+                let (x, y) = (px + (q as u32 & 1), py + (q as u32 >> 1));
+                if !early && !depth_test(pipe, t, x, y, depth[q], true) {
+                    continue;
+                }
+                for (i, tgt) in t.colour.iter().enumerate() {
+                    if let Some((surf, pack)) = tgt {
+                        let c = out[q][i].map(fl);
+                        write_colour(pipe, surf, *pack, pipe.blend.target(i), x, y, c);
+                    }
+                }
+            }
+            px += 2;
         }
+        py += 2;
     }
 }
 

@@ -68,6 +68,7 @@ const INEG: u16 = 40;
 const ISHL: u16 = 41;
 const ISHR: u16 = 42;
 const ITOF: u16 = 43;
+const LD: u16 = 45;
 const LOG: u16 = 47;
 const LOOP: u16 = 48;
 const LT: u16 = 49;
@@ -82,6 +83,7 @@ const NE: u16 = 57;
 const NOP: u16 = 58;
 const NOT: u16 = 59;
 const OR: u16 = 60;
+const RESINFO: u16 = 61;
 const RET: u16 = 62;
 const RETC: u16 = 63;
 const ROUND_NE: u16 = 64;
@@ -89,6 +91,12 @@ const ROUND_NI: u16 = 65;
 const ROUND_PI: u16 = 66;
 const ROUND_Z: u16 = 67;
 const RSQ: u16 = 68;
+const SAMPLE: u16 = 69;
+const SAMPLE_C: u16 = 70;
+const SAMPLE_C_LZ: u16 = 71;
+const SAMPLE_L: u16 = 72;
+const SAMPLE_D: u16 = 73;
+const SAMPLE_B: u16 = 74;
 const SQRT: u16 = 75;
 const SINCOS: u16 = 77;
 const UDIV: u16 = 78;
@@ -101,7 +109,9 @@ const UMIN: u16 = 84;
 const USHR: u16 = 85;
 const UTOF: u16 = 86;
 const XOR: u16 = 87;
+const DCL_RESOURCE: u16 = 88;
 const DCL_CONSTANT_BUFFER: u16 = 89;
+const DCL_SAMPLER: u16 = 90;
 const DCL_INPUT: u16 = 95;
 const DCL_INPUT_SGV: u16 = 96;
 const DCL_INPUT_SIV: u16 = 97;
@@ -166,6 +176,11 @@ struct Inst {
     /// `continuec` and `retc`.
     nz: bool,
     ops: Vec<Operand>,
+    /// The instruction-specific control bits of the opcode token (bits 11
+    /// to 23), such as `resinfo`'s return type.
+    ctrl: u32,
+    /// Texel offsets of sampling and load instructions (`aoffimmi`).
+    offset: [i32; 3],
     /// Where control goes: the matching `else` or `endif` for `if`, the
     /// `endif` for `else`, the `endloop` for `loop`, `break` and
     /// `continue`, the `loop` for `endloop`.
@@ -185,6 +200,12 @@ pub struct Program {
     pub position: Option<u32>,
     pub writes_depth: bool,
     pub may_discard: bool,
+    /// The dimension declared for each resource register (0 for none; 3
+    /// for `texture2d`, 5 for `texture2darray`).
+    pub resources: [u8; 128],
+    /// Whether the program takes derivatives (`sample`, `deriv_rt*`), so
+    /// that it needs to run in quads of pixels.
+    pub derivatives: bool,
     temps: usize,
     indexable: Vec<(u32, u32)>,
     icb: Vec<[u32; 4]>,
@@ -395,6 +416,8 @@ impl Decoder<'_> {
             position: None,
             writes_depth: false,
             may_discard: false,
+            resources: [0; 128],
+            derivatives: false,
             temps: 0,
             indexable: Vec::new(),
             icb: Vec::new(),
@@ -420,10 +443,25 @@ impl Decoder<'_> {
             let n = ((t >> 24) & 0x7f) as usize;
             let end = start + n.max(1);
             let mut ext = t & 0x8000_0000 != 0;
+            let mut offset = [0i32; 3];
             while ext {
-                ext = self.next()? & 0x8000_0000 != 0;
+                let e = self.next()?;
+                if e & 0x3f == 1 {
+                    // Sample controls: three signed 4-bit offsets.
+                    let field = |at: u32| (((e >> at) & 0xf) as i32) << 28 >> 28;
+                    offset = [field(9), field(13), field(17)];
+                }
+                ext = e & 0x8000_0000 != 0;
             }
             match op {
+                DCL_RESOURCE => {
+                    let o = self.operand()?;
+                    let reg = Self::reg(&o) as usize;
+                    if let Some(d) = p.resources.get_mut(reg) {
+                        *d = ((t >> 11) & 0x1f) as u8;
+                    }
+                }
+                DCL_SAMPLER => {}
                 DCL_TEMPS => p.temps = self.next()? as usize,
                 DCL_INDEXABLE_TEMP => {
                     let reg = self.next()?;
@@ -455,7 +493,7 @@ impl Decoder<'_> {
                     }
                 }
                 DCL_INPUT | DCL_CONSTANT_BUFFER | DCL_GLOBAL_FLAGS => {}
-                88..=106 => {}
+                91..=106 => {}
                 _ => {
                     let count = operand_count(op).ok_or("an instruction is not supported yet")?;
                     let mut ops = Vec::new();
@@ -465,11 +503,16 @@ impl Decoder<'_> {
                     if op == DISCARD {
                         p.may_discard = true;
                     }
+                    if matches!(op, SAMPLE | SAMPLE_B | SAMPLE_C | DERIV_RTX | DERIV_RTY) {
+                        p.derivatives = true;
+                    }
                     p.code.push(Inst {
                         op,
                         sat: t & (1 << 13) != 0,
                         nz: t & (1 << 18) != 0,
                         ops,
+                        ctrl: (t >> 11) & 0x1fff,
+                        offset,
                         jump: 0,
                     });
                 }
@@ -498,6 +541,10 @@ fn operand_count(op: u16) -> Option<usize> {
         | XOR => 3,
         IMAD | MAD | MOVC | UMAD | SINCOS => 4,
         IMUL | UDIV | UMUL => 4,
+        LD | RESINFO => 3,
+        SAMPLE => 4,
+        SAMPLE_B | SAMPLE_C | SAMPLE_C_LZ | SAMPLE_L => 5,
+        SAMPLE_D => 6,
         _ => return None,
     })
 }
@@ -556,16 +603,62 @@ fn mask(c: bool) -> u32 {
     if c { u32::MAX } else { 0 }
 }
 
+/// How a sampling instruction picks its mip level.
+#[derive(Clone, Copy)]
+pub enum Lod {
+    /// From the derivatives of the address, plus a bias.
+    Gradient { dx: [f32; 4], dy: [f32; 4], bias: f32 },
+    /// The given level.
+    Level(f32),
+}
+
+/// The textures and samplers a program reads, provided by the device.
+pub trait Resources {
+    /// `sample*`: the filtered texel at `address` (normalized), as four
+    /// lanes. `compare` is the reference of `sample_c`.
+    fn sample(
+        &self,
+        texture: u32,
+        sampler: u32,
+        address: [f32; 4],
+        lod: Lod,
+        offset: [i32; 3],
+        compare: Option<f32>,
+    ) -> [u32; 4];
+    /// `ld`: the texel at integer coordinates (`w` is the mip level).
+    fn load(&self, texture: u32, address: [i32; 4], offset: [i32; 3]) -> [u32; 4];
+    /// `resinfo`: width, height, depth or array size, and level count of a
+    /// mip level, as integers.
+    fn info(&self, texture: u32, level: u32) -> [u32; 4];
+}
+
 /// Inputs to a run besides the registers.
 pub struct Bound<'a> {
     /// The bytes of each bound constant buffer.
     pub constants: &'a [&'a [u8]],
+    pub resources: &'a dyn Resources,
+}
+
+/// A structured control-flow frame of the lanes running together.
+enum Frame {
+    /// The lanes active before the `if`, and those that take the `else`.
+    If { saved: u8, other: u8 },
+    /// The lanes active before the loop, those that left it with `break`
+    /// and those waiting at `continue` for the next iteration.
+    Loop { saved: u8, broken: u8, continued: u8, start: usize },
 }
 
 struct Run<'a, 'b> {
     p: &'a Program,
-    r: &'a mut Regs,
+    lanes: &'a mut [Regs],
     k: &'a Bound<'b>,
+    /// The lane an operand is read or written for.
+    lane: usize,
+    /// The lanes executing the current instruction.
+    active: u8,
+    /// Lanes that returned or discarded.
+    dead: u8,
+    frames: Vec<Frame>,
 }
 
 /// What an instruction's integer and float modifiers do to a lane.
@@ -589,7 +682,16 @@ fn modify(o: &Operand, v: u32, int: bool) -> u32 {
     v
 }
 
+const INT_OPS: [u16; 27] = [
+    AND, OR, XOR, NOT, IADD, IEQ, IGE, ILT, IMAD, IMAX, IMIN, IMUL, INE, INEG, ISHL, ISHR, ITOF,
+    UDIV, ULT, UGE, UMUL, UMAD, UMAX, UMIN, USHR, UTOF, MOVC,
+];
+
 impl Run<'_, '_> {
+    fn regs(&self) -> &Regs {
+        &self.lanes[self.lane]
+    }
+
     fn index(&self, i: &Index) -> u32 {
         match &i.rel {
             None => i.imm,
@@ -599,17 +701,17 @@ impl Run<'_, '_> {
 
     fn register(&self, o: &Operand) -> [u32; 4] {
         let ix = |n: usize| o.index.get(n).map_or(0, |i| self.index(i));
+        let r = self.regs();
         match o.ty {
-            TEMP => self.r.r.get(ix(0) as usize).copied().unwrap_or_default(),
-            INPUT => self.r.v.get(ix(0) as usize).copied().unwrap_or_default(),
-            OUTPUT => self.r.o.get(ix(0) as usize).copied().unwrap_or_default(),
-            INDEXABLE_TEMP => self
-                .r
-                .x
-                .get(ix(0) as usize)
-                .and_then(|x| x.get(ix(1) as usize))
-                .copied()
-                .unwrap_or_default(),
+            TEMP => r.r.get(ix(0) as usize).copied().unwrap_or_default(),
+            INPUT => r.v.get(ix(0) as usize).copied().unwrap_or_default(),
+            OUTPUT => r.o.get(ix(0) as usize).copied().unwrap_or_default(),
+            INDEXABLE_TEMP => {
+                r.x.get(ix(0) as usize)
+                    .and_then(|x| x.get(ix(1) as usize))
+                    .copied()
+                    .unwrap_or_default()
+            }
             IMM32 => o.imm,
             CONSTANT_BUFFER => {
                 let slot = ix(0) as usize;
@@ -624,39 +726,59 @@ impl Run<'_, '_> {
         }
     }
 
-    /// A source operand's four lanes, swizzled and modified.
+    /// A source operand's four components, swizzled and modified.
     fn read(&self, o: &Operand, int: bool) -> [u32; 4] {
         let reg = self.register(o);
         core::array::from_fn(|i| modify(o, reg[o.swizzle[i] as usize], int))
     }
 
+    /// The operand as every lane of the quad sees it, for derivatives.
+    fn read_all(&mut self, o: &Operand) -> [[u32; 4]; 4] {
+        let keep = self.lane;
+        let n = self.lanes.len();
+        let mut out = [[0u32; 4]; 4];
+        for (l, v) in out.iter_mut().enumerate() {
+            self.lane = if l < n { l } else { keep };
+            *v = self.read(o, false);
+        }
+        self.lane = keep;
+        out
+    }
+
+    /// The fine derivatives of an operand in x and y for the current lane.
+    fn derivatives(&mut self, o: &Operand) -> ([f32; 4], [f32; 4]) {
+        if self.lanes.len() < 4 {
+            return ([0.0; 4], [0.0; 4]);
+        }
+        let all = self.read_all(o);
+        let l = self.lane;
+        let (x0, x1) = if l < 2 { (0, 1) } else { (2, 3) };
+        let (y0, y1) = if l.is_multiple_of(2) { (0, 2) } else { (1, 3) };
+        let dx = core::array::from_fn(|c| f(all[x1][c]) - f(all[x0][c]));
+        let dy = core::array::from_fn(|c| f(all[y1][c]) - f(all[y0][c]));
+        (dx, dy)
+    }
+
     fn write(&mut self, o: &Operand, v: [u32; 4], sat: bool) {
-        let ix = |s: &Self, n: usize| o.index.get(n).map_or(0, |i| s.index(i));
         let v = if sat { v.map(|x| b(saturate(f(x)))) } else { v };
+        let i0 = o.index.first().map_or(0, |i| self.index(i)) as usize;
+        let i1 = o.index.get(1).map_or(0, |i| self.index(i)) as usize;
+        let r = &mut self.lanes[self.lane];
         let target: &mut [u32; 4] = match o.ty {
-            TEMP => {
-                let n = ix(self, 0) as usize;
-                match self.r.r.get_mut(n) {
-                    Some(t) => t,
-                    None => return,
-                }
-            }
-            OUTPUT => {
-                let n = ix(self, 0) as usize;
-                match self.r.o.get_mut(n) {
-                    Some(t) => t,
-                    None => return,
-                }
-            }
-            INDEXABLE_TEMP => {
-                let (a, e) = (ix(self, 0) as usize, ix(self, 1) as usize);
-                match self.r.x.get_mut(a).and_then(|x| x.get_mut(e)) {
-                    Some(t) => t,
-                    None => return,
-                }
-            }
+            TEMP => match r.r.get_mut(i0) {
+                Some(t) => t,
+                None => return,
+            },
+            OUTPUT => match r.o.get_mut(i0) {
+                Some(t) => t,
+                None => return,
+            },
+            INDEXABLE_TEMP => match r.x.get_mut(i0).and_then(|x| x.get_mut(i1)) {
+                Some(t) => t,
+                None => return,
+            },
             OUTPUT_DEPTH => {
-                self.r.depth = v[0];
+                r.depth = v[0];
                 return;
             }
             _ => return,
@@ -668,79 +790,229 @@ impl Run<'_, '_> {
         }
     }
 
-    /// Whether the test of a conditional instruction passes.
-    fn test(&self, i: &Inst) -> bool {
-        (self.read(&i.ops[0], true)[0] != 0) == i.nz
+    /// The active lanes whose test of a conditional instruction passes.
+    fn passing(&mut self, i: &Inst) -> u8 {
+        let mut m = 0;
+        for l in 0..self.lanes.len() {
+            if self.active & (1 << l) != 0 {
+                self.lane = l;
+                if (self.read(&i.ops[0], true)[0] != 0) == i.nz {
+                    m |= 1 << l;
+                }
+            }
+        }
+        m
+    }
+
+    /// Lanes taken out of the innermost loop's current iteration.
+    fn out_of_iteration(&self) -> u8 {
+        for fr in self.frames.iter().rev() {
+            if let Frame::Loop { broken, continued, .. } = fr {
+                return broken | continued;
+            }
+        }
+        0
+    }
+
+    fn innermost_loop(&mut self) -> Option<&mut Frame> {
+        self.frames.iter_mut().rev().find(|f| matches!(f, Frame::Loop { .. }))
     }
 
     fn run(&mut self) {
         let code = &self.p.code;
+        let all = ((1u32 << self.lanes.len()) - 1) as u8;
         let mut pc = 0;
         while pc < code.len() {
+            if self.dead & all == all {
+                return;
+            }
             let i = &code[pc];
             pc += 1;
             match i.op {
                 IF => {
-                    if !self.test(i) {
-                        pc = i.jump + 1;
+                    let yes = self.passing(i);
+                    let saved = self.active;
+                    self.frames.push(Frame::If { saved, other: saved & !yes });
+                    self.active = yes;
+                    if yes == 0 {
+                        pc = i.jump;
                     }
                 }
-                ELSE => pc = i.jump + 1,
-                ENDIF | LOOP | NOP => {}
-                ENDLOOP | CONTINUE => pc = i.jump + 1,
-                BREAK => pc = i.jump + 1,
+                ELSE => {
+                    let other = match self.frames.last() {
+                        Some(Frame::If { other, .. }) => *other,
+                        _ => 0,
+                    };
+                    self.active = other & !self.dead & !self.out_of_iteration();
+                    if self.active == 0 {
+                        pc = i.jump;
+                    }
+                }
+                ENDIF => {
+                    if let Some(Frame::If { saved, .. }) = self.frames.pop() {
+                        self.active = saved & !self.dead & !self.out_of_iteration();
+                    }
+                }
+                LOOP => {
+                    let saved = self.active;
+                    self.frames.push(Frame::Loop { saved, broken: 0, continued: 0, start: pc - 1 });
+                    if saved == 0 {
+                        pc = i.jump;
+                    }
+                }
+                ENDLOOP => {
+                    let dead = self.dead;
+                    let active = self.active;
+                    if let Some(Frame::Loop { saved, broken, continued, start }) =
+                        self.frames.last_mut()
+                    {
+                        let next = (active | *continued) & !*broken & !dead;
+                        if next != 0 {
+                            *continued = 0;
+                            self.active = next;
+                            pc = *start + 1;
+                        } else {
+                            self.active = *saved & !dead;
+                            self.frames.pop();
+                        }
+                    }
+                }
+                BREAK | CONTINUE => {
+                    let m = self.active;
+                    let op = i.op;
+                    if let Some(Frame::Loop { broken, continued, .. }) = self.innermost_loop() {
+                        if op == BREAK {
+                            *broken |= m;
+                        } else {
+                            *continued |= m;
+                        }
+                    }
+                    self.active = 0;
+                }
                 BREAKC | CONTINUEC => {
-                    if self.test(i) {
-                        pc = i.jump + 1;
+                    let m = self.passing(i);
+                    let op = i.op;
+                    if let Some(Frame::Loop { broken, continued, .. }) = self.innermost_loop() {
+                        if op == BREAKC {
+                            *broken |= m;
+                        } else {
+                            *continued |= m;
+                        }
                     }
+                    self.active &= !m;
                 }
-                RET => return,
+                RET => {
+                    self.dead |= self.active;
+                    self.active = 0;
+                }
                 RETC => {
-                    if self.test(i) {
-                        return;
-                    }
+                    let m = self.passing(i);
+                    self.dead |= m;
+                    self.active &= !m;
                 }
                 DISCARD => {
-                    if self.test(i) {
-                        self.r.discarded = true;
-                        return;
+                    let m = self.passing(i);
+                    for l in 0..self.lanes.len() {
+                        if m & (1 << l) != 0 {
+                            self.lanes[l].discarded = true;
+                        }
+                    }
+                    self.dead |= m;
+                    self.active &= !m;
+                }
+                _ => {
+                    if self.active == 0 {
+                        continue;
+                    }
+                    for l in 0..self.lanes.len() {
+                        if self.active & (1 << l) != 0 {
+                            self.lane = l;
+                            self.alu(i);
+                        }
                     }
                 }
-                _ => self.alu(i),
             }
         }
     }
 
+    fn texture_op(&mut self, i: &Inst) -> [u32; 4] {
+        let res = &i.ops[2];
+        let t = res.index.first().map_or(0, |x| x.imm);
+        let swz =
+            |v: [u32; 4]| -> [u32; 4] { core::array::from_fn(|c| v[res.swizzle[c] as usize]) };
+        let s = || i.ops.get(3).and_then(|o| o.index.first()).map_or(0, |x| x.imm);
+        let addr_bits = self.read(&i.ops[1], i.op == LD || i.op == RESINFO);
+        let addr = addr_bits.map(f);
+        let scalar = |run: &Self, n: usize| i.ops.get(n).map_or(0.0, |o| f(run.read(o, false)[0]));
+        let v = match i.op {
+            LD => {
+                let a = addr_bits.map(|x| x as i32);
+                self.k.resources.load(t, a, i.offset)
+            }
+            RESINFO => {
+                let level = addr_bits[0];
+                let n = self.k.resources.info(t, level);
+                match i.ctrl & 3 {
+                    2 => n,
+                    1 => {
+                        [b(1.0 / n[0] as f32), b(1.0 / n[1] as f32), b(n[2] as f32), b(n[3] as f32)]
+                    }
+                    _ => n.map(|x| b(x as f32)),
+                }
+            }
+            SAMPLE | SAMPLE_B => {
+                let (dx, dy) = self.derivatives(&i.ops[1]);
+                let bias = if i.op == SAMPLE_B { scalar(self, 4) } else { 0.0 };
+                self.k.resources.sample(
+                    t,
+                    s(),
+                    addr,
+                    Lod::Gradient { dx, dy, bias },
+                    i.offset,
+                    None,
+                )
+            }
+            SAMPLE_L => {
+                let lod = scalar(self, 4);
+                self.k.resources.sample(t, s(), addr, Lod::Level(lod), i.offset, None)
+            }
+            SAMPLE_D => {
+                let dx = self.read(&i.ops[4], false).map(f);
+                let dy = self.read(&i.ops[5], false).map(f);
+                let lod = Lod::Gradient { dx, dy, bias: 0.0 };
+                self.k.resources.sample(t, s(), addr, lod, i.offset, None)
+            }
+            SAMPLE_C | SAMPLE_C_LZ => {
+                let reference = scalar(self, 4);
+                let lod = if i.op == SAMPLE_C {
+                    let (dx, dy) = self.derivatives(&i.ops[1]);
+                    Lod::Gradient { dx, dy, bias: 0.0 }
+                } else {
+                    Lod::Level(0.0)
+                };
+                self.k.resources.sample(t, s(), addr, lod, i.offset, Some(reference))
+            }
+            _ => [0; 4],
+        };
+        swz(v)
+    }
+
     fn alu(&mut self, i: &Inst) {
-        let int = matches!(
+        if matches!(
             i.op,
-            AND | OR
-                | XOR
-                | NOT
-                | IADD
-                | IEQ
-                | IGE
-                | ILT
-                | IMAD
-                | IMAX
-                | IMIN
-                | IMUL
-                | INE
-                | INEG
-                | ISHL
-                | ISHR
-                | ITOF
-                | UDIV
-                | ULT
-                | UGE
-                | UMUL
-                | UMAD
-                | UMAX
-                | UMIN
-                | USHR
-                | UTOF
-                | MOVC
-        );
+            LD | RESINFO | SAMPLE | SAMPLE_B | SAMPLE_C | SAMPLE_C_LZ | SAMPLE_D | SAMPLE_L
+        ) {
+            let v = self.texture_op(i);
+            self.write(&i.ops[0], v, i.sat);
+            return;
+        }
+        if matches!(i.op, DERIV_RTX | DERIV_RTY) {
+            let (dx, dy) = self.derivatives(&i.ops[1]);
+            let d = if i.op == DERIV_RTX { dx } else { dy };
+            self.write(&i.ops[0], d.map(b), i.sat);
+            return;
+        }
+        let int = INT_OPS.contains(&i.op);
         // Two-destination instructions.
         if matches!(i.op, SINCOS | IMUL | UMUL | UDIV) {
             let a = self.read(&i.ops[2], int);
@@ -823,7 +1095,6 @@ impl Run<'_, '_> {
             FTOU => lanes(&|x, _, _| f(x) as u32),
             ITOF => lanes(&|x, _, _| b(x as i32 as f32)),
             UTOF => lanes(&|x, _, _| b(x as f32)),
-            DERIV_RTX | DERIV_RTY => [0; 4],
             AND => lanes(&|x, y, _| x & y),
             OR => lanes(&|x, y, _| x | y),
             XOR => lanes(&|x, y, _| x ^ y),
@@ -877,7 +1148,19 @@ fn round_even(v: f32) -> f32 {
     if r - x == 0.5 && foddi_math::fmod(r, 2.0) != 0.0 { (r - 1.0) as f32 } else { r as f32 }
 }
 
-/// Runs `p` over `regs`.
+/// Runs `p` over one invocation's registers.
 pub fn run(p: &Program, regs: &mut Regs, bound: &Bound) {
-    Run { p, r: regs, k: bound }.run();
+    run_lanes(p, core::slice::from_mut(regs), 1, bound);
+}
+
+/// Runs `p` over a quad of pixel invocations together (lanes in the
+/// order top left, top right, bottom left, bottom right), so that
+/// derivatives can be taken. `live` says which lanes are real pixels;
+/// the others are helpers, run for their values only.
+pub fn run_quad(p: &Program, quad: &mut [Regs; 4], bound: &Bound) {
+    run_lanes(p, quad, 0xf, bound);
+}
+
+fn run_lanes(p: &Program, lanes: &mut [Regs], active: u8, bound: &Bound) {
+    Run { p, lanes, k: bound, lane: 0, active, dead: 0, frames: Vec::new() }.run();
 }

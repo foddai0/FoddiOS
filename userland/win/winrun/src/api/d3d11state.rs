@@ -29,6 +29,8 @@ const IID_ID3D11BLENDSTATE: Guid =
     guid(0x75b68faa, 0x347d, 0x4159, [0x8f, 0x45, 0xa0, 0x64, 0x0f, 0x01, 0xcd, 0x9a]);
 const IID_ID3D11DEPTHSTENCILSTATE: Guid =
     guid(0x03823efb, 0x8d8f, 0x4e1c, [0x9a, 0xa2, 0xf6, 0x4b, 0xb2, 0xcb, 0xfd, 0xf1]);
+const IID_ID3D11SAMPLERSTATE: Guid =
+    guid(0xda6fea51, 0x564c, 0x4487, [0x98, 0x10, 0xf0, 0xd0, 0xf9, 0xb4, 0xe3, 0xa5]);
 const IID_ID3D11RASTERIZERSTATE: Guid =
     guid(0x9bb4ab81, 0xab1a, 0x4d8f, [0xb5, 0x06, 0xfc, 0x04, 0x20, 0x0b, 0x6e, 0xe7]);
 
@@ -158,6 +160,49 @@ impl Rasterizer {
     }
 }
 
+/// `D3D11_SAMPLER_DESC`, as given (13 words).
+#[derive(Clone, Copy)]
+pub struct Sampler {
+    pub raw: [u32; 13],
+}
+
+impl Sampler {
+    pub fn filter(&self) -> u32 {
+        self.raw[0]
+    }
+    pub fn address(&self) -> [u32; 3] {
+        [self.raw[1], self.raw[2], self.raw[3]]
+    }
+    pub fn bias(&self) -> f32 {
+        f32::from_bits(self.raw[4])
+    }
+    pub fn comparison(&self) -> u32 {
+        self.raw[6]
+    }
+    pub fn border(&self) -> [f32; 4] {
+        core::array::from_fn(|i| f32::from_bits(self.raw[7 + i]))
+    }
+    pub fn lod_range(&self) -> (f32, f32) {
+        (f32::from_bits(self.raw[11]), f32::from_bits(self.raw[12]))
+    }
+}
+
+/// The sampler of a slot with none bound: linear filtering, clamped
+/// addresses, every level.
+pub fn default_sampler() -> Sampler {
+    let mut raw = [0u32; 13];
+    raw[0] = 0x15;
+    raw[1..4].copy_from_slice(&[3, 3, 3]);
+    raw[5] = 1;
+    raw[6] = 1;
+    for v in &mut raw[7..11] {
+        *v = 1.0f32.to_bits();
+    }
+    raw[11] = (-f32::MAX).to_bits();
+    raw[12] = f32::MAX.to_bits();
+    Sampler { raw }
+}
+
 pub fn default_rasterizer() -> Rasterizer {
     Rasterizer { raw: [3, 3, 0, 0, 0, 0, 1, 0, 0, 0] }
 }
@@ -189,6 +234,7 @@ child_type!(Layout, LAYOUT_VTABLE, 7, IID_ID3D11INPUTLAYOUT);
 child_type!(Blend, BLEND_VTABLE, 8, IID_ID3D11BLENDSTATE);
 child_type!(DepthStencil, DEPTH_VTABLE, 8, IID_ID3D11DEPTHSTENCILSTATE);
 child_type!(Rasterizer, RASTER_VTABLE, 8, IID_ID3D11RASTERIZERSTATE);
+child_type!(Sampler, SAMPLER_VTABLE, 8, IID_ID3D11SAMPLERSTATE);
 
 /// The object of type `T` behind `p`, if `p` is one of ours.
 pub(super) fn child<T>(p: u64) -> Option<&'static mut T>
@@ -402,6 +448,24 @@ pub extern "win64" fn create_rasterizer_state(this: u64, desc: u64, out: *mut u6
     guarded(|| give(this, Rasterizer { raw: read_words::<10>(desc) }, out))
 }
 
+/// `CreateSamplerState(desc, out)`.
+pub extern "win64" fn create_sampler_state(this: u64, desc: u64, out: *mut u64) -> HRESULT {
+    if desc == 0 {
+        return E_INVALIDARG;
+    }
+    guarded(|| give(this, Sampler { raw: read_words::<13>(desc) }, out))
+}
+
+extern "win64" fn sampler_desc(this: u64, out: u64) {
+    if out != 0 {
+        guarded(|| {
+            for (i, v) in data::<Child<Sampler>, 0>(this).value.raw.iter().enumerate() {
+                wr32(out, 4 * i as u64, *v);
+            }
+        })
+    }
+}
+
 extern "win64" fn blend_desc(this: u64, out: u64) {
     if out != 0 {
         guarded(|| {
@@ -453,3 +517,4 @@ child_vtable!(LAYOUT_VTABLE, Layout, 7);
 child_vtable!(BLEND_VTABLE, Blend, 8, blend_desc as *const ());
 child_vtable!(DEPTH_VTABLE, DepthStencil, 8, depth_desc as *const ());
 child_vtable!(RASTER_VTABLE, Rasterizer, 8, raster_desc as *const ());
+child_vtable!(SAMPLER_VTABLE, Sampler, 8, sampler_desc as *const ());

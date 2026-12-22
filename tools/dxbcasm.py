@@ -38,10 +38,12 @@ OPCODES = {
     "retc": 63, "round_ne": 64, "round_ni": 65, "round_pi": 66, "round_z": 67,
     "rsq": 68, "sqrt": 75, "sincos": 77, "udiv": 78, "ult": 79, "uge": 80,
     "umul": 81, "umad": 82, "umax": 83, "umin": 84, "ushr": 85, "utof": 86,
-    "xor": 87,
+    "xor": 87, "ld": 45, "resinfo": 61, "sample": 69, "sample_c": 70,
+    "sample_c_lz": 71, "sample_l": 72, "sample_d": 73, "sample_b": 74,
 }
 DCL = {
-    "dcl_constantbuffer": 89, "dcl_input": 95, "dcl_input_sgv": 96,
+    "dcl_resource_texture2d": 88, "dcl_resource_texture2darray": 88,
+    "dcl_sampler": 90, "dcl_constantbuffer": 89, "dcl_input": 95, "dcl_input_sgv": 96,
     "dcl_input_siv": 97, "dcl_input_ps": 98, "dcl_input_ps_sgv": 99,
     "dcl_input_ps_siv": 100, "dcl_output": 101, "dcl_output_sgv": 102,
     "dcl_output_siv": 103, "dcl_temps": 104, "dcl_globalflags": 106,
@@ -57,7 +59,9 @@ INTERPOLATION = {
     "linear_noperspective_sample": 7,
 }
 TYPES = {"uint": 1, "int": 2, "float": 3}
-REGS = {"r": 0, "v": 1, "o": 2, "x": 3, "cb": 8, "icb": 9}
+REGS = {"r": 0, "v": 1, "o": 2, "x": 3, "s": 6, "t": 7, "cb": 8, "icb": 9}
+RETURN_TYPES = {"unorm": 1, "snorm": 2, "sint": 3, "uint": 4, "float": 5}
+RESINFO_TYPES = {"": 0, "_rcpfloat": 1, "_uint": 2}
 COMP = "xyzw"
 
 
@@ -127,6 +131,8 @@ def operand(text, dest):
             indices.append(("rel", rel.group(1), int(rel.group(2) or 0)))
         else:
             indices.append(("imm", int(ix)))
+    if kind == "s":
+        return modifiers((6 << 12) | (1 << 20), neg, ab) + [int(reg)]
     tok = 2 | (REGS[kind] << 12) | (len(indices) << 20)
     if dest:
         mask = sum(1 << COMP.index(c) for c in (comps or "xyzw"))
@@ -179,6 +185,26 @@ def instruction(line):
         return [DCL[name] | (2 << 24), int(ops[0])]
     if name == "dcl_globalflags":
         return [DCL[name] | (1 << 11) | (1 << 24)]
+    if name.startswith("dcl_resource_"):
+        # dcl_resource_texture2d (float,float,float,float) t0
+        m = re.fullmatch(r"\(([a-z,]+)\)\s+t(\d+)", rest.strip())
+        if not m:
+            raise Error("dcl_resource_texture2d (type,type,type,type) tN")
+        kinds = m.group(1).split(",")
+        ret = sum(RETURN_TYPES[k] << (4 * i) for i, k in enumerate(kinds))
+        dim = 3 if name.endswith("texture2d") else 5
+        body = [(7 << 12) | (1 << 20), int(m.group(2)), ret]
+        return [88 | (dim << 11) | ((1 + len(body)) << 24)] + body
+    if name == "dcl_sampler":
+        m = re.fullmatch(r"s(\d+)\s*,\s*mode_(default|comparison)", rest.strip())
+        if not m:
+            raise Error("dcl_sampler sN, mode_default")
+        mode = 1 if m.group(2) == "comparison" else 0
+        return [90 | (mode << 11) | (3 << 24), (6 << 12) | (1 << 20), int(m.group(1))]
+    if name.startswith("resinfo"):
+        suffix = name[len("resinfo"):]
+        controls |= RESINFO_TYPES[suffix] << 11
+        name = "resinfo"
     if name == "dcl_constantbuffer":
         m = re.fullmatch(r"cb(\d+)\[(\d+)\]", ops[0])
         if not m:
@@ -199,12 +225,21 @@ def instruction(line):
     if name not in OPCODES:
         raise Error("unknown instruction " + head)
     body = []
+    offsets = re.fullmatch(r"(\w+)_aoffimmi\((-?\d+),(-?\d+)(?:,(-?\d+))?\)", name)
+    ext = []
+    if offsets:
+        name = offsets.group(1)
+        u, v, w = (int(offsets.group(i) or 0) for i in (2, 3, 4))
+        ext = [1 | ((u & 15) << 9) | ((v & 15) << 13) | ((w & 15) << 17)]
     for i, o in enumerate(ops):
         dest = i == 0 and name not in ("if", "discard", "breakc", "continuec", "retc")
         if name in ("sincos", "imul", "umul", "udiv") and i == 1:
             dest = True
         body += operand(o, dest)
-    return [OPCODES[name] | controls | ((1 + len(body)) << 24)] + body
+    head = OPCODES[name] | controls | ((1 + len(ext) + len(body)) << 24)
+    if ext:
+        head |= 0x80000000
+    return [head] + ext + body
 
 
 def signature(elems, fourcc):

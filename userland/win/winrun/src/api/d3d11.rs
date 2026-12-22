@@ -466,7 +466,7 @@ static DEVICE_VTABLE: VTable<43> = VTable([
     d3d11state::create_blend_state as *const (),
     d3d11state::create_depth_state as *const (),
     d3d11state::create_rasterizer_state as *const (),
-    missing!("ID3D11Device::CreateSamplerState"),
+    d3d11state::create_sampler_state as *const (),
     missing!("ID3D11Device::CreateQuery"),
     missing!("ID3D11Device::CreatePredicate"),
     missing!("ID3D11Device::CreateCounter"),

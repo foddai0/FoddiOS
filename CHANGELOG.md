@@ -63,6 +63,7 @@ release moves it under its version when `develop` is merged into `main`.
 - DXGI and the start of Direct3D 11 for Windows programs (ADR-0088): a software adapter whose output is the screen, swap chains on windows that are cleared and presented, and a Direct3D 11 device; Direct3D methods FoddiOS does not provide yet are named in the missing-function dialog.
 - Direct3D 11 resources (ADR-0089): buffers, textures of any format with mip levels and arrays, views, mapping, updates and copies, and colour and depth clears.
 - Direct3D 11 drawing (ADR-0090): vertex and pixel shaders in DXBC bytecode run by an interpreter, input layouts, blend, depth and rasterizer states, and a software rasterizer for triangles with depth testing and blending.
+- Direct3D 11 textures (ADR-0091): shaders sample textures with point and linear filtering, mip levels, address modes and comparison; `ld` and `resinfo`; instanced drawing.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function

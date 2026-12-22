@@ -11,7 +11,9 @@ use super::d3d11res::{
     self, CPU_ACCESS_READ, CPU_ACCESS_WRITE, IID_ID3D11DEVICECHILD, Kind, Res, USAGE_DYNAMIC,
     USAGE_STAGING, colour_clear, resource_of, view_of,
 };
-use super::d3d11state::{Blend, DepthStencil, PixelShader, Rasterizer, VertexShader, child};
+use super::d3d11state::{
+    Blend, DepthStencil, PixelShader, Rasterizer, Sampler, VertexShader, child,
+};
 use super::dxgi::{
     Com, add_ref, data, get_private, make, missing, put, query, rd32, rd64, release, set_private,
     set_private_unknown, wr32, wr64,
@@ -33,6 +35,8 @@ const VERTEX_SLOTS: usize = 32;
 const TARGET_SLOTS: usize = 8;
 const VIEWPORTS: usize = 16;
 const CONSTANT_SLOTS: usize = 14;
+const RESOURCE_SLOTS: usize = 128;
+const SAMPLER_SLOTS: usize = 16;
 const ONE: u32 = 0x3f80_0000;
 
 #[derive(Clone, Copy, Default)]
@@ -68,6 +72,12 @@ pub struct Context {
     pub depth_state: u64,
     pub stencil_ref: u32,
     pub raster: u64,
+    /// Shader resource views and samplers of the two stages (a reference
+    /// each).
+    pub vs_srv: Vec<u64>,
+    pub ps_srv: Vec<u64>,
+    pub vs_samplers: [u64; SAMPLER_SLOTS],
+    pub ps_samplers: [u64; SAMPLER_SLOTS],
 }
 
 impl Drop for Context {
@@ -110,6 +120,10 @@ pub fn new_context(device: u64) -> u64 {
         depth_state: 0,
         stencil_ref: 0,
         raster: 0,
+        vs_srv: alloc::vec![0; RESOURCE_SLOTS],
+        ps_srv: alloc::vec![0; RESOURCE_SLOTS],
+        vs_samplers: [0; SAMPLER_SLOTS],
+        ps_samplers: [0; SAMPLER_SLOTS],
     })
 }
 
@@ -156,6 +170,90 @@ fn clear_state(c: &mut Context) {
     hold(&mut c.depth_state, 0);
     c.stencil_ref = 0;
     hold(&mut c.raster, 0);
+    for v in c.vs_srv.iter_mut().chain(c.ps_srv.iter_mut()) {
+        hold(v, 0);
+    }
+    for v in c.vs_samplers.iter_mut().chain(c.ps_samplers.iter_mut()) {
+        hold(v, 0);
+    }
+}
+
+/// Binds `n` objects from the program's array into `slots` from `start`;
+/// `ok` says which objects are of the right kind.
+fn set_slots(slots: &mut [u64], start: u32, n: u32, items: u64, ok: fn(u64) -> bool) {
+    for i in 0..n as usize {
+        let at = start as usize + i;
+        if at >= slots.len() {
+            break;
+        }
+        let p = if items == 0 { 0 } else { rd64(items, 8 * i as u64) };
+        hold(&mut slots[at], if p == 0 || ok(p) { p } else { 0 });
+    }
+}
+
+fn get_slots(slots: &[u64], start: u32, n: u32, out: u64) {
+    if out == 0 {
+        return;
+    }
+    for i in 0..n as usize {
+        let p = slots.get(start as usize + i).copied().unwrap_or(0);
+        get_held(p, (out + 8 * i as u64) as *mut u64);
+    }
+}
+
+fn is_srv(p: u64) -> bool {
+    view_of(p, Kind::Shader).is_some()
+}
+
+fn is_sampler(p: u64) -> bool {
+    child::<Sampler>(p).is_some()
+}
+
+extern "win64" fn c_ps_set_srv(this: u64, start: u32, n: u32, views: u64) {
+    guarded(|| set_slots(&mut ctx(this).ps_srv, start, n, views, is_srv));
+}
+
+extern "win64" fn c_vs_set_srv(this: u64, start: u32, n: u32, views: u64) {
+    guarded(|| set_slots(&mut ctx(this).vs_srv, start, n, views, is_srv));
+}
+
+extern "win64" fn c_ps_get_srv(this: u64, start: u32, n: u32, out: u64) {
+    guarded(|| get_slots(&ctx(this).ps_srv, start, n, out));
+}
+
+extern "win64" fn c_vs_get_srv(this: u64, start: u32, n: u32, out: u64) {
+    guarded(|| get_slots(&ctx(this).vs_srv, start, n, out));
+}
+
+extern "win64" fn c_ps_set_samplers(this: u64, start: u32, n: u32, items: u64) {
+    guarded(|| set_slots(&mut ctx(this).ps_samplers, start, n, items, is_sampler));
+}
+
+extern "win64" fn c_vs_set_samplers(this: u64, start: u32, n: u32, items: u64) {
+    guarded(|| set_slots(&mut ctx(this).vs_samplers, start, n, items, is_sampler));
+}
+
+extern "win64" fn c_ps_get_samplers(this: u64, start: u32, n: u32, out: u64) {
+    guarded(|| get_slots(&ctx(this).ps_samplers, start, n, out));
+}
+
+extern "win64" fn c_vs_get_samplers(this: u64, start: u32, n: u32, out: u64) {
+    guarded(|| get_slots(&ctx(this).vs_samplers, start, n, out));
+}
+
+extern "win64" fn c_draw_instanced(this: u64, count: u32, instances: u32, first: u32, base: u32) {
+    guarded(|| d3d11draw::draw(ctx(this), count, first, None, (instances, base)));
+}
+
+extern "win64" fn c_draw_indexed_instanced(
+    this: u64,
+    count: u32,
+    instances: u32,
+    first: u32,
+    base: i32,
+    first_instance: u32,
+) {
+    guarded(|| d3d11draw::draw(ctx(this), count, first, Some(base), (instances, first_instance)));
 }
 
 // ---- Shaders, states and drawing ---------------------------------------------------------
@@ -298,11 +396,11 @@ extern "win64" fn c_get_raster(this: u64, out: *mut u64) {
 }
 
 extern "win64" fn c_draw(this: u64, count: u32, first: u32) {
-    guarded(|| d3d11draw::draw(ctx(this), count, first, None));
+    guarded(|| d3d11draw::draw(ctx(this), count, first, None, (1, 0)));
 }
 
 extern "win64" fn c_draw_indexed(this: u64, count: u32, first: u32, base: i32) {
-    guarded(|| d3d11draw::draw(ctx(this), count, first, Some(base)));
+    guarded(|| d3d11draw::draw(ctx(this), count, first, Some(base), (1, 0)));
 }
 
 extern "win64" fn c_device(this: u64, out: *mut u64) {
@@ -829,9 +927,9 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     set_private::<Context, 0> as *const (),
     set_private_unknown::<Context, 0> as *const (),
     c_vs_set_constants as *const (),
-    missing!("ID3D11DeviceContext::PSSetShaderResources"),
+    c_ps_set_srv as *const (),
     c_ps_set_shader as *const (),
-    missing!("ID3D11DeviceContext::PSSetSamplers"),
+    c_ps_set_samplers as *const (),
     c_vs_set_shader as *const (),
     c_draw_indexed as *const (),
     c_draw as *const (),
@@ -841,13 +939,13 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     c_set_layout as *const (),
     c_set_vertex_buffers as *const (),
     c_set_index_buffer as *const (),
-    missing!("ID3D11DeviceContext::DrawIndexedInstanced"),
-    missing!("ID3D11DeviceContext::DrawInstanced"),
+    c_draw_indexed_instanced as *const (),
+    c_draw_instanced as *const (),
     missing!("ID3D11DeviceContext::GSSetConstantBuffers"),
     missing!("ID3D11DeviceContext::GSSetShader"),
     c_set_topology as *const (),
-    missing!("ID3D11DeviceContext::VSSetShaderResources"),
-    missing!("ID3D11DeviceContext::VSSetSamplers"),
+    c_vs_set_srv as *const (),
+    c_vs_set_samplers as *const (),
     missing!("ID3D11DeviceContext::Begin"),
     missing!("ID3D11DeviceContext::End"),
     missing!("ID3D11DeviceContext::GetData"),
@@ -894,9 +992,9 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     missing!("ID3D11DeviceContext::CSSetSamplers"),
     missing!("ID3D11DeviceContext::CSSetConstantBuffers"),
     c_vs_get_constants as *const (),
-    missing!("ID3D11DeviceContext::PSGetShaderResources"),
+    c_ps_get_srv as *const (),
     c_ps_get_shader as *const (),
-    missing!("ID3D11DeviceContext::PSGetSamplers"),
+    c_ps_get_samplers as *const (),
     c_vs_get_shader as *const (),
     c_ps_get_constants as *const (),
     c_get_layout as *const (),
@@ -905,8 +1003,8 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     missing!("ID3D11DeviceContext::GSGetConstantBuffers"),
     missing!("ID3D11DeviceContext::GSGetShader"),
     c_get_topology as *const (),
-    missing!("ID3D11DeviceContext::VSGetShaderResources"),
-    missing!("ID3D11DeviceContext::VSGetSamplers"),
+    c_vs_get_srv as *const (),
+    c_vs_get_samplers as *const (),
     missing!("ID3D11DeviceContext::GetPredication"),
     missing!("ID3D11DeviceContext::GSGetShaderResources"),
     missing!("ID3D11DeviceContext::GSGetSamplers"),

@@ -1003,6 +1003,23 @@ pub struct View {
     desc: [u32; 6],
 }
 
+impl View {
+    /// A shader resource view's first mip level, level count, first array
+    /// slice and slice count.
+    pub fn shader_range(&self) -> (u32, u32, u32, u32) {
+        if self.desc[1] == 5 {
+            (self.desc[2], self.desc[3], self.desc[4], self.desc[5])
+        } else {
+            (self.desc[2], self.desc[3], 0, 1)
+        }
+    }
+
+    /// Whether a shader resource view is a 2D texture array.
+    pub fn is_array(&self) -> bool {
+        self.desc[1] == 5
+    }
+}
+
 impl Drop for View {
     fn drop(&mut self) {
         com::release(self.resource.first());
