@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-health force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-agents test-audio test-sound test-quick test-vmx test-backup-cloud
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick
 
 all: iso
 
@@ -931,8 +931,10 @@ $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.tx
 # in its own container (its own copy of build/ and its own network ports).
 test: test-deps
 	@$(MAKE) --no-print-directory test-host
-	@$(MAKE) --no-print-directory test-boot
-	@$(MAKE) --no-print-directory test-health
+	@$(MAKE) --no-print-directory test-boot-desktop
+	@$(MAKE) --no-print-directory test-boot-devices
+	@$(MAKE) --no-print-directory test-boot-health
+	@$(MAKE) --no-print-directory test-boot-vms
 	@$(MAKE) --no-print-directory test-agents
 	@$(MAKE) --no-print-directory test-quick
 	@$(MAKE) --no-print-directory test-install
@@ -986,9 +988,18 @@ CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
 	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
 	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
 
+# The boot tests, in parts so that no recipe nears the shell's limit of
+# 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
+# part they belong to; tools/docker-gate.sh runs each part on its own,
+# once for each firmware.
+TEST_BOOT_PARTS := test-boot-desktop test-boot-devices test-boot-health test-boot-vms
+
 test-boot: test-deps
-	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
-	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	@for t in $(TEST_BOOT_PARTS); do $(MAKE) --no-print-directory -j1 $$t || exit 1; done
+
+# The desktop: first boot, apps, Claude, files, settings.
+test-boot-desktop: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
@@ -1419,6 +1430,12 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
+	done
+
+# Windows programs, SATA and remote desktop, USB and backup.
+test-boot-devices: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
 	  echo keep | mcopy -i build/disk-apps-$$fw.img - ::/fnotes-keep.txt; \
@@ -1578,6 +1595,13 @@ test-boot: test-deps
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
 	  fi; \
+	done
+
+# Network, crash recovery and health.
+test-boot-health: test-deps
+	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
+	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  mmd -i build/disk-net-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-net-$$fw.img - ::/FoddiOS/sharing; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17017-:7007,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
@@ -1629,111 +1653,6 @@ test-boot: test-deps
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
-	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
-	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
-	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
-	      "init: power button pressed, shutting down" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  cp $(DISK) build/disk-server-$$fw.img; mmd -i build/disk-server-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-server-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm" QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
-	    tools/qemu-test.sh build/test/servertest.iso $$fw timeout "init: started srvcon" "srvcon: ready, " \
-	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" || exit 1; \
-	  if grep -q "init: started shell" build/test/servertest-$$fw.log; then echo "FAIL: the desktop started in server mode"; exit 1; fi; \
-	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
-	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
-	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
-	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
-	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
-	    "[kernel] critical: the last session ended in a kernel panic: panic record test at src/main.rs:" \
-	    "[kernel] before the panic: " "panic record test: found" || exit 1; \
-	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
-	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
-	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/smaptest.iso $$fw fail \
-	    "Page fault at 0x0000000040000000 (protection violation, read, kernel mode)" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/usertest.iso $$fw pass "Kernel protections: SMEP, SMAP, UMIP" \
-	    "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
-	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
-	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
-	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
-	    "vm-check: ok: a debug exception goes to the guest's handler" "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
-	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
-	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
-	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
-	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
-	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
-	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" \
-	    "netd: NAT switch port for 02:fd:00:00:00:03" "netd: internal switch port for 02:fd:00:00:00:05" \
-	    "vm3: guest: DHCP lease 192.168.137.103, gateway 192.168.137.1" \
-	    "vm4: guest: DHCP lease 192.168.137.104, gateway 192.168.137.1" \
-	    "vm5: guest: DHCP lease 192.168.138.105, gateway 0.0.0.0" \
-	    "vm3: guest: ping 192.168.137.1: reply" "vm4: guest: ping 192.168.137.1: reply" \
-	    "vm3: guest: ping 10.0.2.2: reply" "vm4: guest: ping 10.0.2.2: reply" \
-	    "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
-	    "vm5: guest: ping 10.0.2.2: no ARP reply" "vm5: guest: ping 192.168.137.103: no ARP reply" \
-	    "vm3: guest halted" "vm4: guest halted" "vm5: guest halted" || exit 1; \
-	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
-	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
-	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
-	  ( python3 tools/nat-peer.py 47610 & PEER=$$!; trap 'kill $$PEER' EXIT; \
-	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 QEMU_MEM=1G \
-	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
-	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
-	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
-	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
-	    "netd: NAT switch port for 02:fd:00:00:00:01" "netd: NAT switch: 192.168.137.101 for 02:fd:00:00:00:01" \
-	    "vm1: udhcpc: eth0 has 192.168.137.101" "vm1: 64 bytes from 10.0.2.2" \
-	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest powered off" \
-	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" ) || exit 1; \
-	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
-	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
-	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
-	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
-	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
-	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
-	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS)" \
-	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
-	    "vm32: guest: ping 192.168.137.1: reply" "vm32: processor 1 started" \
-	    "vm32: guest: 2 processors, this one is number 0" "vm32: guest: counted to 40000 together: right" \
-	    "vm32: guest: 1 processor(s) answered an interrupt" "vm32: guest: 10 timer interrupts" "vmmd: 'Test VM' ended (exit code 0)" "vmmd: took a snapshot of 'Test VM'" "vmmd: 'Test VM' is back at its snapshot" \
-	    "vms-check: 'Test VM' went back to its snapshot, disk and settings" "vms-check: all checks passed" || exit 1; \
-	  tools/mkvm-machine.sh build/test/disk-vmmd-$$fw.img build/linux-guest Linux || exit 1; \
-	  : "Two snapshot copies FoddiOS did not finish: a partial one, and a complete one not in its place yet."; \
-	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
-	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
-	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
-	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
-	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
-	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS" \
-	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
-	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
-	    "vms: ready, 2 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB, 1 processor(s))" \
-	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, 2 processor(s), autostart on" \
-	    "vms: started 'Linux'" "vm32: linux# typed" "vm32: guest asked for a restart" "vm32: power button" \
-	    "vm32: guest powered off" "vmmd: 'Linux' ended (exit code 0)" "vmmd: 'Linux' is now 'Linux-2'" \
-	    "vmmd: took a snapshot of 'Macchina 1'" "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
-	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Linux-2/vm.cfg" | grep -q "^guest=linux$$" \
-	    || { echo "FAIL: the machine's folder was not renamed"; exit 1; }; \
-	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/disk.img" | grep -q "^copied$$" \
-	    || { echo "FAIL: an interrupted snapshot copy was not put in place"; exit 1; }; \
-	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
-	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
-	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
-	    | grep -q "guest=test switch=internal memory=128 cpus=2 autostart=1" \
-	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
-	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
-	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
-	done
-
-# The health monitor, the repairs, the Security Center and the home
-# network, with the stand-in services (part of the boot tests until its
-# commands no longer fitted in one shell command line, 128 KiB).
-test-health: test-deps
-	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
-	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
 	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\nexplain-fixes=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
@@ -1868,6 +1787,12 @@ test-health: test-deps
 	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
+	done
+
+# Security, virtual machines and IPC.
+test-boot-vms: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
@@ -1917,6 +1842,103 @@ test-health: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-page-$$fw.ppm 400,240=27262b 860,340=27262b || exit 1; \
 	  python3 tools/check-screen.py build/screen-health-card-$$fw.ppm 1035,525=6383c6 1000,480!=000000 || exit 1; \
+	  QEMU_KEYS="until:init:_take_a_photo wait:1 dump:build/screen-textmode-$$fw.ppm mon:system_powerdown" QEMU_KEYS_AFTER="init: all services running" QEMU_NET=1 QEMU_TIMEOUT=90 \
+	    tools/qemu-test.sh build/test/textmode.iso $$fw off "text mode, the log stays on screen" "SATA controller (AHCI: supported)" \
+	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
+	      "init: power button pressed, shutting down" "[kernel] powering off (ACPI S5)" || exit 1; \
+	  cp $(DISK) build/disk-server-$$fw.img; mmd -i build/disk-server-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-server-$$fw.img - ::/FoddiOS/sharing; \
+	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm" QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
+	    tools/qemu-test.sh build/test/servertest.iso $$fw timeout "init: started srvcon" "srvcon: ready, " \
+	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" || exit 1; \
+	  if grep -q "init: started shell" build/test/servertest-$$fw.log; then echo "FAIL: the desktop started in server mode"; exit 1; fi; \
+	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
+	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
+	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
+	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
+	    "[kernel] critical: the last session ended in a kernel panic: panic record test at src/main.rs:" \
+	    "[kernel] before the panic: " "panic record test: found" || exit 1; \
+	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
+	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
+	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/smaptest.iso $$fw fail \
+	    "Page fault at 0x0000000040000000 (protection violation, read, kernel mode)" || exit 1; \
+	  QEMU_CPU=$(PROTECTED_CPU) tools/qemu-test.sh build/test/usertest.iso $$fw pass "Kernel protections: SMEP, SMAP, UMIP" \
+	    "rejected as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
+	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
+	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
+	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
+	    "vm-check: ok: a debug exception goes to the guest's handler" "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
+	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
+	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
+	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
+	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
+	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
+	    "vm1: guest: ping 10.0.2.15: reply" "vm2: guest: ping 10.0.2.15: reply" "vm1: guest halted" "vm2: guest halted" \
+	    "netd: NAT switch port for 02:fd:00:00:00:03" "netd: internal switch port for 02:fd:00:00:00:05" \
+	    "vm3: guest: DHCP lease 192.168.137.103, gateway 192.168.137.1" \
+	    "vm4: guest: DHCP lease 192.168.137.104, gateway 192.168.137.1" \
+	    "vm5: guest: DHCP lease 192.168.138.105, gateway 0.0.0.0" \
+	    "vm3: guest: ping 192.168.137.1: reply" "vm4: guest: ping 192.168.137.1: reply" \
+	    "vm3: guest: ping 10.0.2.2: reply" "vm4: guest: ping 10.0.2.2: reply" \
+	    "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
+	    "vm5: guest: ping 10.0.2.2: no ARP reply" "vm5: guest: ping 192.168.137.103: no ARP reply" \
+	    "vm3: guest halted" "vm4: guest halted" "vm5: guest halted" || exit 1; \
+	  grep -ho "DHCP lease 10\.0\.2\.[0-9]*" build/test/vmnettest-$$fw.log | sort | uniq -d | grep . && { echo "FAIL: two machines share an address"; exit 1; }; \
+	  grep -h "DHCP lease" build/test/vmnettest-$$fw.log | sed 's/^/    /'; \
+	  cp $(LINUX_DISK) build/test/linux-disk-$$fw.img; \
+	  ( python3 tools/nat-peer.py 47610 & PEER=$$!; trap 'kill $$PEER' EXIT; \
+	  QEMU_DISK=build/test/linux-disk-$$fw.img QEMU_DISK_RW=1 QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 QEMU_MEM=1G \
+	    tools/qemu-test.sh build/test/vmlinuxtest.iso $$fw timeout \
+	    "vm1: Linux, 128 MiB" "vm1: [    0.000000] Linux version 6.8" "XT-PIC      timer" \
+	    "virtio_blk virtio1: [vda] 16384 512-byte logical blocks" "vesafb: mode is 800x600x32" \
+	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
+	    "netd: NAT switch port for 02:fd:00:00:00:01" "netd: NAT switch: 192.168.137.101 for 02:fd:00:00:00:01" \
+	    "vm1: udhcpc: eth0 has 192.168.137.101" "vm1: 64 bytes from 10.0.2.2" \
+	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest powered off" \
+	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" ) || exit 1; \
+	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
+	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
+	    || { echo "FAIL: the Linux guest's write is not in its disk image"; exit 1; }; \
+	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
+	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
+	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
+	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS)" \
+	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
+	    "vm32: guest: ping 192.168.137.1: reply" "vm32: processor 1 started" \
+	    "vm32: guest: 2 processors, this one is number 0" "vm32: guest: counted to 40000 together: right" \
+	    "vm32: guest: 1 processor(s) answered an interrupt" "vm32: guest: 10 timer interrupts" "vmmd: 'Test VM' ended (exit code 0)" "vmmd: took a snapshot of 'Test VM'" "vmmd: 'Test VM' is back at its snapshot" \
+	    "vms-check: 'Test VM' went back to its snapshot, disk and settings" "vms-check: all checks passed" || exit 1; \
+	  tools/mkvm-machine.sh build/test/disk-vmmd-$$fw.img build/linux-guest Linux || exit 1; \
+	  : "Two snapshot copies FoddiOS did not finish: a partial one, and a complete one not in its place yet."; \
+	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
+	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
+	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
+	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
+	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
+	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS" \
+	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
+	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
+	    "vms: ready, 2 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB, 1 processor(s))" \
+	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, 2 processor(s), autostart on" \
+	    "vms: started 'Linux'" "vm32: linux# typed" "vm32: guest asked for a restart" "vm32: power button" \
+	    "vm32: guest powered off" "vmmd: 'Linux' ended (exit code 0)" "vmmd: 'Linux' is now 'Linux-2'" \
+	    "vmmd: took a snapshot of 'Macchina 1'" "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Linux-2/vm.cfg" | grep -q "^guest=linux$$" \
+	    || { echo "FAIL: the machine's folder was not renamed"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/disk.img" | grep -q "^copied$$" \
+	    || { echo "FAIL: an interrupted snapshot copy was not put in place"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
+	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
+	    | grep -q "guest=test switch=internal memory=128 cpus=2 autostart=1" \
+	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
+	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
+	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
 	done
 
 # The hardware test session (`readonlydisks`, ADR-0049): a live boot with a

@@ -159,6 +159,9 @@ release moves it under its version when `develop` is merged into `main`.
   and the USB boot may last eight minutes; the Task Manager screenshot
   waits three seconds after the filter is typed. The shell and healthd
   log when a call to healthd or the disk takes two seconds or more.
+- `make test-boot` runs in four parts (`test-boot-desktop`, `-devices`,
+  `-health`, `-vms`): as one recipe it had reached the shell's 128 KiB
+  limit for a command, and the local gate now runs the parts side by side.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
