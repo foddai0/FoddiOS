@@ -384,6 +384,10 @@ pub struct Desktop<'a> {
     geom: BarGeom,
     /// The moving wallpaper's clock.
     motion: WallClock,
+    /// The desktop is on screens that are not this machine's: a moving
+    /// wallpaper stays still, since every frame of it would cross the
+    /// network.
+    away: bool,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -466,6 +470,7 @@ impl<'a> Desktop<'a> {
             walls: [const { None }; MAX_OUTPUTS],
             geom,
             motion: WallClock::new(),
+            away: outputs.iter().flatten().any(|o| o.away),
             bar,
             menu,
             menu_open: false,
@@ -660,6 +665,18 @@ impl<'a> Desktop<'a> {
     fn outputs_changed(&mut self, d: &mut Display) {
         let outputs = d.outputs();
         let Some(p) = outputs.iter().flatten().find(|o| o.primary).copied() else { return };
+        let away = outputs.iter().flatten().any(|o| o.away);
+        if away != self.away {
+            self.away = away;
+            if away {
+                println!(
+                    "shell: the wallpaper stays still while the desktop is not on this machine"
+                );
+            } else {
+                println!("shell: the wallpaper may move again");
+                self.motion.arm(d, aurora::FRAME_MS);
+            }
+        }
         self.set_menu(d, false);
         self.place_walls(d, &outputs);
         self.origin = (p.x, p.y);
@@ -679,7 +696,7 @@ impl<'a> Desktop<'a> {
     /// less on a slow computer.
     fn wall_frame(&mut self, d: &Display) {
         self.motion.fired();
-        if !wallpaper_moves() {
+        if !wallpaper_moves() || self.away {
             return;
         }
         let start = syscall::uptime_ms();
@@ -1457,7 +1474,10 @@ impl<'a> Desktop<'a> {
     fn arm_clock(&mut self, d: &Display) {
         let now = syscall::time_now_ms();
         self.shown_minute = (now / 60_000) as i64;
-        let _ = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50);
+        if let Err(e) = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50) {
+            // Without it the clock, and the backup and update cards, stop.
+            println!("shell: cannot arm the clock: error {e}");
+        }
     }
 
     // ---- windows and apps ---------------------------------------------
@@ -1495,7 +1515,13 @@ impl<'a> Desktop<'a> {
             let shown = self.tasks.iter().flatten().any(|t| t.client == client && t.visible);
             if r.shown != Some(shown) {
                 let pid = process::pid(r.process);
-                match health::app_window(crate::HEALTH, pid, shown) {
+                let asked = syscall::uptime_ms();
+                let result = health::app_window(crate::HEALTH, pid, shown);
+                let took = syscall::uptime_ms().saturating_sub(asked);
+                if took >= 2000 {
+                    println!("shell: healthd took {took} ms to answer");
+                }
+                match result {
                     Ok(()) => r.shown = Some(shown),
                     Err(e) => println!("shell: cannot tell healthd about pid {pid}: error {e}"),
                 }

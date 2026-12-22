@@ -80,7 +80,8 @@ pub const CLIENT_GONE: u64 = 19;
 
 /// The `data[0]`-th output (screen). Reply: `data[0]` 1 if it exists,
 /// `data[1]` x,y and `data[2]` w,h (packed) in desktop coordinates,
-/// `data[3]` flags (bit 0 primary, bit 1 eased pointer movement).
+/// `data[3]` flags (bit 0 primary, bit 1 eased pointer movement, bit 2
+/// not a screen of this machine: a remote session's).
 pub const OUTPUT_LIST: u64 = 20;
 /// Shell and system clients: place output `data[0]` at `data[1]` (x,y
 /// packed); bit 0 of `data[2]` makes it the primary one. Outputs may not
@@ -757,6 +758,9 @@ pub struct Output {
     pub primary: bool,
     /// Eased pointer movement between screens (the same for all).
     pub ease: bool,
+    /// Not a screen of this machine: what it shows travels over the
+    /// network (the same for all).
+    pub away: bool,
 }
 
 impl Display {
@@ -777,6 +781,7 @@ impl Display {
             height,
             primary: flags & 1 != 0,
             ease: flags & 2 != 0,
+            away: flags & 4 != 0,
         }))
     }
 
@@ -793,7 +798,7 @@ impl Display {
         if out[0].is_none() {
             let (width, height) = (self.width as i32, self.height as i32);
             out[0] =
-                Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true });
+                Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true, away: false });
         }
         if let Some(p) = out.iter().flatten().find(|o| o.primary) {
             (self.width, self.height) = (p.width as u32, p.height as u32);
