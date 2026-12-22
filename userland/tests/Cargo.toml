@@ -66,6 +66,10 @@ name = "vms-check"
 path = "src/vms_check.rs"
 
 [[bin]]
+name = "mcp-check"
+path = "src/mcp_check.rs"
+
+[[bin]]
 name = "llm-check"
 path = "src/llm_check.rs"
 

@@ -81,7 +81,15 @@ dependencies = [
  "foddi-json",
  "foddi-lan",
  "foddi-locale",
+ "foddi-mcp",
  "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
+name = "consentd"
+version = "0.1.0"
+dependencies = [
  "libfoddi",
 ]
 
@@ -263,6 +271,14 @@ name = "foddi-math"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-mcp"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-json",
+]
+
+[[package]]
 name = "foddi-netfilter"
 version = "0.1.0"
 
@@ -422,6 +438,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcpd"
+version = "0.1.0"
+dependencies = [
+ "foddi-chatapi",
+ "foddi-http",
+ "foddi-json",
+ "foddi-mcp",
+ "libfoddi",
+]
+
+[[package]]
 name = "megaraid"
 version = "0.1.0"
 dependencies = [
@@ -544,6 +571,7 @@ dependencies = [
  "foddi-lan",
  "foddi-locale",
  "foddi-math",
+ "foddi-mcp",
  "foddi-nvgpu",
  "foddi-qr",
  "foddi-scan",

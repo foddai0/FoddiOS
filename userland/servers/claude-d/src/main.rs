@@ -12,6 +12,9 @@
 //! shell's endpoint (app and window tools, `libfoddi::shell`), 4 = healthd
 //! (badge 1), 5 = securityd (badge 1).
 //!
+//! Other AI programs the user allowed reach the same tools through `mcpd`
+//! (`mcp.rs`, ADR-0101).
+//!
 //! The user may give the assistant, the optimization and the system's own
 //! questions to other agents: services with an OpenAI-compatible API and
 //! models on this computer (ADR-0064). `session.rs` runs the user's
@@ -45,6 +48,7 @@ mod diagnose;
 mod explain;
 mod keys;
 mod local;
+mod mcp;
 mod report;
 mod review;
 mod session;
@@ -363,6 +367,9 @@ fn main() -> i32 {
     // When the timer rings next (uptime, ms).
     let mut rings_at: Option<u64> = None;
 
+    // The other AI programs the user allowed.
+    let mut mcp = mcp::Mcp::load(&mut disk);
+
     let mut clients = Clients { slots: [(0, 0, 0); MAX_CLIENTS], windows: 0 };
     let mut session: Option<Session> = None;
     // The outside text each client's conversation has read.
@@ -394,6 +401,10 @@ fn main() -> i32 {
                     return clients.attach(badge, msg.cap as Handle);
                 }
                 let buf = clients.buffer(badge).ok_or(EINVAL)?;
+                if mcp::Mcp::owns(msg.label) {
+                    let mut ctx = mcp::Ctx { disk: &mut disk, shell };
+                    return mcp.handle(badge, &msg, buf, &mut ctx, &mut reply);
+                }
                 match msg.label {
                     CLAUDE_STATUS => {
                         reply.data[0] = (key_len > 0) as u64;

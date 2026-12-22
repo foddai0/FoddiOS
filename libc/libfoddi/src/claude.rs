@@ -75,6 +75,48 @@ pub const CLAUDE_SET_AGENTS: u64 = 14;
 /// `data[0]` is 1 when it could not be saved (no disk) and lasts until
 /// the next start. Only for Settings (`EPERM` for others).
 pub const CLAUDE_SET_AGENT_KEY: u64 = 15;
+
+/// Other AI programs (MCP, ADR-0101). For Settings (`EPERM` for others):
+/// the switch and the programs as text in the buffer (`data[0]` bytes,
+/// the form of `FoddiOS/mcp.conf` without the hashes).
+pub const CLAUDE_MCP_CLIENTS: u64 = 32;
+/// Settings: serves the allowed programs (`data[0]` = 1) or nobody (0).
+pub const CLAUDE_MCP_SWITCH: u64 = 33;
+/// Settings: allows the program named in the buffer (`data[0]` bytes) to
+/// do `data[1]` (`foddi_mcp::clients::Allow`). Reply: its token in the
+/// buffer (`data[0]` bytes), which is not kept and cannot be shown again.
+/// `EEXIST` when the name is taken, the list full or the name not valid.
+pub const CLAUDE_MCP_ADD: u64 = 34;
+/// Settings: program `data[0]` is no longer allowed.
+pub const CLAUDE_MCP_REMOVE: u64 = 35;
+/// For `mcpd` (badge [`BADGE_MCP`], `EPERM` for others): whether the
+/// switch is on (reply `data[0]`).
+pub const CLAUDE_MCP_STATE: u64 = 36;
+/// `mcpd`: the tools of the program that holds the token in the buffer
+/// (`data[0]` bytes), as the JSON array of `tools/list`. `EACCES`: no
+/// program holds it.
+pub const CLAUDE_MCP_TOOLS: u64 = 37;
+/// `mcpd`: calls a tool. The buffer holds the token, the tool's name and
+/// its JSON input one after the other (`data[0..3]`: their lengths).
+/// Reply: `data[0]` = `MCP_*`; `data[1]` = length of the text in the
+/// buffer, or the ticket for [`CLAUDE_MCP_RESULT`]. `EACCES` as above,
+/// `EPERM` when the program may not use the tool.
+pub const CLAUDE_MCP_CALL: u64 = 38;
+/// `mcpd`: what became of the call with ticket `data[0]`; reply as above.
+pub const CLAUDE_MCP_RESULT: u64 = 39;
+/// `mcpd`: the program went away: call `data[0]` is not to run.
+pub const CLAUDE_MCP_CANCEL: u64 = 40;
+
+/// The tool ran.
+pub const MCP_DONE: u64 = 0;
+/// It failed or was not allowed: the text says why.
+pub const MCP_FAILED: u64 = 1;
+/// The user is being asked.
+pub const MCP_WAITING: u64 = 2;
+
+/// The badge of `mcpd`'s capability to `claude-d`.
+pub const BADGE_MCP: u64 = 4;
+
 pub const PIECE_TEXT: u64 = 1;
 pub const PIECE_SEARCHING: u64 = 2;
 pub const PIECE_DONE: u64 = 3;
@@ -139,6 +181,21 @@ pub fn confirm_key(action: u64) -> &'static str {
     }
 }
 
+/// The text that names an action in a question about another AI program
+/// (ADR-0101), with the same places as [`confirm_key`].
+pub fn consent_key(action: u64) -> &'static str {
+    match action {
+        ACTION_CREATE_FOLDER => "consent.create_folder",
+        ACTION_WRITE => "consent.write",
+        ACTION_OVERWRITE => "consent.overwrite",
+        ACTION_MOVE => "consent.move",
+        ACTION_DELETE => "consent.delete",
+        ACTION_OPEN_APP => "consent.open_app",
+        ACTION_FOCUS => "consent.focus",
+        _ => "consent.other",
+    }
+}
+
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;
 pub const STOP_MAX_TOKENS: u64 = 1;
@@ -173,6 +230,14 @@ pub enum Piece<'a> {
     Confirm(u64, &'a str, &'a str, &'a str),
     /// A tool call to run: name and input (JSON).
     Tool(&'a str, &'a str),
+}
+
+/// A tool call of another program ([`CLAUDE_MCP_CALL`]).
+pub enum Called<'a> {
+    /// Its text, and whether it failed.
+    Done(&'a str, bool),
+    /// The user is being asked: the ticket to come back with.
+    Waiting(u64),
 }
 
 /// The agent that answers: the name the user gave it and its kind.
@@ -306,6 +371,102 @@ impl Claude {
         msg.data[1] = k.len() as u64;
         call(self.server, &mut msg)?;
         Ok(msg.data[0] == 0)
+    }
+
+    /// The switch of the MCP server and the allowed programs, as text.
+    pub fn mcp_clients(&mut self) -> Result<&str, i64> {
+        let mut msg = Message::new(CLAUDE_MCP_CLIENTS);
+        call(self.server, &mut msg)?;
+        Ok(self.text(msg.data[0]))
+    }
+
+    pub fn mcp_switch(&mut self, on: bool) -> Result<(), i64> {
+        let mut msg = Message::new(CLAUDE_MCP_SWITCH);
+        msg.data[0] = on as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Allows a program, its files in `folders` (one per line); hands its
+    /// token to `f` and wipes it from the shared buffer.
+    pub fn mcp_add(
+        &mut self,
+        name: &str,
+        allow: u8,
+        folders: &str,
+        f: impl FnOnce(&str),
+    ) -> Result<(), i64> {
+        let end = name.len() + folders.len();
+        let to = self.buf.get_mut(..end).ok_or(EINVAL)?;
+        to[..name.len()].copy_from_slice(name.as_bytes());
+        to[name.len()..].copy_from_slice(folders.as_bytes());
+        let mut msg = Message::new(CLAUDE_MCP_ADD);
+        msg.data[0] = name.len() as u64;
+        msg.data[1] = allow as u64;
+        msg.data[2] = folders.len() as u64;
+        call(self.server, &mut msg)?;
+        f(self.text(msg.data[0]));
+        let len = (msg.data[0] as usize).min(self.buf.len());
+        self.buf[..len].fill(0);
+        Ok(())
+    }
+
+    pub fn mcp_remove(&mut self, id: u8) -> Result<(), i64> {
+        let mut msg = Message::new(CLAUDE_MCP_REMOVE);
+        msg.data[0] = id as u64;
+        call(self.server, &mut msg)
+    }
+
+    /// Whether other AI programs are served.
+    pub fn mcp_on(&mut self) -> Result<bool, i64> {
+        let mut msg = Message::new(CLAUDE_MCP_STATE);
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0] == 1)
+    }
+
+    /// The tools of the program that holds `token` (JSON).
+    pub fn mcp_tools(&mut self, token: &str) -> Result<&str, i64> {
+        self.buf.get_mut(..token.len()).ok_or(EINVAL)?.copy_from_slice(token.as_bytes());
+        let mut msg = Message::new(CLAUDE_MCP_TOOLS);
+        msg.data[0] = token.len() as u64;
+        call(self.server, &mut msg)?;
+        Ok(self.text(msg.data[0]))
+    }
+
+    /// Calls a tool for the program that holds `token`.
+    pub fn mcp_call(&mut self, token: &str, name: &[u8], input: &[u8]) -> Result<Called<'_>, i64> {
+        let mut msg = Message::new(CLAUDE_MCP_CALL);
+        let mut at = 0;
+        for (i, part) in [token.as_bytes(), name, input].into_iter().enumerate() {
+            self.buf.get_mut(at..at + part.len()).ok_or(EINVAL)?.copy_from_slice(part);
+            at += part.len();
+            msg.data[i] = part.len() as u64;
+        }
+        self.called(msg)
+    }
+
+    /// What became of a call that waited for the user.
+    pub fn mcp_result(&mut self, ticket: u64) -> Result<Called<'_>, i64> {
+        let mut msg = Message::new(CLAUDE_MCP_RESULT);
+        msg.data[0] = ticket;
+        self.called(msg)
+    }
+
+    pub fn mcp_cancel(&mut self, ticket: u64) {
+        let mut msg = Message::new(CLAUDE_MCP_CANCEL);
+        msg.data[0] = ticket;
+        let _ = call(self.server, &mut msg);
+    }
+
+    fn called(&mut self, mut msg: Message) -> Result<Called<'_>, i64> {
+        call(self.server, &mut msg)?;
+        Ok(match msg.data[0] {
+            MCP_WAITING => Called::Waiting(msg.data[1]),
+            kind => Called::Done(self.text(msg.data[1]), kind != MCP_DONE),
+        })
+    }
+
+    fn text(&self, len: u64) -> &str {
+        core::str::from_utf8(&self.buf[..(len as usize).min(self.buf.len())]).unwrap_or("")
     }
 
     /// Answers the pending confirmation.

@@ -191,6 +191,17 @@ Sound takes the permission back or turns the microphone off for every program.
 FoddiOS itself does not send recordings anywhere, but a program you allow can
 also use the network, and what it does with a recording is up to that program.
 
+You can let other AI programs on this computer use FoddiOS's tools through the
+Model Context Protocol (Settings > AI agents > Other AI programs, off by
+default, at 127.0.0.1:11436, which cannot be reached from the network). Each
+program needs its own access key and gets only what you allow: the state of the
+computer and of your network's devices, the files in the folders you choose,
+the titles of the open windows. FoddiOS does not know who makes such a program or where it sends what
+it receives; many send it to a service on the internet, under their own terms.
+Every change waits for your answer. The actions they run or ask you to allow, and
+their attempts to leave those folders, are recorded in
+`FoddiOS/claude-activity.log`.
+
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
@@ -233,6 +244,9 @@ Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; 
 endorsed by them and uses them only to name the services it can connect to.
 Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
 LLC. OneDrive is a trademark of the Microsoft group of companies.
+Model Context Protocol (MCP) is a project of LF Projects, LLC; FoddiOS
+implements its public specification and is not affiliated with, endorsed or
+certified by it.
 
 ## Disclaimer
 

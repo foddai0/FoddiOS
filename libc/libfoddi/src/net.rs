@@ -59,6 +59,8 @@ pub const LISTEN_LOCAL: u64 = 1;
 /// The loopback port of the local models' API (ADR-0055), kept from apps
 /// so that none can take its place.
 pub const MODELS_API_PORT: u16 = 11435;
+/// The loopback port of the MCP server (ADR-0101), kept from apps too.
+pub const MCP_PORT: u16 = 11436;
 /// netd: take the next connection of listener `data[0]`; waits for one
 /// unless `data[1]` has `NOWAIT` (then `EAGAIN`). Reply: `data[0]` the new
 /// socket id, `data[1]` the peer's address, `data[2]` its port.

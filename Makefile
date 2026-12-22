@@ -8,7 +8,7 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd llmapi containersd models \
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check mcp-check llmd llmapi mcpd consentd containersd models \
                  virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/mcp
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-mcp
 
 all: iso
 
@@ -940,6 +940,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-boot-vms
 	@$(MAKE) --no-print-directory test-agents
 	@$(MAKE) --no-print-directory test-quick
+	@$(MAKE) --no-print-directory test-mcp
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
@@ -1061,7 +1062,7 @@ test-boot-desktop: test-deps
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
-	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
+	      "shell: the assistant opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: the assistant brings window" \
 	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool backup status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: asking the user to confirm 52:55:0a:00:02:02 (origin: system journal, security report, devices on the network)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: asking the user to confirm Claude (origin: system journal, " "claude-d: answer finished (0, 9 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
@@ -2533,6 +2534,68 @@ test-release: release-iso $(DISK)
 	  ! grep -E "init: started (fs-check|disk-check|sys-check|winrun|net-check) " $$log || { echo "FAIL: a boot check ran in the release image"; exit 1; }; \
 	  ! mdir -i build/disk-release-$$fw.img ::/WinTest >/dev/null 2>&1 || { echo "FAIL: the release image wrote test files"; exit 1; }; \
 	  echo "release image ($$fw): ok"; \
+	done
+
+# Other AI programs (ADR-0101). A test program with a key of its own finds
+# the tools, reads the health report and a file, and asks twice to delete a
+# folder: the user says no, then yes, on the desktop. A program without a
+# key, or with one nobody gave, is refused. Then Settings allows a program,
+# shows its key once, removes one and turns it all off. The keys are made
+# here, on each run.
+MCP_ASKED := until:the_question_can_be_answered wait:0.5
+# "Don't allow" of the card with the long names.
+MCP_LONG_Y := 538
+MCP_SCRIPT = until:shell:_ready wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it h i ret until:shell:_desktop_ready \
+  $(MCP_ASKED) dump:build/screen-mcp-question-$$fw.ppm \
+  move:-2000,-2000 move:663,418 press release until:the_user_did_not_allow_it until:mcp-check:_asks_once_more \
+  $(MCP_ASKED) move:-2000,-2000 move:810,418 press release until:the_user_allowed_it until:mcp-check:_asks_with_long_names \
+  $(MCP_ASKED) dump:build/screen-mcp-long-$$fw.ppm move:-2000,-2000 move:663,$(MCP_LONG_Y) press release until:the_user_did_not_allow_it until:mcp-check:_done \
+  app:settings until:settings:_ready wait:1 move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
+  dump:build/screen-mcp-agents-$$fw.ppm move:-2000,-2000 move:500,680 press release until:settings:_page_programs wait:1 \
+  dump:build/screen-mcp-programs-$$fw.ppm move:-2000,-2000 move:460,567 press release until:form_for_another_AI_program \
+  e d i t o r move:-2000,-2000 move:500,234 press release move:-2000,-2000 move:500,266 press release \
+  move:-2000,-2000 move:812,189 press release until:choosing_the_folders_of_a_program \
+  move:-2000,-2000 move:390,268 press release move:-2000,-2000 move:500,268 press release wait:0.5 \
+  move:-2000,-2000 move:908,223 press release wait:1 dump:build/screen-mcp-folders-$$fw.ppm \
+  move:-2000,-2000 move:848,679 press release until:1_folder(s)_chosen \
+  move:-2000,-2000 move:500,330 press release move:-2000,-2000 move:500,298 press release wait:1 dump:build/screen-mcp-form-$$fw.ppm \
+  press release wait:0.5 \
+  move:-2000,-2000 move:848,679 press release until:another_AI_program_allowed,_its_key_is_shown wait:1 dump:build/screen-mcp-key-$$fw.ppm \
+  move:-2000,-2000 move:425,366 press release until:the_key_of_the_program_was_copied \
+  move:-2000,-2000 move:848,679 press release until:other_AI_programs_on,_3_allowed \
+  move:-2000,-2000 move:888,322 press release until:other_AI_programs_on,_2_allowed wait:1 \
+  move:-2000,-2000 move:500,202 press release until:mcpd:_off wait:1 dump:build/screen-mcp-off-$$fw.ppm
+
+test-mcp: $(DISK)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-mcp-$$fw.img; log=build/test/agentstest-$$fw.log; keys=build/test/mcp-keys-$$fw; \
+	  cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  python3 -c "import secrets; [print('foddios_mcp_' + secrets.token_hex(32)) for _ in range(2)]" > $$keys; \
+	  python3 -c "import hashlib, sys; a, b = [hashlib.sha256(k.encode()).hexdigest() for k in open(sys.argv[1]).read().split()]; print(f'on\nclient 1 allow=system,read,change,apps name=Prova hash={a}\nfolder 1 docs\nfolder 1 Archivio\nclient 2 allow=system name=Monitor hash={b}')" $$keys | mcopy -o -i $$img - ::/FoddiOS/mcp.conf; \
+	  mcopy -o -i $$img $$keys ::/FoddiOS/mcp-test; \
+	  echo 'appunti per il programma' | mcopy -o -i $$img - ::/docs/nota.txt; \
+	  mmd -i $$img ::/docs/Vittima; echo tesi | mcopy -i $$img - ::/docs/Vittima/tesi.txt; \
+	  QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=4 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="$(MCP_SCRIPT)" \
+	    tools/qemu-test.sh build/test/agentstest.iso $$fw timeout "claude-d: 2 other AI program(s) allowed" "mcpd: on at http://127.0.0.1:11436/mcp" \
+	    "mcp-check: a program without a key is refused" "mcp-check: a program that was not allowed is refused" "mcp-check: a web page is refused" \
+	    "mcp-check: finds FoddiOS" "mcp-check: lists the tools" "mcp-check: another program sees only its own tools" "mcp-check: an older program is served" \
+	    "mcp-check: reads the system's health" "mcp-check: reads a file" "mcp-check: cannot read the system's folder" "mcp-check: cannot leave the folders the user chose" "mcp-check: cannot use a tool it was not given" \
+	    "claude-d: asking the user to confirm docs/Vittima (origin: program 'Prova')" \
+	    "mcp-check: the user did not allow it and the folder is still there" "mcp-check: the user allowed it and the folder is gone" "mcp-check: the user did not allow the long names" "mcp-check: done" \
+	    "claude-d: AI program 3 allowed" "claude-d: AI program 1 removed" "claude-d: other AI programs off" "mcpd: off" || exit 1; \
+	  ! grep -q "mcp-check: FAILED" $$log || { echo "FAIL: mcp-check"; exit 1; }; \
+	  ! grep -q "foddios_mcp_" $$log || { echo "FAIL: a key in the serial log"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/mcp.conf | tr -d '\r' > build/test/mcp-$$fw.conf; \
+	  ! grep -q "^on\|name=Prova\|foddios_mcp_" build/test/mcp-$$fw.conf || { echo "FAIL: still on, or a removed program or a key on the disk"; exit 1; }; \
+	  grep -q "^folder 3 docs$$" build/test/mcp-$$fw.conf && ! grep -q "^folder 1 " build/test/mcp-$$fw.conf || { echo "FAIL: the folders on the disk"; exit 1; }; \
+	  grep -q "^client 3 allow=system,read,apps name=editor hash=[0-9a-f]*$$" build/test/mcp-$$fw.conf || { echo "FAIL: the program allowed in Settings is not on the disk"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/claude-activity.log | tr -d '\r' > build/test/mcp-activity-$$fw.log; \
+	  for line in "read docs/nota.txt (done), origin: program 'Prova'" "read hello.txt (refused: outside its folders), origin: program 'Prova'" \
+	    "move docs/nota.txt -> nota.txt (refused: outside its folders), origin: program 'Prova'" "delete docs/Vittima (not allowed by the user), origin: program 'Prova'" \
+	    "delete docs/Vittima (done), origin: program 'Prova'"; do \
+	    grep -qF "$$line" build/test/mcp-activity-$$fw.log || { echo "FAIL: not in the activity log: $$line"; exit 1; }; \
+	  done; \
 	done
 
 lint: $(TEST_KEYS) $(NVGPU_TEST)

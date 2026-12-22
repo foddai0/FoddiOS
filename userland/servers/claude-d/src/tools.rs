@@ -521,6 +521,28 @@ fn exists(disk: &mut Mount, p: &Path) -> Option<bool> {
     }
 }
 
+/// What a call about files names, without looking at the disk; `None` for
+/// any other tool. `b` counts only for `ACTION_MOVE`.
+pub fn files(call: &Call) -> Result<Option<Plan>, &'static str> {
+    let action = match call.name {
+        b"list_folder" => ACTION_LIST,
+        b"read_file" => ACTION_READ,
+        b"create_folder" => ACTION_CREATE_FOLDER,
+        b"write_file" => ACTION_WRITE,
+        b"move" => ACTION_MOVE,
+        b"delete" => ACTION_DELETE,
+        _ => return Ok(None),
+    };
+    let (a, b) = if action == ACTION_MOVE {
+        (path_arg(call.input, "from")?, path_arg(call.input, "to")?)
+    } else {
+        (path_arg(call.input, "path")?, Path { b: [0; 256], len: 0 })
+    };
+    let reads = matches!(action, ACTION_LIST | ACTION_READ);
+    let effect = if reads { Effect::Reads } else { Effect::Changes };
+    Ok(Some(Plan { action, a, b, effect }))
+}
+
 /// Works out what a call will do, without doing it.
 pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
     let none = Path { b: [0; 256], len: 0 };

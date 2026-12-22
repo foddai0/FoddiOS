@@ -20,7 +20,7 @@
 //! Settings), 14 = the Security Center
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
-//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT). Start argument 0: the system slot (0
+//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `consentd`. Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -33,6 +33,7 @@
 #![no_main]
 
 mod calendar;
+mod consent_card;
 mod desktop;
 mod health_card;
 mod lock;
@@ -92,6 +93,9 @@ pub const NVGPU: ipc::Handle = 18;
 /// settings (ADR-0090) and mints a badge for each Windows program and for
 /// Settings.
 pub const AUDIO: ipc::Handle = 19;
+/// Questions about other AI programs (`consentd`): kept here, so that no
+/// app can answer them.
+pub const CONSENT: ipc::Handle = 20;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -116,6 +120,10 @@ pub const POWER_BUTTON: u64 = 1 << 6;
 pub const SOUND: u64 = 1 << 16;
 /// The sound settings are saved a moment after they changed.
 pub const TIMER_SOUND: u64 = 1 << 17;
+/// consentd signals it when the open question changes.
+pub const CONSENT_CHANGED: u64 = 1 << 62;
+/// The question card may be answered now.
+pub const CONSENT_READY: u64 = 1 << 61;
 /// One bit per running app (`desktop::MAX_RUNNING`, 8), from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 /// The next frame of the quick panel's opening (above the running apps

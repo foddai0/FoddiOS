@@ -48,6 +48,14 @@ release moves it under its version when `develop` is merged into `main`.
   sees only the files it makes there. Only in builds registered with the
   provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
   not yet against the real services.
+- Other AI programs of this computer can use FoddiOS's tools through the
+  Model Context Protocol, only if you allow them (ADR-0101): off by default,
+  in Settings > AI agents > Other AI programs. Each program has its own
+  access key and permissions, and reaches only the folders you choose for
+  it; before you allow it Settings says what it
+  can receive. Every change it asks for waits for your answer on the desktop,
+  whatever full control says, and every action it runs or asks you to allow
+  is in the activity log.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
@@ -150,6 +158,8 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- When the assistant brought a window to the front that was already in front,
+  the desktop hid it instead.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.

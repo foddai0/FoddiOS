@@ -29,6 +29,7 @@ use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
+use crate::consent_card::ConsentCard;
 use crate::health_card::HealthCard;
 use crate::notify::{Center, Click};
 use crate::profile;
@@ -37,8 +38,8 @@ use crate::setup::Name;
 use crate::sound::{self, SoundUi};
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, POWER_BUTTON, SOUND, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_QUICK,
-    TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, POWER_BUTTON, SOUND, TIMER_CLOCK, TIMER_DISKS,
+    TIMER_HEALTH, TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -409,6 +410,8 @@ pub struct Desktop<'a> {
     /// The notification centre, if its surfaces could be made.
     notices: Option<Center>,
     health: Option<HealthCard>,
+    /// Questions about other AI programs.
+    consent: Option<ConsentCard>,
     /// The keyboard layout.
     layout: Layout,
     /// The disk, where the appearance (when Settings changes it) and the
@@ -503,6 +506,7 @@ impl<'a> Desktop<'a> {
             net_badge: NET_BADGE_BASE,
             notices: None,
             health: None,
+            consent: None,
             layout,
             disk,
             calendar: None,
@@ -547,6 +551,9 @@ impl<'a> Desktop<'a> {
                 .map_err(|e| println!("shell: no health card: error {e}"))
                 .ok();
         desk.check_health(d);
+        desk.consent = ConsentCard::new(d, (p.x, p.y), w, h)
+            .map_err(|e| println!("shell: no questions from other AI programs: error {e}"))
+            .ok();
         // The power button shuts down like Start > Shut down (ADR-0071).
         match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
             Ok(true) => println!("shell: the power button shuts down the computer"),
@@ -639,6 +646,9 @@ impl<'a> Desktop<'a> {
         if let Some(n) = &self.notices {
             n.place(d, self.origin, w, h, space);
         }
+        if let Some(c) = &self.consent {
+            c.place(d, self.origin, self.width, self.height);
+        }
         if let Some(c) = &self.health {
             c.place(d, self.origin, w, h, space);
         }
@@ -691,6 +701,9 @@ impl<'a> Desktop<'a> {
         }
         if let Some(s) = self.sound.as_mut() {
             s.restyle(d, self.fonts, self.lang);
+        }
+        if let Some(c) = self.consent.as_mut() {
+            c.draw(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
     }
@@ -2230,6 +2243,20 @@ impl<'a> Desktop<'a> {
         self.start_app(d, i);
     }
 
+    /// Brings window `id` to the front for the AI. The display server hides a
+    /// window that is activated while in front (a click on the icon of the
+    /// app in front), so that one is left alone.
+    fn bring_to_front(&self, d: &Display, id: u32) -> Result<(), i64> {
+        let mut at = 0;
+        while let Some(w) = d.window(at)? {
+            if w.id == id && w.focused {
+                return Ok(());
+            }
+            at += 1;
+        }
+        d.activate(id)
+    }
+
     fn activate(&mut self, d: &mut Display, t: Target) {
         match t {
             Target::Start => {
@@ -2367,6 +2394,9 @@ impl<'a> Desktop<'a> {
         if self.sound_event(d, &e) {
             return;
         }
+        if let Some(c) = self.consent.as_mut().filter(|c| c.surface_id() == e.surface) {
+            return c.event(d, self.fonts, self.lang, &e);
+        }
         if self.health_click(d, &e) {
             return;
         }
@@ -2468,10 +2498,16 @@ impl<'a> Desktop<'a> {
                 let name = core::str::from_utf8(&name[..n]).unwrap_or("");
                 match APPS.iter().position(|a| !a.program.is_empty() && a.program == name) {
                     Some(i) => {
-                        println!("shell: Claude opens {name}");
+                        println!("shell: the assistant opens {name}");
                         self.set_menu(d, false);
-                        self.open_app(d, i);
-                        Ok(())
+                        let open = self.windows_of(i).next().map(|w| w.id);
+                        match open {
+                            Some(id) => self.bring_to_front(d, id),
+                            None => {
+                                self.open_app(d, i);
+                                Ok(())
+                            }
+                        }
                     }
                     None => Err(syscall::ENOENT),
                 }
@@ -2487,8 +2523,8 @@ impl<'a> Desktop<'a> {
                 Err(e) => Err(e),
             },
             SHELL_FOCUS => {
-                println!("shell: Claude brings window {} to the front", msg.data[0]);
-                d.activate(msg.data[0] as u32)
+                println!("shell: the assistant brings window {} to the front", msg.data[0]);
+                self.bring_to_front(d, msg.data[0] as u32)
             }
             _ => Err(syscall::EINVAL),
         };
@@ -2560,6 +2596,11 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
+            }
+            if bits & (CONSENT_CHANGED | CONSENT_READY) != 0
+                && let Some(c) = self.consent.as_mut()
+            {
+                c.check(d, self.fonts, self.lang);
             }
             if bits & POWER_BUTTON != 0 {
                 println!("shell: power button pressed");

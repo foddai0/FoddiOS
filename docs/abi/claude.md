@@ -79,6 +79,22 @@ One answer streams at a time; a new `ASK` (from any client) abandons the
 previous one, and `NEXT` from another client than the one that asked fails
 with `EAGAIN`. `claude-d` blocks while it waits for the network.
 
+## Other AI programs (ADR-0101)
+
+| Label | Name | Request | Reply |
+|---|---|---|---|
+| 32 | `CLAUDE_MCP_CLIENTS` | – | the switch and the allowed programs as text in the buffer, without hashes, `data[0]` bytes |
+| 33 | `CLAUDE_MCP_SWITCH` | `data[0]` = 1 on, 0 off | – |
+| 34 | `CLAUDE_MCP_ADD` | the name in the buffer, `data[0]` its length, `data[1]` its permissions; after the name its folders, one per line, `data[2]` bytes (`/`: the whole disk) | the new key in the buffer, `data[0]` bytes: the only time it is given (`EEXIST`: the name is taken, the list is full, or it may use files and no folder was given; `EINVAL`: a folder is not a path) |
+| 35 | `CLAUDE_MCP_REMOVE` | `data[0]` the program's id | – |
+| 36 | `CLAUDE_MCP_STATE` | – | `data[0]` 1 when on |
+| 37 | `CLAUDE_MCP_TOOLS` | a key in the buffer, `data[0]` its length | the tools of the program that holds it, as JSON (`EACCES`: nobody's key, or switched off) |
+| 38 | `CLAUDE_MCP_CALL` | key, tool name and JSON input one after the other in the buffer, their lengths in `data[0..2]` | `data[0]` `MCP_DONE` or `MCP_FAILED` with the text in the buffer (`data[1]` bytes), or `MCP_WAITING` with a ticket in `data[1]` (`EPERM`: not a tool of this program) |
+| 39 | `CLAUDE_MCP_RESULT` | `data[0]` the ticket | as `CLAUDE_MCP_CALL` |
+| 40 | `CLAUDE_MCP_CANCEL` | `data[0]` the ticket | – |
+
+32 to 35 are for Settings' badge (2), 36 to 40 for `mcpd`'s (4); any other gets `EPERM`. A call that changes something always waits: `claude-d` asks through `consentd` (`docs/abi/consent.md`) and runs it when `mcpd` comes back with the ticket after the user allowed it. The programs are in `/disk/FoddiOS/mcp.conf`, with their folders and the SHA-256 of their keys. A call that names a path outside its program's folders gets `MCP_FAILED` and the list of those folders.
+
 ## Key and test mode
 
 The key is kept sealed in the key store `/disk/FoddiOS/agent-keys.bin` (slot 0, ADR-0064; the device key that opens it is on the same disk, so this is not protection

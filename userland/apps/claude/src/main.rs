@@ -314,6 +314,12 @@ mod chat_layout {
         BOTTOM.store(h, Ordering::Relaxed);
     }
 
+    /// Whether the whole question is in sight: one that is not cannot be
+    /// allowed.
+    pub fn question_fits() -> bool {
+        bottom_h() <= win_h() - TOP_H
+    }
+
     /// Where the question goes: above the buttons in the panel, beside
     /// them in the window.
     pub fn question_place(f: &Fonts, lang: Lang) -> Rect {
@@ -460,7 +466,9 @@ impl<'f> App<'f> {
                 .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
             Screen::Chat if self.confirm.is_some() => {
                 let (allow, deny) = chat_layout::confirm_buttons(self.f, self.lang);
-                hit(allow, Target::Allow).or_else(|| hit(deny, Target::Deny))
+                hit(allow, Target::Allow)
+                    .filter(|_| chat_layout::question_fits())
+                    .or_else(|| hit(deny, Target::Deny))
             }
             Screen::Chat => {
                 let (new, disconnect) =
@@ -1095,7 +1103,14 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
             c.fill_rect(r, color::surface());
         }
         let (allow, deny) = confirm_buttons(f, lang);
-        draw_question(c, f, lang, q);
+        let fits = question_fits();
+        if fits {
+            draw_question(c, f, lang, q);
+        } else {
+            let r = question_place(f, lang);
+            let (y, text) = (win_h() - 100, tr(lang, "consent.too_long"));
+            f.medium14.draw_wrapped(c, r.x, y, r.w, 19, text, color::foreground());
+        }
         // After outside text the careful answer is the highlighted one.
         let (no, yes) = if !q.origin.as_str().is_empty() {
             (ButtonKind::Primary, ButtonKind::Secondary)
@@ -1104,7 +1119,7 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
         };
         let s = app.state(Target::Deny, true);
         ui::button(c, &f.medium14, deny, tr(lang, "claude.confirm.deny"), no, s);
-        let s = app.state(Target::Allow, true);
+        let s = app.state(Target::Allow, fits);
         ui::button(c, &f.medium14, allow, tr(lang, "claude.confirm.allow"), yes, s);
         return;
     }

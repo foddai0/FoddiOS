@@ -29,6 +29,9 @@ pub enum Kind {
     Journal,
     /// The Security Center's report: it quotes file names and addresses.
     Security,
+    /// Another AI program the user allowed (its name, ADR-0101): FoddiOS
+    /// does not know what it has read.
+    Program,
     /// An earlier answer whose origins are not known any more.
     Earlier,
 }
@@ -41,6 +44,7 @@ impl Kind {
             Kind::Network => 'n',
             Kind::Journal => 'j',
             Kind::Security => 's',
+            Kind::Program => 'p',
             Kind::Earlier => 'e',
         }
     }
@@ -52,6 +56,7 @@ impl Kind {
             'n' => Kind::Network,
             'j' => Kind::Journal,
             's' => Kind::Security,
+            'p' => Kind::Program,
             'e' => Kind::Earlier,
             _ => return None,
         })
@@ -65,6 +70,7 @@ impl Kind {
             Kind::Network => "devices on the network",
             Kind::Journal => "system journal",
             Kind::Security => "security report",
+            Kind::Program => "program",
             Kind::Earlier => "an earlier answer",
         }
     }
@@ -307,6 +313,7 @@ pub fn describe<'t>(
             Listed::From(Kind::Network, _) => ("claude.origin.network", ""),
             Listed::From(Kind::Journal, _) => ("claude.origin.journal", ""),
             Listed::From(Kind::Security, _) => ("claude.origin.security", ""),
+            Listed::From(Kind::Program, name) => ("claude.origin.program", name),
             Listed::From(Kind::Earlier, _) => ("claude.origin.earlier", ""),
             Listed::More(more) => {
                 let text = tr("claude.origin.more");

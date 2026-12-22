@@ -625,7 +625,7 @@ impl core::fmt::Display for Logged<'_> {
     }
 }
 
-const ACTION_NAMES: [&str; 18] = [
+pub const ACTION_NAMES: [&str; 18] = [
     "?",
     "list",
     "read",
@@ -646,8 +646,16 @@ const ACTION_NAMES: [&str; 18] = [
     "local model",
 ];
 
+/// The word of the activity log for an action the user said no to.
+pub const NOT_ALLOWED: &str = "not allowed by the user";
+
+/// The word for an action that ran.
+pub fn ran(ok: bool) -> &'static str {
+    if ok { "done" } else { "failed" }
+}
+
 /// Appends a line to the activity log on the disk.
-fn log_action(disk: &mut Mount, plan: &Plan, origins: &Origins, ok: bool, allowed: bool) {
+pub fn log_action(disk: &mut Mount, plan: &Plan, origins: &Origins, outcome: &str) {
     let t = time::local(syscall::time_zone(), syscall::time_now_ms());
     let mut line = [0u8; 1024];
     let mut out = Out { buf: &mut line, len: 0 };
@@ -666,17 +674,7 @@ fn log_action(disk: &mut Mount, plan: &Plan, origins: &Origins, ok: bool, allowe
     if !plan.b.as_str().is_empty() {
         let _ = write!(out, " -> {}", Plain(plan.b.as_str()));
     }
-    let _ = write!(
-        out,
-        " ({}), origin: ",
-        if !allowed {
-            "not allowed by the user"
-        } else if ok {
-            "done"
-        } else {
-            "failed"
-        }
-    );
+    let _ = write!(out, " ({outcome}), origin: ");
     let _ = origins.log(&mut out);
     let _ = writeln!(out);
     let n = out.len;
@@ -817,7 +815,7 @@ pub fn next_piece(
                             return Ok(true);
                         }
                         Confirm::Refused => {
-                            log_action(disk, &plan, &s.origins, false, false);
+                            log_action(disk, &plan, &s.origins, NOT_ALLOWED);
                             let text = "The user did not allow this action.";
                             if !s.push_result(first, call.id, text, true) {
                                 return Err(EIO);
@@ -870,7 +868,7 @@ pub fn next_piece(
                     if ok { "ok" } else { out.as_str() }
                 );
                 if plan.effect != Effect::Reads {
-                    log_action(disk, &plan, &s.origins, ok, true);
+                    log_action(disk, &plan, &s.origins, ran(ok));
                 } else if ok {
                     note_result(&mut s.origins, &plan);
                 }
