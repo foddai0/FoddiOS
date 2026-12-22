@@ -132,6 +132,20 @@ impl<T: Transport> Client<T> {
     /// the exchange of names. `name` is this computer's, shown on the
     /// server.
     pub fn connect(t: T, random: fn(&mut [u8]), pin: Pin, name: &str) -> Result<Client<T>, Error> {
+        Client::connect_with(t, random, pin, name, FEATURES)
+    }
+
+    /// As [`Client::connect`], announcing only `features` (bits of
+    /// [`FEATURES`]): a client leaves out `feature::CLIPBOARD_TEXT` to
+    /// keep the two clipboards apart.
+    pub fn connect_with(
+        t: T,
+        random: fn(&mut [u8]),
+        pin: Pin,
+        name: &str,
+        features: u32,
+    ) -> Result<Client<T>, Error> {
+        let ours = features & FEATURES;
         // The buffers live as long as the connection; a client makes few
         // connections in its life, so they are not taken back.
         let buffers: &'static mut Buffers = Box::leak(Box::new(Buffers::new()));
@@ -151,7 +165,7 @@ impl<T: Transport> Client<T> {
             clip_got: Incoming::new(),
             clip_text: String::new(),
         };
-        c.control(&Control::Hello { version: foddi_frd::VERSION, features: FEATURES, name })?;
+        c.control(&Control::Hello { version: foddi_frd::VERSION, features: ours, name })?;
         loop {
             let (ch, kind) = c.receive()?;
             if ch != channel::CONTROL {
@@ -162,7 +176,7 @@ impl<T: Transport> Client<T> {
                     if version != foddi_frd::VERSION {
                         return Err(Error::Version(version));
                     }
-                    c.features = features & FEATURES;
+                    c.features = features & ours;
                     c.server = String::from(name);
                     return Ok(c);
                 }
@@ -363,6 +377,12 @@ impl<T: Transport> Client<T> {
     /// Ends the session.
     pub fn leave(&mut self) {
         let _ = self.control(&Control::Bye { reason: bye::USER, text: "" });
+        // Nothing of the two clipboards stays in this program.
+        self.clip_out.fill(0);
+        self.clip_in.fill(0);
+        self.clip_out.clear();
+        self.clip_in.clear();
+        self.clip_text.clear();
         self.tls.close();
     }
 

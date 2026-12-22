@@ -65,6 +65,8 @@ const FORM_WIDTH: i32 = 360;
 /// The window menu's entry for full screen (the system keeps the low
 /// four bits of such ids for itself).
 const ID_FULL: usize = 0x0010;
+/// The window menu's "Share the clipboard" entry.
+const ID_CLIP: usize = 0x0020;
 /// The bar's buttons: a monitor's number is added to the first.
 const ID_MONITOR: usize = 100;
 const ID_WINDOW: usize = 200;
@@ -166,6 +168,8 @@ struct Ui {
     /// The text this program last put on the Windows clipboard: the
     /// change it causes is not sent back to the server.
     clip_put: Option<String>,
+    /// The user turned clipboard sharing off in the window menu.
+    clip_off: bool,
 }
 
 thread_local! {
@@ -367,7 +371,8 @@ fn connect(hwnd: HWND) {
         0x10 => "it",
         _ => "us",
     };
-    let job = Job { hwnd, address: known::with_port(&address), user, layout, monitors };
+    let clipboard = !ui(|u| u.clip_off);
+    let job = Job { hwnd, address: known::with_port(&address), user, layout, monitors, clipboard };
     std::thread::spawn(move || {
         let code = job.run(password, rx, shared);
         // SAFETY: posting to a window handle is allowed from any thread;
@@ -426,6 +431,9 @@ struct Job {
     user: String,
     layout: &'static str,
     monitors: Vec<Monitor>,
+    /// The clipboard is shared with the server (the window menu's
+    /// choice when the connection was made).
+    clipboard: bool,
 }
 
 impl Job {
@@ -473,7 +481,12 @@ impl Job {
         let _ = stream.set_nodelay(true);
         let Ok(watch) = stream.try_clone() else { return failed };
         let pin = |f: &[u8; 32]| self.trust(f);
-        let mut c = match Client::connect(Tcp(stream), random, &pin, &computer_name()) {
+        let mut features = foddi_frd_client::FEATURES;
+        if !self.clipboard {
+            features &= !foddi_frd::feature::CLIPBOARD_TEXT;
+        }
+        let name = computer_name();
+        let mut c = match Client::connect_with(Tcp(stream), random, &pin, &name, features) {
             Ok(c) => c,
             Err(Error::Tls(foddi_tls::Error::UnknownIssuer)) => return (status::REFUSED, 0),
             Err(Error::Version(_)) => return (status::OTHER_VERSION, 0),
@@ -624,10 +637,17 @@ fn clip_read() -> Option<String> {
 /// The Windows clipboard changed: its text goes to the server, unless it
 /// is the text that just came from there.
 fn clip_changed() {
-    if !active() {
+    if !active() || ui(|u| u.clip_off) {
         return;
     }
-    let Some(text) = clip_read() else { return };
+    let Some(mut text) = clip_read() else { return };
+    // What a password manager marks as not to be watched stays here: the
+    // server is told only that the clipboard holds no text for it.
+    let private = wide("ExcludeClipboardContentFromMonitorProcessing");
+    // SAFETY: `private` is a zero-terminated string valid for the call.
+    if unsafe { IsClipboardFormatAvailable(RegisterClipboardFormatW(private.as_ptr())) } != 0 {
+        text.clear();
+    }
     if ui(|u| u.clip_put.as_deref() == Some(text.as_str())) {
         return;
     }
@@ -637,14 +657,14 @@ fn clip_changed() {
 
 /// Puts text from the server on the Windows clipboard.
 fn clip_put(text: &str) {
-    let wide = crate::clip::to_windows(text);
+    let text16 = crate::clip::to_windows(text);
     let main = ui(|u| u.main);
     ui(|u| u.clip_put = Some(text.into()));
-    // SAFETY: the memory is allocated with room for `wide`, locked while
+    // SAFETY: the memory is allocated with room for `text16`, locked while
     // it is filled, and belongs to Windows once SetClipboardData took it;
     // otherwise it is freed here.
     unsafe {
-        let mem = GlobalAlloc(GMEM_MOVEABLE, wide.len() * 2);
+        let mem = GlobalAlloc(GMEM_MOVEABLE, text16.len() * 2);
         if mem == 0 {
             return;
         }
@@ -653,7 +673,7 @@ fn clip_put(text: &str) {
             GlobalFree(mem);
             return;
         }
-        core::ptr::copy_nonoverlapping(wide.as_ptr(), at, wide.len());
+        core::ptr::copy_nonoverlapping(text16.as_ptr(), at, text16.len());
         GlobalUnlock(mem);
         if OpenClipboard(main) == 0 {
             GlobalFree(mem);
@@ -662,6 +682,26 @@ fn clip_put(text: &str) {
         EmptyClipboard();
         if SetClipboardData(CF_UNICODETEXT, mem) == 0 {
             GlobalFree(mem);
+        }
+        // Text from the FoddiOS machine is not for Windows's clipboard
+        // history or its sync between devices.
+        for name in ["CanIncludeInClipboardHistory", "CanUploadToCloudClipboard"] {
+            let name = wide(name);
+            let format = RegisterClipboardFormatW(name.as_ptr());
+            let no = GlobalAlloc(GMEM_MOVEABLE, 4);
+            if format == 0 || no == 0 {
+                continue;
+            }
+            let at = GlobalLock(no) as *mut u32;
+            if at.is_null() {
+                GlobalFree(no);
+                continue;
+            }
+            at.write(0);
+            GlobalUnlock(no);
+            if SetClipboardData(format, no) == 0 {
+                GlobalFree(no);
+            }
         }
         CloseClipboard();
     }
@@ -874,7 +914,9 @@ fn session_message(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> Option<LRESULT
                 let s = u.session.as_ref()?;
                 s.shared.lock().ok()?.clipboard.take()
             });
-            if let Some(text) = text {
+            if let Some(text) = text
+                && !ui(|u| u.clip_off)
+            {
                 clip_put(&text);
             }
         }
@@ -1384,6 +1426,24 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM
             enter_full();
             return 0;
         }
+        WM_SYSCOMMAND if w & 0xfff0 == ID_CLIP => {
+            // From now on nothing is offered or put on the Windows
+            // clipboard; the next connection does not share at all.
+            let off = ui(|u| {
+                u.clip_off = !u.clip_off;
+                u.clip_put = None;
+                u.clip_off
+            });
+            // SAFETY: the window's own menu.
+            unsafe {
+                let menu = GetSystemMenu(hwnd, 0);
+                CheckMenuItem(menu, ID_CLIP as u32, if off { 0 } else { MF_CHECKED });
+            }
+            if !off {
+                clip_changed();
+            }
+            return 0;
+        }
         WM_DPICHANGED => {
             // The window moved to a monitor with another scale: the
             // system proposes its new place, and the form gets a font
@@ -1540,6 +1600,8 @@ pub fn run() {
         let menu = GetSystemMenu(hwnd, 0);
         AppendMenuW(menu, MF_SEPARATOR, 0, core::ptr::null());
         AppendMenuW(menu, MF_STRING, ID_FULL, entry.as_ptr());
+        let entry = wide(text(lang(), T::ShareClipboard));
+        AppendMenuW(menu, MF_STRING | MF_CHECKED, ID_CLIP, entry.as_ptr());
         create_form(hwnd);
         ShowWindow(hwnd, SW_SHOW);
         let mut msg = MSG::default();

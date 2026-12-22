@@ -29,7 +29,9 @@ Waits for remoted in the serial log, then through the QEMU port forward on
 - a new monitor list during the session gives a new layout, five times
   (a monitor removed, added, another resolution, one window, another
   primary), and the window on the removed screen comes back;
-- clipboard text from the client to FoddiOS, and back to a new session;
+- clipboard text from FoddiOS (copied in the Calculator, opened with the
+  keyboard) to the client and from the client to FoddiOS, where it does
+  not stay after the session;
 - a second sign-in with another layout;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
@@ -706,6 +708,46 @@ def run(log, port, switch, prefix, first):
         f"{kinds[RAW]} raw; first pictures {first} bytes for {raw} of pixels"
     )
 
+    # Text copied in FoddiOS: the Calculator is opened from the Start menu
+    # with the keyboard, works out 12+30 and copies the result; the
+    # server offers it, and the text comes when asked for. A request for
+    # an offer that does not exist is ignored.
+    def tap(usage, *held):
+        for m in held:
+            key(m, 1)
+        key(usage, 1)
+        key(usage, 0)
+        for m in held:
+            key(m, 0)
+
+    def logged(pattern, what, limit=90):
+        s.until(lambda: re.search(pattern, open(log, "rb").read()), what, limit)
+
+    s.clips.clear()
+    tap(0x29, 0xE0)
+    logged(rb"shell: Ctrl\+Escape, start menu", "the Start menu after Ctrl+Esc")
+    s.quiet(2)
+    for usage in (0x06, 0x04, 0x0F, 0x06):
+        tap(usage)
+        s.quiet(0.3)
+    s.quiet(1)
+    tap(0x28)
+    logged(rb"calculator: ready", "the Calculator opened from the Start menu")
+    s.quiet(3)
+    for usage, held in ((0x1E, ()), (0x1F, ()), (0x2E, (0xE1,)), (0x20, ()), (0x27, ()), (0x28, ())):
+        tap(usage, *held)
+        s.quiet(0.3)
+    logged(rb"calculator: result 42", "the Calculator's result")
+    tap(0x06, 0xE0)
+    logged(rb"calculator: copied 42", "the Calculator copying its result")
+    serial, formats = struct.unpack("<II", s.clip(OFFER))
+    check(formats == 1, f"the offer of FoddiOS's text has formats {formats}")
+    c.send(CLIPBOARD, REQUEST, struct.pack("<II", serial + 1, 1))
+    c.send(CLIPBOARD, REQUEST, struct.pack("<II", serial, 1))
+    body = s.clip(DATA)
+    check(struct.unpack_from("<IIII", body) == (serial, 1, 2, 0) and body[16:] == b"42", f"unexpected clipboard text {body!r}")
+    print("frd-check: a result copied in FoddiOS's Calculator arrived as clipboard text")
+
     # Text copied on the client: offered, asked for at once, sent in
     # pieces, and what FoddiOS's clipboard got is what was sent.
     copied = ("Copied on the client: perché, 字\n" * 90).encode()
@@ -789,23 +831,11 @@ def run(log, port, switch, prefix, first):
     check(screens == [(0, 0, 0, 640, 480)], f"unexpected screens after coming back {screens}")
     s = Session(c, layout_id, screens)
     s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the screen whole after coming back", 120)
-    # FoddiOS's clipboard still holds the text: a new session is offered
-    # it, and gets it back when it asks.
+    # The text that came from the first session's client went with that
+    # session: this one is told that the clipboard holds no text.
     serial, formats = struct.unpack("<II", s.clip(OFFER))
-    check(formats == 1, f"the offer has formats {formats}")
-    c.send(CLIPBOARD, REQUEST, struct.pack("<II", serial + 1, 1))
-    c.send(CLIPBOARD, REQUEST, struct.pack("<II", serial, 1))
-    pasted = b""
-    while True:
-        body = s.clip(DATA)
-        got, fmt, total, offset = struct.unpack_from("<IIII", body)
-        check((got, fmt, total, offset) == (serial, 1, len(copied), len(pasted)), f"unexpected piece {got} {fmt} {total} {offset}")
-        check(0 < len(body) - 16 <= PIECE, "a piece of the wrong size")
-        pasted += body[16:]
-        if len(pasted) == total:
-            break
-    check(pasted == copied, "the text that came back is not the text that went")
-    print("frd-check: the clipboard text came back from FoddiOS to a new session")
+    check(formats == 0, f"text of the session before is still offered (formats {formats})")
+    print("frd-check: the client's clipboard text did not stay after its session")
     print("frd-check: signed in again with another layout")
     leave(c)
 

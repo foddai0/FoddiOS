@@ -182,6 +182,7 @@ pub const SW_SHOWNOACTIVATE: i32 = 4;
 pub const SW_MINIMIZE: i32 = 6;
 pub const MF_STRING: u32 = 0x0000;
 pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MF_CHECKED: u32 = 0x0008;
 pub const MONITORINFOF_PRIMARY: u32 = 1;
 pub const MDT_EFFECTIVE_DPI: u32 = 0;
 pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
@@ -301,6 +302,9 @@ unsafe extern "system" {
     pub fn GetAsyncKeyState(key: i32) -> i16;
     pub fn GetSystemMenu(hwnd: HWND, revert: i32) -> HANDLE;
     pub fn AppendMenuW(menu: HANDLE, flags: u32, id: usize, text: *const u16) -> i32;
+    pub fn CheckMenuItem(menu: HANDLE, id: u32, flags: u32) -> u32;
+    pub fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    pub fn IsClipboardFormatAvailable(format: u32) -> i32;
 }
 
 #[link(name = "shcore")]

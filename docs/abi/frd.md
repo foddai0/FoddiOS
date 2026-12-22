@@ -266,7 +266,9 @@ for the same offer starts the content again.
 Text is UTF-8 with `\n` line ends; text that is not valid UTF-8 is a
 protocol error. A clipboard with more than 1 MiB of text is offered with
 `formats` 0. Either side may have clipboard sharing off: it then does not
-announce the feature.
+announce the feature. On a FoddiOS machine the file
+`FoddiOS/remote-clipboard-off` turns it off (read when the server
+starts); the Windows client has "Share the clipboard" in its window menu.
 
 The FoddiOS server asks for offered text at once, because the desktop's
 clipboard holds content, not a promise of it. It offers the desktop's
@@ -274,6 +276,13 @@ clipboard when it changes (looked at four times a second) and once when
 the session's first screens are made, if it holds text; a change it made
 itself with the client's text is not offered back. A client may ask at
 once or when the user pastes.
+
+Text that came from a client is removed from the desktop's clipboard when
+that client's session ends, unless the clipboard changed since: it is not
+there for the next person who signs in or sits at the machine. Text
+copied in FoddiOS itself stays. The server writes how many bytes went
+each way in its log, never the text, and wipes its copies when the
+session ends.
 
 ## Techniques and their sources
 
@@ -310,7 +319,7 @@ plainest form meanwhile.
 | The machine's own screens show a fixed picture and its keyboard and mouse are ignored while the desktop is on remote screens. Plainest form: no key sequence is let through and nothing at the machine ends the session | display server | ordinary engineering; the behaviour of Windows XP Remote Desktop (2001), whose documentation says the console "locks down" (no display on the machine's monitor, no input from its keyboard and mouse). lawyer: to confirm, and before any way to take the desktop back at the machine (LEG7) |
 | A new monitor list during a session: the previous screens stay the desktop until the new ones are committed, then one swap; programs are told the screens changed | MONITORS, display server | ordinary engineering (replace only when the new state is complete); screens resized while programs run, with clients notified, in the X Resize and Rotate Extension (Gettys, Packard, USENIX 2001). lawyer: to confirm (LEG7) |
 | Windows left on a screen that went moved to the primary screen; maximized windows refitted to their screen | display server | ordinary engineering of window systems with several monitors (multi-monitor support of Windows 98, 1998; RandR 2001) |
-| Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the sequence number of the clipboard it set is remembered) | clipboard | the selection model of X11 with its incremental transfer of large content (ICCCM, 1988–1989); ordinary engineering |
+| Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the server remembers the sequence number of the clipboard it set; the Windows client the text it put); text from a client leaves the desktop's clipboard with its session | clipboard | the selection model of X11: content converted on request, the INCR mechanism for large content, timestamps naming a selection's ownership (ICCCM, 1988–1989); clipboard text passed between viewer and server in RFB (ClientCutText and ServerCutText, about 1998); delayed rendering of clipboard content in the Windows API (about 1990–1992); a clipboard change counter (GetClipboardSequenceNumber, Windows 2000); not echoing the text just received, and clearing what a session brought, are ordinary engineering. lawyer: first pass only (LEG7) |
 | Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG7), for anything beyond the reduced form of ADR-0063 |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |
 

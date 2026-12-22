@@ -14,7 +14,13 @@ release moves it under its version when `develop` is merged into `main`.
   the client, up to 1 MiB. Each side tells the other when its clipboard
   changed and the text travels when it is asked for, in pieces. The
   Windows client follows the Windows clipboard (line ends converted both
-  ways). remoted's log says only how many bytes went, never the text.
+  ways); it leaves alone what a password manager marks as private, keeps
+  FoddiOS's text out of Windows's clipboard history and cloud sync, and
+  has "Share the clipboard" in its window menu. On the FoddiOS machine
+  the file `FoddiOS/remote-clipboard-off` turns sharing off. Text that
+  came from a client is removed from the desktop's clipboard when its
+  session ends. remoted's log says only how many bytes went, never the
+  text (with the tests' account, also a checksum of it).
 - FoddiOS Remote Desktop, live layout changes (ADR-0063, day 12): the
   client may change its monitors during a session (one added or removed,
   another resolution, another window size, another primary) and the

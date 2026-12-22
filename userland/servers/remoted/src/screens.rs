@@ -360,6 +360,16 @@ impl Screens {
         }
     }
 
+    /// Fills both text buffers with zeros, so nothing of a session's
+    /// clipboard stays in this program after it.
+    pub fn clipboard_wipe(&mut self) {
+        if self.clip.is_some() {
+            // SAFETY: while `clip` is set, 2 * CLIP_MAX bytes are mapped
+            // from CLIP_ADDR, and no borrow of them is alive here.
+            unsafe { core::ptr::write_bytes(CLIP_ADDR as *mut u8, 0, 2 * CLIP_MAX) };
+        }
+    }
+
     /// Makes the first `len` bytes of the arriving text the desktop's
     /// clipboard; returns the clipboard's new sequence number.
     pub fn clipboard_put(&mut self, len: usize) -> Result<u64, i64> {

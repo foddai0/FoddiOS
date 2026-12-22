@@ -49,6 +49,9 @@ const NET_BUF: u64 = 0x1000_0000;
 const FS_BUF: u64 = 0x2000_0000;
 
 const SWITCH_FILE: &str = "FoddiOS/remote-desktop";
+/// With this file on the disk the clipboard is not shared (passwords
+/// travel through clipboards): the feature is not announced.
+const CLIPBOARD_OFF_FILE: &str = "FoddiOS/remote-clipboard-off";
 const TEST_PREFIX: &[u8] = b"test ";
 const SERVER_NAME: &str = "FoddiOS";
 
@@ -250,6 +253,9 @@ struct Session {
     clip_out: Option<(u32, usize, usize)>,
     /// Clipboard text arriving from the client.
     clip_in: Incoming,
+    /// The desktop clipboard's sequence number when it last got text
+    /// from the client: such text goes when the session ends.
+    clip_theirs: Option<u64>,
 }
 
 impl Session {
@@ -297,6 +303,7 @@ impl Session {
             clip_serial: 0,
             clip_out: None,
             clip_in: Incoming::new(),
+            clip_theirs: None,
         }
     }
 
@@ -331,6 +338,7 @@ impl Session {
         (self.clip_seen, self.clip_checked, self.clip_serial) = (0, 0, 0);
         self.clip_out = None;
         self.clip_in.clear();
+        self.clip_theirs = None;
         self.frames = 0;
         self.bytes = 0;
     }
@@ -422,6 +430,8 @@ struct Server {
     disk: Mount,
     keys: Keys,
     accounts: Accounts,
+    /// The optional features announced: all, or all but the clipboard.
+    features: u32,
 }
 
 /// Sends what TLS has ready, as far as the socket takes it.
@@ -510,6 +520,15 @@ impl Server {
         if s.buttons != 0 && s.phase == Phase::Active {
             self.screens.pointer(s.pointer, 0, 0);
         }
+        // Text that came from this client does not stay for whoever uses
+        // the desktop next, here or from another computer; text copied
+        // in FoddiOS itself does. The copies made on the way go too.
+        if let Some(seq) = s.clip_theirs.take()
+            && self.screens.clipboard_state().is_some_and(|(_, now)| now == seq)
+        {
+            let _ = self.screens.clipboard_put(0);
+        }
+        self.screens.clipboard_wipe();
         self.screens.end();
         println!("remoted: {}: disconnected ({} frames, {} bytes sent)", s.peer, s.frames, s.bytes);
         false
@@ -661,6 +680,7 @@ impl Server {
                         // Our own change is not offered back.
                         Ok(seq) => {
                             s.clip_seen = seq;
+                            s.clip_theirs = Some(seq);
                             s.clip_out = None;
                             println!(
                                 "remoted: {}: clipboard text from the client, {len} bytes",
@@ -749,7 +769,7 @@ impl Server {
                 Ok(false)
             }
             (Phase::Hello, Control::Hello { version, features, name }) => {
-                s.features = features & FEATURES;
+                s.features = features & self.features;
                 let name = clean(name, &mut name_buf);
                 // The lower of the two; true to its name once the
                 // protocol has a version after 0.
@@ -1252,7 +1272,13 @@ fn main() -> i32 {
     let note = if accounts.has_test_account() { " (with the test account)" } else { "" };
     println!("remoted: ready at {address}:{port}{note}");
 
-    let mut server = Server { net, screens: Screens::new(DISPLAY), disk, keys, accounts };
+    let mut features = FEATURES;
+    if let Ok(f) = disk.open(CLIPBOARD_OFF_FILE) {
+        disk.close(f);
+        features &= !feature::CLIPBOARD_TEXT;
+        println!("remoted: the clipboard is not shared");
+    }
+    let mut server = Server { net, screens: Screens::new(DISPLAY), disk, keys, accounts, features };
     // SAFETY: single-threaded; the only references to the session state.
     let s = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
     // SAFETY: as above.
