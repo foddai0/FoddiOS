@@ -1617,10 +1617,10 @@ test-boot: test-deps
 	      "backupd: access to dropbox closed" "backupd: access to gdrive closed" "backupd: the access to onedrive is the user's to close" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
-	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=10 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
 	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=10 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
 	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
@@ -1865,7 +1865,7 @@ test-boot: test-deps
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=240 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS)" \
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
@@ -1878,7 +1878,7 @@ test-boot: test-deps
 	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
 	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
 	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
 	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
@@ -2182,14 +2182,14 @@ test-install: $(TEST_KEYS)
 	  --app browser=$(USER_BIN)/browser:1.0.1 --app-build $$(($$(cut -d' ' -f2 build/initrd/version) + 2))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
-	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=360 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" "eventd: security event: update (updated)" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" \
 	    "updated: no restart needed: 1 app(s) and 1 service(s) changed" "updated: about updated without a restart" \
 	    "init: restarted timed from its update" "updated: timed restarted from its update" \
 	    "updated: 0.2.2" "applied without a restart" "updated: restarting into the update" || exit 1; \
-	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=360 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \
 	    "updated: trial boot of slot b" "updated: about: the system's copy is current again" \
 	    "updated: slot b confirmed" "updated: up to date (0.2.2" \
@@ -2199,7 +2199,7 @@ test-install: $(TEST_KEYS)
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
 	! mtype -i build/install-esp.img ::/foddios/state | grep -q "^trial" || exit 1; \
 	cp build/install-bios.img build/install-uefi.img; \
-	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=360 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \

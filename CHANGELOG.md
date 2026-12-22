@@ -123,7 +123,9 @@ release moves it under its version when `develop` is merged into `main`.
   went to the window in use. They also wait up to three minutes, not one,
   for each line they expect. The R710 test lets the disk settle
   five seconds before it checks it, and the weather screenshot waits four
-  seconds after the forecast arrives instead of one and a half.
+  seconds after the forecast arrives instead of one and a half. The
+  virtual machine snapshot boots, the installed-system boots and the crash
+  test's journal check allow for slow emulated disks.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
