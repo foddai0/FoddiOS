@@ -12,6 +12,8 @@ Actions:
   wheel:N         turn the mouse wheel N steps (positive: towards the user)
   dump:PATH       screenshot (PPM) to PATH
   dump@N:PATH     screenshot of screen N of the virtio GPU (id gpu0)
+  untilN:TEXT     like until, waiting up to N seconds and never sending
+                  the mouse actions again
   until:TEXT      wait until TEXT appears in the serial log (after the
                   point where the previous until matched; _ is a space)
   seen:TEXT       wait until TEXT appears anywhere in the serial log, before
@@ -35,6 +37,7 @@ monitor commands are never repeated: sending them twice would change
 what the test checks.
 """
 import os
+import re
 import socket
 import sys
 import time
@@ -199,6 +202,15 @@ for i, action in enumerate(actions):
         text = action[5:].replace("_", " ")
         if not seen_anywhere(text, UNTIL_SECONDS):
             sys.exit(f"qemu-keys: {text!r} never appeared")
+        continue
+    slow = re.match(r"until(\d+):", action)
+    if slow:
+        # For what takes minutes by itself (a guest system booting under
+        # emulation): no resend, which would only start it again.
+        text = action[slow.end() :].replace("_", " ")
+        if not wait_for(text, int(slow.group(1))):
+            sys.exit(f"qemu-keys: {text!r} never appeared")
+        replay_from = None
         continue
     if action.startswith("until:"):
         text = action[6:].replace("_", " ")

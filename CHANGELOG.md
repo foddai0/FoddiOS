@@ -135,6 +135,9 @@ release moves it under its version when `develop` is merged into `main`.
 - `make test-boot` runs in four parts (`test-boot-desktop`, `-devices`,
   `-health`, `-vms`): as one recipe it had reached the shell's 128 KiB
   limit for a command, and the local gate now runs the parts side by side.
+- tools/qemu-keys.py has `untilN:TEXT` for steps that take minutes by
+  themselves: the Linux guest of the virtual machines test may take ten
+  minutes to come up under emulation, and its boot twenty.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
