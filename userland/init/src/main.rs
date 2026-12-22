@@ -469,6 +469,8 @@ fn main() -> i32 {
     let d2d_exe = text_object(D2D_EXE, 0x5003_9000);
     const DWRITE_EXE: &[u8] = b"/boot/dwrite.exe";
     let dwrite_exe = text_object(DWRITE_EXE, 0x5003_a000);
+    const DWLAYOUT_EXE: &[u8] = b"/boot/dwlayout.exe";
+    let dwlayout_exe = text_object(DWLAYOUT_EXE, 0x5003_b000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1270,6 +1272,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dwrite_exe, rights::READ)],
             [DWRITE_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // DirectWrite text layouts, drawn through Direct2D.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(dwlayout_exe, rights::READ)],
+            [DWLAYOUT_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

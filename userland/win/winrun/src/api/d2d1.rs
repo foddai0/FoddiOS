@@ -32,6 +32,8 @@ use super::com::{
     guarded, read_guid,
 };
 use super::d3d11res;
+use super::dwlayout::{self, Run};
+use super::dwrite::{self, font_info};
 use super::dxgi::{self, Com, data, make, missing, put, query, release};
 use super::exports;
 use crate::gdi;
@@ -2125,9 +2127,9 @@ static TARGET_VTABLE: VTable<60> = VTable([
     missing!("ID2D1RenderTarget::FillMesh"),
     missing!("ID2D1RenderTarget::FillOpacityMask"),
     winrun_d2d_draw_bitmap as *const (),
-    missing!("ID2D1RenderTarget::DrawText"),
-    missing!("ID2D1RenderTarget::DrawTextLayout"),
-    missing!("ID2D1RenderTarget::DrawGlyphRun"),
+    rt_draw_text as *const (),
+    rt_draw_text_layout as *const (),
+    rt_draw_glyph_run as *const (),
     rt_set_transform as *const (),
     rt_get_transform as *const (),
     rt_set_aa as *const (),
@@ -2162,6 +2164,202 @@ static TARGET_VTABLE: VTable<60> = VTable([
 
 fn target(this: u64) -> &'static mut Target {
     data::<Target, 0>(this)
+}
+
+// ---- Text ------------------------------------------------------------------------
+
+/// `D2D1_DRAW_TEXT_OPTIONS_CLIP`.
+const TEXT_CLIP: u32 = 2;
+/// `D2D1_TEXT_ANTIALIAS_MODE_ALIASED`.
+const TEXT_ALIASED: u32 = 3;
+/// `DWRITE_FONT_SIMULATIONS_OBLIQUE`.
+const SIM_OBLIQUE: u32 = 2;
+
+fn round_i(v: f32) -> i32 {
+    raster::floor(v + 0.5)
+}
+
+impl Target {
+    /// Draws glyph runs (positions in DIPs) with `brush`, or with a run's
+    /// drawing effect when that is a brush. Each glyph is the bitmap of
+    /// the bundled face nearest the run's size in device pixels, placed at
+    /// the run's pen positions.
+    fn draw_runs(&mut self, runs: &[Run], brush: u64) {
+        if !self.drawing {
+            self.fail(D2DERR_WRONG_STATE);
+            return;
+        }
+        let world = self.world();
+        let clip = self.clip();
+        let aliased = self.text_aa == TEXT_ALIASED;
+        let scale = raster::sqrt(world.0[2] * world.0[2] + world.0[3] * world.0[3]);
+        for r in runs {
+            let b = if brush_of(r.effect).is_some() { r.effect } else { brush };
+            let Some(paint) = brush_of(b).and_then(|x| Painter::new(x, &world)) else { continue };
+            let info = font_info(r.font);
+            let f =
+                gdi::face(gdi::match_face(-round_i(r.size * scale), info.weight, info.family == 1));
+            let mut pen = r.x;
+            for (c, adv) in r.chars.iter().zip(&r.advances) {
+                if let Some(g) = f.glyph(*c).filter(|g| g.width > 0) {
+                    let (dx, dy) = world.apply((pen, r.y));
+                    let (gx, gy) = (round_i(dx) + g.left, round_i(dy) - g.top);
+                    for row in 0..g.height {
+                        let y = gy + row;
+                        if y < clip.1 || y >= clip.3 {
+                            continue;
+                        }
+                        let shear = if r.sims & SIM_OBLIQUE != 0 {
+                            round_i((g.top - row) as f32 * 0.2)
+                        } else {
+                            0
+                        };
+                        let x0 = gx + shear;
+                        let a = (clip.0 - x0).clamp(0, g.width);
+                        let e = (clip.2 - x0).clamp(a, g.width);
+                        if a >= e {
+                            continue;
+                        }
+                        let line =
+                            &g.alpha[(row * g.width) as usize..((row + 1) * g.width) as usize];
+                        let cov: Vec<u8> = line[a as usize..e as usize]
+                            .iter()
+                            .map(|&v| if aliased { if v >= 128 { 255 } else { 0 } } else { v })
+                            .collect();
+                        self.blend(y, x0 + a, &cov, |x| paint.colour(x, y));
+                    }
+                }
+                pen += adv;
+            }
+            let (under, strike, thick) = r.decorations();
+            for (on, offset) in [(r.underline, under), (r.strike, strike)] {
+                if on {
+                    let (x0, x1, y0) = (r.x, r.x + r.width(), r.y + offset);
+                    let quad = [(x0, y0), (x1, y0), (x1, y0 + thick), (x0, y0 + thick)];
+                    let poly: Vec<Pt> = quad.iter().map(|p| world.apply(*p)).collect();
+                    self.fill(&[poly], false, b, 0);
+                }
+            }
+        }
+    }
+
+    /// Runs `f` with the target clipped to `rect` (DIPs) if `on`.
+    fn clipped(&mut self, on: bool, [l, t, r, b]: [f32; 4], f: impl FnOnce(&mut Target)) {
+        if on {
+            let w = self.world();
+            let pts = [(l, t), (r, t), (r, b), (l, b)].map(|p| w.apply(p));
+            let [x0, y0, x1, y1] = bounds(&[pts.to_vec()]);
+            self.clips.push((round_i(x0), round_i(y0), round_i(x1), round_i(y1)));
+        }
+        f(self);
+        if on {
+            self.clips.pop();
+        }
+    }
+}
+
+/// `DrawText(string, length, format, layoutRect, brush, options,
+/// measuringMode)`: lays the text out in the rectangle and draws it.
+extern "win64" fn rt_draw_text(
+    this: u64,
+    text: *const u16,
+    len: u32,
+    format: u64,
+    rect: u64,
+    brush: u64,
+    options: u32,
+    _mode: u32,
+) {
+    if rect == 0 || format == 0 || (text.is_null() && len != 0) {
+        return;
+    }
+    let units: &[u16] = if len == 0 {
+        &[]
+    } else {
+        // SAFETY: the program passed `len` UTF-16 units.
+        unsafe { core::slice::from_raw_parts(text, len as usize) }
+    };
+    let [l, t, r, b] = floats::<4>(rect);
+    guarded(|| {
+        let Ok(layout) = dwlayout::new_layout(units, format, (r - l).max(0.0), (b - t).max(0.0))
+        else {
+            return;
+        };
+        let runs = dwlayout::runs(layout, l, t);
+        release::<dwlayout::TextLayout, 0>(layout);
+        target(this)
+            .clipped(options & TEXT_CLIP != 0, [l, t, r, b], |tg| tg.draw_runs(&runs, brush));
+    })
+}
+
+/// `DrawTextLayout(origin, layout, brush, options)`.
+extern "win64" fn rt_draw_text_layout(
+    this: u64,
+    origin: u64,
+    layout: u64,
+    brush: u64,
+    options: u32,
+) {
+    if !dwlayout::is_layout(layout) {
+        return;
+    }
+    let (x, y) = point(origin);
+    guarded(|| {
+        let runs = dwlayout::runs(layout, x, y);
+        let (w, h) = dwlayout::max_size(layout);
+        target(this).clipped(options & TEXT_CLIP != 0, [x, y, x + w, y + h], |tg| {
+            tg.draw_runs(&runs, brush)
+        });
+    })
+}
+
+/// `DrawGlyphRun(baselineOrigin, glyphRun, brush, measuringMode)`.
+extern "win64" fn rt_draw_glyph_run(this: u64, origin: u64, run: u64, brush: u64, _mode: u32) {
+    if run == 0 {
+        return;
+    }
+    let (x, y) = point(origin);
+    guarded(|| {
+        let Some(face) = dwrite::face_of(dxgi::rd64(run, 0)) else { return };
+        let size = f32::from_bits(dxgi::rd32(run, 8));
+        let count = dxgi::rd32(run, 12) as u64;
+        let (indices, advances) = (dxgi::rd64(run, 16), dxgi::rd64(run, 24));
+        let f = gdi::face(font_info(face.font).face);
+        let mut chars = Vec::new();
+        let mut advs = Vec::new();
+        for i in 0..count {
+            // SAFETY: the run has `count` glyph indices.
+            let g = unsafe { *((indices + 2 * i) as *const u16) } as usize;
+            let c = g
+                .checked_sub(1)
+                .and_then(|k| f.code_point_at(k))
+                .and_then(char::from_u32)
+                .unwrap_or('\u{fffd}');
+            let adv = if advances != 0 {
+                f32::from_bits(dxgi::rd32(advances, 4 * i))
+            } else {
+                f.glyph(c).map_or(0.0, |gl| gl.advance as f32 / 64.0 * size / f.size as f32)
+            };
+            chars.push(c);
+            advs.push(adv);
+        }
+        let r = Run {
+            font: face.font,
+            sims: face.sims,
+            size,
+            x,
+            y,
+            chars,
+            advances: advs,
+            pos: 0,
+            units: Vec::new(),
+            effect: 0,
+            underline: false,
+            strike: false,
+            line_height: 0.0,
+        };
+        target(this).draw_runs(&[r], brush);
+    })
 }
 
 fn new_brush<T: Com>(wrap: impl FnOnce(Brush) -> T, b: Brush, out: *mut u64) -> HRESULT {

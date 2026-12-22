@@ -24,6 +24,7 @@ pub mod d3d11draw;
 pub mod d3d11res;
 pub mod d3d11state;
 pub mod d3d11tex;
+pub mod dwlayout;
 pub mod dwm;
 pub mod dwrite;
 pub mod dxbc;

@@ -89,7 +89,7 @@ const SIMULATION_OBLIQUE: u32 = 2;
 
 // ---- Memory of the program -------------------------------------------------------
 
-fn put_u32(out: *mut u32, v: u32) {
+pub(super) fn put_u32(out: *mut u32, v: u32) {
     if !out.is_null() {
         // SAFETY: the program passed a pointer to a 32-bit value.
         unsafe { out.write_unaligned(v) };
@@ -102,7 +102,7 @@ fn wr16(p: u64, off: u64, v: u16) {
 }
 
 /// Writes `s` and its NUL into a buffer of `size` UTF-16 units.
-fn put_wide(s: &str, out: *mut u16, size: u32) -> HRESULT {
+pub(super) fn put_wide(s: &str, out: *mut u16, size: u32) -> HRESULT {
     let units: Vec<u16> = s.encode_utf16().collect();
     if out.is_null() || (size as usize) < units.len() + 1 {
         if !out.is_null() && size > 0 {
@@ -118,12 +118,12 @@ fn put_wide(s: &str, out: *mut u16, size: u32) -> HRESULT {
     S_OK
 }
 
-fn wide_len(s: &str) -> u32 {
+pub(super) fn wide_len(s: &str) -> u32 {
     s.encode_utf16().count() as u32
 }
 
 /// Method `index` of the program's COM object `obj`.
-fn method(obj: u64, index: usize) -> u64 {
+pub(super) fn method(obj: u64, index: usize) -> u64 {
     // SAFETY: an interface pointer whose vtable has the method.
     unsafe { ((obj as *const *const u64).read()).add(index).read() }
 }
@@ -150,14 +150,14 @@ float_results! {
 // ---- The bundled fonts -----------------------------------------------------------
 
 /// A font of the system collection.
-struct FontInfo {
-    family: usize,
-    weight: u32,
+pub(super) struct FontInfo {
+    pub(super) family: usize,
+    pub(super) weight: u32,
     /// The bundled face that describes it (its largest size).
-    face: usize,
+    pub(super) face: usize,
 }
 
-const FAMILY_NAMES: [&str; 2] = ["Geist", "Geist Mono"];
+pub(super) const FAMILY_NAMES: [&str; 2] = ["Geist", "Geist Mono"];
 
 /// The first line of the bundled fonts' licence file.
 const COPYRIGHT: &str = "Copyright (c) 2023 Vercel, in collaboration with basement.studio";
@@ -188,7 +188,7 @@ fn fonts() -> Vec<FontInfo> {
     out
 }
 
-fn font_info(n: usize) -> FontInfo {
+pub(super) fn font_info(n: usize) -> FontInfo {
     let mut all = fonts();
     let n = n.min(all.len() - 1);
     all.swap_remove(n)
@@ -203,7 +203,7 @@ fn ffnt(font: usize) -> &'static Ffnt {
 }
 
 /// Design units per em: 64 for each pixel of the describing size.
-fn em(f: &Ffnt) -> u32 {
+pub(super) fn em(f: &Ffnt) -> u32 {
     64 * f.size as u32
 }
 
@@ -256,7 +256,7 @@ fn write_glyph_metrics(out: u64, i: usize, m: [i32; 7]) {
 /// The font of `family` that best matches a request, as DirectWrite's
 /// documentation orders them: the weight nearest in the documented
 /// direction (lighter first below 400, heavier first above 500).
-fn best_match(family: usize, weight: u32) -> usize {
+pub(super) fn best_match(family: usize, weight: u32) -> usize {
     let all = fonts();
     let rank = |w: u32| -> (u32, u32) {
         if weight > 500 {
@@ -274,7 +274,7 @@ fn best_match(family: usize, weight: u32) -> usize {
     family_fonts(family).into_iter().min_by_key(|&i| rank(all[i].weight)).unwrap_or(0)
 }
 
-fn oblique(style: u32) -> u32 {
+pub(super) fn oblique(style: u32) -> u32 {
     if style != 0 { SIMULATION_OBLIQUE } else { 0 }
 }
 
@@ -345,8 +345,8 @@ static FACTORY_VTABLE: VTable<24> = VTable([
     f_text_format as *const (),
     missing!("IDWriteFactory::CreateTypography"),
     missing!("IDWriteFactory::GetGdiInterop"),
-    missing!("IDWriteFactory::CreateTextLayout"),
-    missing!("IDWriteFactory::CreateGdiCompatibleTextLayout"),
+    super::dwlayout::f_text_layout as *const (),
+    super::dwlayout::f_gdi_text_layout as *const (),
     missing!("IDWriteFactory::CreateEllipsisTrimmingSign"),
     missing!("IDWriteFactory::CreateTextAnalyzer"),
     missing!("IDWriteFactory::CreateNumberSubstitution"),
@@ -357,7 +357,7 @@ static FACTORY_VTABLE: VTable<24> = VTable([
 /// reference of its own so that every call answers the same pointer.
 static COLLECTION: AtomicU64 = AtomicU64::new(0);
 
-fn system_collection() -> u64 {
+pub(super) fn system_collection() -> u64 {
     let mut c = COLLECTION.load(Ordering::Relaxed);
     if c == 0 {
         c = make(Collection);
@@ -1040,8 +1040,8 @@ extern "win64" fn fo_face(this: u64, out: *mut u64) -> HRESULT {
 // ---- Font faces ------------------------------------------------------------------
 
 pub struct Face {
-    font: usize,
-    sims: u32,
+    pub(super) font: usize,
+    pub(super) sims: u32,
 }
 
 impl Com for Face {
@@ -1078,7 +1078,7 @@ static FACE_VTABLE: VTable<18> = VTable([
 ]);
 
 /// Our font face behind `p`, if it is one.
-fn face_of(p: u64) -> Option<&'static Face> {
+pub(super) fn face_of(p: u64) -> Option<&'static Face> {
     // SAFETY: an interface pointer: its first word is its vtable.
     (p != 0 && unsafe { *(p as *const *const ()) } == Face::VTABLES[0])
         .then(|| &*data::<Face, 0>(p))
@@ -1718,26 +1718,26 @@ extern "win64" fn rp_mode(this: u64) -> u32 {
 // ---- Text formats ----------------------------------------------------------------
 
 pub struct TextFormat {
-    family: String,
+    pub(super) family: String,
     /// The font collection (a reference).
-    collection: u64,
-    weight: u32,
-    style: u32,
-    stretch: u32,
-    size: f32,
-    locale: String,
-    alignment: u32,
-    paragraph: u32,
-    wrapping: u32,
-    reading: u32,
-    flow: u32,
-    tab: f32,
+    pub(super) collection: u64,
+    pub(super) weight: u32,
+    pub(super) style: u32,
+    pub(super) stretch: u32,
+    pub(super) size: f32,
+    pub(super) locale: String,
+    pub(super) alignment: u32,
+    pub(super) paragraph: u32,
+    pub(super) wrapping: u32,
+    pub(super) reading: u32,
+    pub(super) flow: u32,
+    pub(super) tab: f32,
     /// `DWRITE_TRIMMING`: granularity, delimiter, delimiter count.
-    trimming: [u32; 3],
+    pub(super) trimming: [u32; 3],
     /// The trimming sign (a reference, or 0).
-    trimming_sign: u64,
+    pub(super) trimming_sign: u64,
     /// The line spacing method, spacing and baseline.
-    spacing: (u32, f32, f32),
+    pub(super) spacing: (u32, f32, f32),
 }
 
 impl Drop for TextFormat {
@@ -1792,8 +1792,15 @@ static FORMAT_VTABLE: VTable<28> = VTable([
     tf_locale as *const (),
 ]);
 
+/// The format of a text format or of a text layout (whose paragraph
+/// properties are a format of its own).
 fn format(this: u64) -> &'static mut TextFormat {
-    data::<TextFormat, 0>(this)
+    // SAFETY: an interface pointer: its first word is its vtable.
+    if unsafe { *(this as *const *const ()) } == super::dwlayout::TextLayout::VTABLES[0] {
+        &mut data::<super::dwlayout::TextLayout, 0>(this).fmt
+    } else {
+        data::<TextFormat, 0>(this)
+    }
 }
 
 /// Sets a field if `v` is at most `max` (the values each enumeration has
@@ -1806,27 +1813,27 @@ fn set_enum(this: u64, v: u32, max: u32, field: fn(&mut TextFormat) -> &mut u32)
     S_OK
 }
 
-extern "win64" fn tf_set_alignment(this: u64, v: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_set_alignment(this: u64, v: u32) -> HRESULT {
     set_enum(this, v, 3, |f| &mut f.alignment)
 }
 
-extern "win64" fn tf_set_paragraph(this: u64, v: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_set_paragraph(this: u64, v: u32) -> HRESULT {
     set_enum(this, v, 2, |f| &mut f.paragraph)
 }
 
-extern "win64" fn tf_set_wrapping(this: u64, v: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_set_wrapping(this: u64, v: u32) -> HRESULT {
     set_enum(this, v, 4, |f| &mut f.wrapping)
 }
 
-extern "win64" fn tf_set_reading(this: u64, v: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_set_reading(this: u64, v: u32) -> HRESULT {
     set_enum(this, v, 3, |f| &mut f.reading)
 }
 
-extern "win64" fn tf_set_flow(this: u64, v: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_set_flow(this: u64, v: u32) -> HRESULT {
     set_enum(this, v, 3, |f| &mut f.flow)
 }
 
-extern "win64" fn tf_set_tab_stop(this: u64, v: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_set_tab_stop(this: u64, v: u32) -> HRESULT {
     let v = f32::from_bits(v);
     if v.is_nan() || v <= 0.0 {
         return E_INVALIDARG;
@@ -1835,7 +1842,7 @@ extern "win64" fn tf_set_tab_stop(this: u64, v: u32) -> HRESULT {
     S_OK
 }
 
-extern "win64" fn tf_set_trimming(this: u64, t: u64, sign: u64) -> HRESULT {
+pub(super) extern "win64" fn tf_set_trimming(this: u64, t: u64, sign: u64) -> HRESULT {
     if t == 0 {
         return E_INVALIDARG;
     }
@@ -1857,7 +1864,7 @@ extern "win64" fn tf_set_trimming(this: u64, t: u64, sign: u64) -> HRESULT {
     })
 }
 
-extern "win64" fn tf_set_line_spacing(
+pub(super) extern "win64" fn tf_set_line_spacing(
     this: u64,
     method: u32,
     spacing: u32,
@@ -1871,31 +1878,31 @@ extern "win64" fn tf_set_line_spacing(
     S_OK
 }
 
-extern "win64" fn tf_alignment(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_alignment(this: u64) -> u32 {
     guarded(|| format(this).alignment)
 }
 
-extern "win64" fn tf_paragraph(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_paragraph(this: u64) -> u32 {
     guarded(|| format(this).paragraph)
 }
 
-extern "win64" fn tf_wrapping(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_wrapping(this: u64) -> u32 {
     guarded(|| format(this).wrapping)
 }
 
-extern "win64" fn tf_reading(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_reading(this: u64) -> u32 {
     guarded(|| format(this).reading)
 }
 
-extern "win64" fn tf_flow(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_flow(this: u64) -> u32 {
     guarded(|| format(this).flow)
 }
 
-extern "win64" fn tf_tab_stop(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_tab_stop(this: u64) -> u32 {
     guarded(|| format(this).tab.to_bits())
 }
 
-extern "win64" fn tf_trimming(this: u64, t: u64, sign: *mut u64) -> HRESULT {
+pub(super) extern "win64" fn tf_trimming(this: u64, t: u64, sign: *mut u64) -> HRESULT {
     if t == 0 || sign.is_null() {
         return E_INVALIDARG;
     }
@@ -1912,7 +1919,7 @@ extern "win64" fn tf_trimming(this: u64, t: u64, sign: *mut u64) -> HRESULT {
     })
 }
 
-extern "win64" fn tf_line_spacing(
+pub(super) extern "win64" fn tf_line_spacing(
     this: u64,
     method: *mut u32,
     spacing: *mut u32,
@@ -1928,7 +1935,7 @@ extern "win64" fn tf_line_spacing(
     S_OK
 }
 
-extern "win64" fn tf_collection(this: u64, out: *mut u64) -> HRESULT {
+pub(super) extern "win64" fn tf_collection(this: u64, out: *mut u64) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -1940,34 +1947,34 @@ extern "win64" fn tf_collection(this: u64, out: *mut u64) -> HRESULT {
     })
 }
 
-extern "win64" fn tf_family_len(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_family_len(this: u64) -> u32 {
     guarded(|| wide_len(&format(this).family))
 }
 
-extern "win64" fn tf_family(this: u64, out: *mut u16, size: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_family(this: u64, out: *mut u16, size: u32) -> HRESULT {
     guarded(|| put_wide(&format(this).family, out, size))
 }
 
-extern "win64" fn tf_weight(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_weight(this: u64) -> u32 {
     guarded(|| format(this).weight)
 }
 
-extern "win64" fn tf_style(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_style(this: u64) -> u32 {
     guarded(|| format(this).style)
 }
 
-extern "win64" fn tf_stretch(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_stretch(this: u64) -> u32 {
     guarded(|| format(this).stretch)
 }
 
-extern "win64" fn tf_font_size(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_font_size(this: u64) -> u32 {
     guarded(|| format(this).size.to_bits())
 }
 
-extern "win64" fn tf_locale_len(this: u64) -> u32 {
+pub(super) extern "win64" fn tf_locale_len(this: u64) -> u32 {
     guarded(|| wide_len(&format(this).locale))
 }
 
-extern "win64" fn tf_locale(this: u64, out: *mut u16, size: u32) -> HRESULT {
+pub(super) extern "win64" fn tf_locale(this: u64, out: *mut u16, size: u32) -> HRESULT {
     guarded(|| put_wide(&format(this).locale, out, size))
 }

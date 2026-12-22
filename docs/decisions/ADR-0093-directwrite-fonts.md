@@ -97,5 +97,7 @@ GDI already draws every font with the nearest of them (`gdi::match_face`).
 - Programs that ship their own fonts can find out what the fonts are,
   but they draw with the bundled faces.
 - Interface facts come from Microsoft's documentation and the MinGW-w64
-  headers (public domain). File headers come from the OpenType
+  headers (dwrite.h is generated from a Wine IDL file under
+  LGPL-2.1-or-later and is used only for interface declarations: vtable
+  order, structure layouts and constants). File headers come from the OpenType
   specification. No code from another implementation was used.
