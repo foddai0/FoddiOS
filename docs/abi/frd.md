@@ -257,14 +257,16 @@ one such turn old, so a picture at rest is exact within 0.8 s; a client
 may show lossy tiles as they come and needs no state for them.
 
 Which rectangles go lossy is the server's choice. The FoddiOS server
-decides by size alone, never by looking at what a picture shows: a
+decides by a size test, without analysing what a picture shows: a
 rectangle of at least 256 pixels goes lossy (at `scale` 50) only when the
 client takes lossy and compressed parts, the rectangle is neither one
 colour nor a palette, and its compressed form would be larger than a
 quarter of its pixels' bytes. Text and flat drawings compress far below
 that and always travel exact; photographs and video frames do not. A
 client that wants every pixel exact at every moment does not announce the
-feature. When a copy part moves an area with lossy tiles, the tiles it
+feature, and the clients in this repository announce it only when their
+user chose it (none offers the choice yet; the headless test client
+always does). When a copy part moves an area with lossy tiles, the tiles it
 lands on are sent again without loss too.
 
 Copy parts come before every other part of their frame, and all of them
@@ -406,7 +408,7 @@ plainest form meanwhile.
 | A new monitor list during a session: the previous screens stay the desktop until the new ones are committed, then one swap; programs are told the screens changed | MONITORS, display server | ordinary engineering (replace only when the new state is complete); screens resized while programs run, with clients notified, in the X Resize and Rotate Extension (Gettys, Packard, USENIX 2001). lawyer: to confirm (LEG7) |
 | Windows left on a screen that went moved to the primary screen; maximized windows refitted to their screen | display server | ordinary engineering of window systems with several monitors (multi-monitor support of Windows 98, 1998; RandR 2001) |
 | Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the server remembers the sequence number of the clipboard it set; the Windows client the text it put); text from a client leaves the desktop's clipboard with its session | clipboard | the selection model of X11: content converted on request, the INCR mechanism for large content, timestamps naming a selection's ownership (ICCCM, 1988–1989); clipboard text passed between viewer and server in RFB (ClientCutText and ServerCutText, about 1998); delayed rendering of clipboard content in the Windows API (about 1990–1992); a clipboard change counter (GetClipboardSequenceNumber, Windows 2000); not echoing the text just received, and clearing what a session brought, are ordinary engineering. lawyer: first pass only (LEG7) |
-| A lossy DCT tile, later replaced whole by a lossless one; lossy chosen by the size of the lossless form, not by classifying content; all tables fixed | lossy parts | the baseline DCT process and example tables of ITU-T T.81 (1992), the colour conversion of JFIF (1992); JPEG-compressed rectangles chosen by a quality setting next to palette and zlib ones in the Tight encoding of TightVNC (Kaplinsky, 2000–2001); sending a lossless copy of the screen after a lossy one when it rests ("lossless refresh") in VirtualGL and TurboVNC (2004–2008); picking the smaller of two codings is ordinary engineering. Reduced form of ADR-0063: no progressive refinement, no detection of text or pictures, no per-region quality. lawyer: first pass only, and before anything beyond this form (LEG7) |
+| A lossy DCT tile, later replaced whole by a lossless one; lossy chosen by a size test on the lossless form; all tables fixed; off unless the client's user chose it | lossy parts | the baseline DCT process and example tables of ITU-T T.81 (1992), the colour conversion of JFIF (1992); JPEG-compressed rectangles next to palette and zlib ones in the Tight encoding, enabled by a quality setting and used only for areas the server finds suitable (TightVNC 1.2.0, about 2001); a lossless copy of the screen sent on the user's request after lossy ones ("Lossless Refresh", TurboVNC, documented 2008); the same sent automatically after inactivity (TurboVNC 1.0, about 2011: younger than 22 years, so not a source under the ADR's rule); picking the smaller of two codings is ordinary engineering. Reduced form of ADR-0063: no progressive refinement, no per-region quality. lawyer: the automatic timed re-send and the size test, before a release has lossy on by default (LEG7) |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |
 
 Windows is a trademark of the Microsoft group of companies; VNC and RFB

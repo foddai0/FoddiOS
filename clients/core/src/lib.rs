@@ -29,13 +29,16 @@ pub use foddi_frd::control::{Screen as Place, bye, result};
 pub use foddi_frd::input::{button, lock};
 pub use picture::{Picture, Rect};
 
-/// What this client reads: palette and compressed tiles, copies, lossy
-/// tiles (each followed by a lossless one when its picture rests).
-pub const FEATURES: u32 = feature::PALETTE
-    | feature::COMPRESSED
-    | feature::COPY
-    | feature::LOSSY
-    | feature::CLIPBOARD_TEXT;
+/// What this client announces unless told otherwise: palette and
+/// compressed tiles, copies, clipboard text.
+pub const FEATURES: u32 =
+    feature::PALETTE | feature::COMPRESSED | feature::COPY | feature::CLIPBOARD_TEXT;
+
+/// Everything this client can read: [`FEATURES`] and lossy tiles (each
+/// followed by a lossless one when its picture rests). Lossy tiles are
+/// announced only when the user chose them ([`Client::connect_with`]):
+/// until then every pixel shown is exact at every moment.
+pub const SUPPORTED: u32 = FEATURES | feature::LOSSY;
 
 /// What went wrong; the connection is over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -140,8 +143,8 @@ impl<T: Transport> Client<T> {
     }
 
     /// As [`Client::connect`], announcing only `features` (bits of
-    /// [`FEATURES`]): a client leaves out `feature::CLIPBOARD_TEXT` to
-    /// keep the two clipboards apart.
+    /// [`SUPPORTED`]): a client leaves out `feature::CLIPBOARD_TEXT` to
+    /// keep the two clipboards apart, or adds `feature::LOSSY`.
     pub fn connect_with(
         t: T,
         random: fn(&mut [u8]),
@@ -149,7 +152,7 @@ impl<T: Transport> Client<T> {
         name: &str,
         features: u32,
     ) -> Result<Client<T>, Error> {
-        let ours = features & FEATURES;
+        let ours = features & SUPPORTED;
         // The buffers live as long as the connection; a client makes few
         // connections in its life, so they are not taken back.
         let buffers: &'static mut Buffers = Box::leak(Box::new(Buffers::new()));

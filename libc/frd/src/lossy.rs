@@ -22,7 +22,7 @@ use crate::Error;
 
 /// The largest side of a lossy part.
 pub const MAX_SIDE: usize = 64;
-/// The scale the server uses: about what is usually called quality 75.
+/// The scale the server uses (half of the example tables).
 pub const SCALE: u8 = 50;
 /// The bytes before the coded bits.
 pub const HEADER: usize = 2;

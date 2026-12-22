@@ -17,8 +17,10 @@ release moves it under its version when `develop` is merged into `main`.
   tile, about one level of error per colour value. The encoder and the
   decoder are FoddiOS's own (`libc/frd/src/lossy.rs`, from the text of
   ITU-T T.81), in the reduced form of the ADR: which tiles go lossy is
-  decided by size alone, and a client that does not announce the feature
-  gets none.
+  decided by a size test, and a client gets none unless it announces
+  the feature. The clients do not announce it yet (the choice in the
+  Windows client's menu comes after a lawyer's answer, LEG7), so today
+  only the test clients use it.
 - FoddiOS Remote Desktop, the switch (ADR-0063, day 14): Settings >
   Network > Remote desktop turns the server on and off without a restart
   and shows where to connect, the fingerprint to compare the first time,

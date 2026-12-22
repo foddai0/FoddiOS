@@ -95,7 +95,7 @@ const FEATURES: u32 = feature::PALETTE
 const CLIP_MS: u64 = 250;
 /// How often tiles that were sent lossy are looked at: one that has not
 /// changed for a whole turn is sent again without loss.
-const REFINE_MS: u64 = 400;
+const RESEND_MS: u64 = 400;
 /// A tile is sent lossy only if its lossless form would be larger than
 /// this share of its pixels' bytes: a quarter. Flat drawings and text
 /// compress far below it and never travel lossy.
@@ -272,19 +272,19 @@ struct Session {
     /// Per screen: the client has not been sent the whole picture yet.
     whole: [bool; MAX_OUTPUTS],
     /// Per screen: tiles the client shows from a lossy part sent since
-    /// the last turn of [`REFINE_MS`], and those from the turn before,
+    /// the last turn of [`RESEND_MS`], and those from the turn before,
     /// which are sent again without loss at the next turn unless they
     /// changed in between.
     lossy_new: [Tiles; MAX_OUTPUTS],
     lossy_old: [Tiles; MAX_OUTPUTS],
     /// Per screen: tiles whose turn it is to be sent without loss.
-    refine: [Tiles; MAX_OUTPUTS],
+    resend: [Tiles; MAX_OUTPUTS],
     /// The same for the frame being sent.
-    refining: Tiles,
+    resending: Tiles,
     lossy_turn: u64,
     /// Lossy parts sent, and tiles sent again without loss after one.
     lossy_parts: u64,
-    refined: u64,
+    resent: u64,
     /// What both sides can do (`foddi_frd::feature` bits).
     features: u32,
     /// Where the search for a screen with changes starts, so every screen
@@ -349,11 +349,11 @@ impl Session {
             whole: [true; MAX_OUTPUTS],
             lossy_new: [Tiles::new(); MAX_OUTPUTS],
             lossy_old: [Tiles::new(); MAX_OUTPUTS],
-            refine: [Tiles::new(); MAX_OUTPUTS],
-            refining: Tiles::new(),
+            resend: [Tiles::new(); MAX_OUTPUTS],
+            resending: Tiles::new(),
             lossy_turn: 0,
             lossy_parts: 0,
-            refined: 0,
+            resent: 0,
             features: 0,
             turn: 0,
             mods: 0,
@@ -396,7 +396,7 @@ impl Session {
         self.acked = [0; MAX_OUTPUTS];
         self.whole = [true; MAX_OUTPUTS];
         self.forget_lossy();
-        (self.lossy_parts, self.refined) = (0, 0);
+        (self.lossy_parts, self.resent) = (0, 0);
         self.features = 0;
         self.turn = 0;
         self.mods = 0;
@@ -478,22 +478,22 @@ impl Session {
         for i in 0..MAX_OUTPUTS {
             self.lossy_new[i].clear();
             self.lossy_old[i].clear();
-            self.refine[i].clear();
+            self.resend[i].clear();
         }
-        self.refining.clear();
+        self.resending.clear();
     }
 
-    /// Once every [`REFINE_MS`]: the tiles that were sent lossy a turn ago
+    /// Once every [`RESEND_MS`]: the tiles that were sent lossy a turn ago
     /// and have not changed since are due without loss, so nothing stays
     /// blurred for longer than two turns after it stopped changing.
     fn turn_lossy(&mut self, now: u64) {
-        if now.saturating_sub(self.lossy_turn) < REFINE_MS {
+        if now.saturating_sub(self.lossy_turn) < RESEND_MS {
             return;
         }
         self.lossy_turn = now;
         for i in 0..MAX_OUTPUTS {
             let due = self.lossy_old[i];
-            self.refine[i].add(&due);
+            self.resend[i].add(&due);
             self.dirty[i].add(&due);
             self.lossy_old[i] = self.lossy_new[i];
             self.lossy_new[i].clear();
@@ -633,7 +633,7 @@ impl Server {
         if s.lossy_parts > 0 {
             println!(
                 "remoted: {}: {} lossy part(s), {} tile(s) sent again without loss",
-                s.peer, s.lossy_parts, s.refined
+                s.peer, s.lossy_parts, s.resent
             );
         }
         println!("remoted: {}: disconnected ({} frames, {} bytes sent)", s.peer, s.frames, s.bytes);
@@ -882,7 +882,7 @@ impl Server {
                     // The same holds for tiles the client still shows
                     // from a lossy part.
                     let owed = (0..self.screens.count())
-                        .any(|i| s.lossy_new[i].any() || s.lossy_old[i].any() || s.refine[i].any());
+                        .any(|i| s.lossy_new[i].any() || s.lossy_old[i].any() || s.resend[i].any());
                     if s.sending.is_none() && s.pic_pos == s.pic_len && !owed {
                         for i in 0..self.screens.count() {
                             let sum = self.screens.shadow_sum(i);
@@ -1227,8 +1227,8 @@ impl Server {
             }
             // A tile whose turn it is to be sent without loss travels
             // whole, whether it differs from the record or not.
-            let refine = s.refining.has(tx, ty);
-            if z.whole || refine {
+            let resend = s.resending.has(tx, ty);
+            if z.whole || resend {
                 (x0, y0, x1, y1) = (0, 0, w, h);
             }
             if x0 >= x1 || y0 >= y1 {
@@ -1265,7 +1265,7 @@ impl Server {
                 // its pixels. The tile then follows without loss once it
                 // has stopped changing.
                 let lossy = s.features & feature::LOSSY != 0
-                    && !refine
+                    && !resend
                     && kind == encoding::RAW
                     && count >= LOSSY_MIN;
                 let limit = if lossy { count * 4 / LOSSY_ABOVE } else { size - 1 };
@@ -1304,8 +1304,8 @@ impl Server {
                 s.lossy_new[z.screen].set(tx, ty, true);
                 s.lossy_old[z.screen].set(tx, ty, false);
                 s.lossy_parts += 1;
-            } else if refine {
-                s.refined += 1;
+            } else if resend {
+                s.resent += 1;
             } else if bw * bh == full {
                 // The whole tile without loss: nothing of it is owed.
                 s.lossy_new[z.screen].set(tx, ty, false);
@@ -1362,8 +1362,8 @@ impl Server {
             let frame = s.sent[i].wrapping_add(1);
             s.job = s.dirty[i];
             s.dirty[i].clear();
-            s.refining = s.refine[i];
-            s.refine[i].clear();
+            s.resending = s.resend[i];
+            s.resend[i].clear();
             let moved =
                 s.moves[i].take().filter(|_| !s.whole[i] && s.features & feature::COPY != 0);
             s.sending = Some(Sending {

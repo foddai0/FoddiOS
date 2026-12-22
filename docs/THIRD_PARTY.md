@@ -70,3 +70,7 @@ Google Drive is a trademark of Google LLC. OneDrive is a trademark of the
 Microsoft group of companies; FoddiOS is not affiliated with or endorsed by
 them either. Other names are trademarks of their
 owners and are used only to describe compatibility.
+
+Lossy tiles of FoddiOS Remote Desktop implement ITU-T T.81 (1992) from its
+text; the example tables of its Annex K are reproduced as data. No
+third-party code.
