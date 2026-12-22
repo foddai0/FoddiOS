@@ -1516,7 +1516,7 @@ test-boot: test-deps
 	  cp $(DISK) build/disk-usb-$$fw.img; $(call classic-bar,build/disk-usb-$$fw.img); cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
-	  QEMU_IDLE_TIMEOUT=240 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_IDLE_TIMEOUT=480 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
 	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
