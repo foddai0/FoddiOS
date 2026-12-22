@@ -831,7 +831,7 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   2 shift-6 1 0 minus 9 shift-2 ret until:calculator:_result_1.021 wait:0.5 dump:build/screen-calculator-$$fw.ppm \
   app:weather until:weather:_ready wait:1 \
   move:-2000,-2000 move:186,110 press release wait:0.5 c a g l i a r i ret until:weather:_found_2_places wait:1 \
-  move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:1.5 dump:build/screen-weather-$$fw.ppm \
+  move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:4 dump:build/screen-weather-$$fw.ppm \
   move:-2000,-2000 move:500,600 wheel:8 until:weather:_page_scrolled_to wait:1 dump:build/screen-weather-hours-$$fw.ppm \
   move:-2000,-2000 move:433,111 press release until:weather:_place_saved wait:0.5 \
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \

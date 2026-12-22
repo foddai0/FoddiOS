@@ -119,7 +119,8 @@ release moves it under its version when `develop` is merged into `main`.
   went to the window in use. They also wait up to three minutes, not one,
   for the boot to reach the point where their keys start, and for lines
   from programs that run beside them. The R710 test lets the disk settle
-  five seconds before it checks it.
+  five seconds before it checks it, and the weather screenshot waits four
+  seconds after the forecast arrives instead of one and a half.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
