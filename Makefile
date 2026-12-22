@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -302,6 +302,12 @@ build/win/d3d11draw_shaders.h: userland/win/fixtures/mingw/d3d11draw.dxasm tools
 build/win/d3d11draw.exe: userland/win/fixtures/mingw/d3d11draw.c build/win/d3d11draw_shaders.h
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Ibuild/win $< -o $@ -ld3d11
+
+# Direct2D: render targets, brushes, geometries (ADR-0092). C++, as the C
+# declarations of MinGW's d2d1.h return structures the wrong way.
+build/win/d2d.exe: userland/win/fixtures/mingw/d2d.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ld2d1 -ld3d11 -luuid -lgdi32
 
 # Direct3D 11 textures and instancing (ADR-0091).
 build/win/d3d11tex_shaders.h: userland/win/fixtures/mingw/d3d11tex.dxasm tools/dxbcasm.py
@@ -1370,8 +1376,22 @@ test-boot-desktop: test-deps
 	      "d3d11tex.exe: d3d11tex.exe: address modes: wrap repeats, border gives the border colour" \
 	      "d3d11tex.exe: d3d11tex.exe: resinfo and ld: last texel read" \
 	      "d3d11tex.exe: d3d11tex.exe: instancing: four instances, red 64 128 191 255" \
-	      "d3d11tex.exe: d3d11tex.exe: All Direct3D 11 texture checks passed" "winrun: d3d11tex.exe exited with code 76" || exit 1; \
-	  ! grep -aq "d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "d3d11tex.exe: d3d11tex.exe: All Direct3D 11 texture checks passed" "winrun: d3d11tex.exe exited with code 76" \
+	      "d2d.exe: d2d.exe: solid rectangle: 256 pixels red, edges exact" \
+	      "d2d.exe: d2d.exe: brush opacity: 0.5 gives 128 128 128" \
+	      "d2d.exe: d2d.exe: anti-aliased ellipse: area within 1% of pi r^2, aliased one has hard edges" \
+	      "d2d.exe: d2d.exe: linear gradient: black to white over 64 pixels" \
+	      "d2d.exe: d2d.exe: radial gradient: white centre, black corners, round" \
+	      "d2d.exe: d2d.exe: strokes: line 192 pixels, dashed 96, rectangle outline" \
+	      "d2d.exe: d2d.exe: path fill modes: winding fills the middle, alternate leaves a hole" \
+	      "d2d.exe: d2d.exe: arcs: a half disc over its chord, area pi r^2 / 2" \
+	      "d2d.exe: d2d.exe: geometry queries: area, length, bounds, hit tests" \
+	      "d2d.exe: d2d.exe: transforms: rotation, clip, 192 DPI" \
+	      "d2d.exe: d2d.exe: bitmaps: 2x2 stretched to 32x32, nearest neighbour" \
+	      "d2d.exe: d2d.exe: drawing state: errors and tags reported by EndDraw" \
+	      "d2d.exe: d2d.exe: window target: rounded rectangle shown in the client area" \
+	      "d2d.exe: d2d.exe: All Direct2D checks passed" "winrun: d2d.exe exited with code 77" || exit 1; \
+	  ! grep -aq "d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

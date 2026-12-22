@@ -17,6 +17,7 @@ pub mod crtio;
 pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
+pub mod d2d1;
 pub mod d3d11;
 pub mod d3d11ctx;
 pub mod d3d11draw;
@@ -121,6 +122,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
     Dll { name: "dxgi.dll", lookup: dxgi::lookup },
     Dll { name: "d3d11.dll", lookup: d3d11::lookup },
+    Dll { name: "d2d1.dll", lookup: d2d1::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in

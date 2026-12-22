@@ -465,6 +465,8 @@ fn main() -> i32 {
     let d3d11draw_exe = text_object(D3D11DRAW_EXE, 0x5003_7000);
     const D3D11TEX_EXE: &[u8] = b"/boot/d3d11tex.exe";
     let d3d11tex_exe = text_object(D3D11TEX_EXE, 0x5003_8000);
+    const D2D_EXE: &[u8] = b"/boot/d2d.exe";
+    let d2d_exe = text_object(D2D_EXE, 0x5003_9000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1252,6 +1254,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(d3d11tex_exe, rights::READ)],
             [D3D11TEX_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Direct2D: brushes, geometries and fills on a surface and a window.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(d2d_exe, rights::READ)],
+            [D2D_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the
