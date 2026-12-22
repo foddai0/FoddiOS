@@ -130,7 +130,8 @@ release moves it under its version when `develop` is merged into `main`.
   guest of the virtual machine tests tries a ping for 15 seconds, not 5,
   answers its neighbour for 20 seconds after the neighbour's first ping,
   and the USB boot may last eight minutes; the Task Manager screenshot
-  waits three seconds after the filter is typed.
+  waits three seconds after the filter is typed. The shell and healthd
+  log when a call to healthd or the disk takes two seconds or more.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek

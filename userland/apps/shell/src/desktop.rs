@@ -1506,7 +1506,13 @@ impl<'a> Desktop<'a> {
             let shown = self.tasks.iter().flatten().any(|t| t.client == client && t.visible);
             if r.shown != Some(shown) {
                 let pid = process::pid(r.process);
-                match health::app_window(crate::HEALTH, pid, shown) {
+                let asked = syscall::uptime_ms();
+                let result = health::app_window(crate::HEALTH, pid, shown);
+                let took = syscall::uptime_ms().saturating_sub(asked);
+                if took >= 2000 {
+                    println!("shell: healthd took {took} ms to answer");
+                }
+                match result {
                     Ok(()) => r.shown = Some(shown),
                     Err(e) => println!("shell: cannot tell healthd about pid {pid}: error {e}"),
                 }
