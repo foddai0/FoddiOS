@@ -2,7 +2,9 @@ The file bcm5709.bin in this folder holds firmware for the Broadcom
 NetXtreme II BCM5709 controller (firmware release 6.0.17: the RXP, TXP,
 TPAT, COM and CP processor images and the RV2P code). It was converted
 by tools/bnx2fw.py, without changing any firmware word, from FreeBSD's
-sys/dev/bce/if_bcefw.h, which carries the following notices:
+sys/dev/bce/if_bcefw.h, which carries the following notices. The same
+notice also covers the FreeBSD bce driver (if_bce.c, if_bcereg.h), whose
+start-up sequence and default values libc/bnx2 follows.
 
 /*-
  * SPDX-License-Identifier: BSD-2-Clause

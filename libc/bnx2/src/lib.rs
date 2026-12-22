@@ -8,11 +8,15 @@
 //! processors and two RV2P engines on every start; that code is Broadcom's
 //! and comes from [`firmware`].
 //!
-//! Provenance: written for FoddiOS. The register offsets, bit values, data
-//! structure layouts and the order of the start-up steps are interface
-//! facts of the controller, taken from FreeBSD's `bce` driver headers and
-//! its source (BSD-2-Clause) used as documentation; no code was copied.
-//! See ADR-0102.
+//! Provenance: written for FoddiOS in Rust; no source text or comments
+//! were copied. The register map, bit values, structure layouts, the order
+//! of the start-up steps and the default coalescing values follow FreeBSD's
+//! `bce` driver (`if_bce.c`, BSD-2-Clause; `if_bcereg.h`, tagged
+//! BSD-3-Clause with the same two clauses in its text; Copyright QLogic),
+//! used as the chip's documentation, and its notice is shipped
+//! (`docs/THIRD_PARTY.md`, `userland/drivers/bnx2/firmware/NOTICE`). The
+//! Broadcom PHY's auxiliary status encoding was checked against FreeBSD's
+//! `brgphy` (facts only). See ADR-0102.
 
 #![no_std]
 

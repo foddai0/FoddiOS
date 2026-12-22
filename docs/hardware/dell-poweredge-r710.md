@@ -1,7 +1,10 @@
 # Installing FoddiOS on a Dell PowerEdge R710
 
 Dell, PowerEdge, PERC and iDRAC are trademarks of Dell Inc. or its
-subsidiaries; FoddiOS is not affiliated with or endorsed by Dell.
+subsidiaries; FoddiOS is not affiliated with or endorsed by Dell. Broadcom
+and NetXtreme are trademarks of Broadcom Inc.; FoddiOS is not affiliated
+with or endorsed by Broadcom, QLogic or Marvell. Rufus and balenaEtcher
+are named only as tools to write the image.
 
 What is supported (ADR-0037, tested in an emulated R710, not yet on the
 real machine): the processors (one is used for now), the memory, disks
@@ -65,8 +68,11 @@ restart: the server boots FoddiOS from the RAID controller.
 
 After the restart, FoddiOS starts from the PERC's virtual disk. With the
 cable in port 1 it gets an address from your router (DHCP) and checks for
-updates by itself (Settings > Updates shows the state). The update package
-comes from the project's releases on GitHub.
+updates by itself, at start and every six hours (Settings > Updates shows
+the state). The update package comes from the project's releases on
+GitHub, which sees the server's IP address; writing `off` in
+`/system/foddios/server` turns the checks off. An update is installed
+next to the running system and used at the next restart.
 
 ## If something does not work
 
@@ -76,4 +82,5 @@ network driver writes every step of its start (lines beginning with
 `bnx2:`), including the one that failed and why. Take a photo of the
 screen; with serial redirection on COM2 the same log can be read with
 `ssh` to the iDRAC and the `console com2` command, and copied as text.
-Send the `devmgr:` and `bnx2:` lines.
+Send the `devmgr:` and `bnx2:` lines (they include the network port's
+hardware (MAC) address; remove it if you post the log publicly).

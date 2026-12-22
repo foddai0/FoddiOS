@@ -17,9 +17,8 @@ recommended an Intel card, for three reasons. This ADR revisits them:
   `sys/dev/bce/if_bcefw.h`.
 - **Documentation.** Broadcom's programming manual is not public, but the
   register map, the data structure layouts and the start-up order are
-  plain interface facts, visible in FreeBSD's `bce` driver (BSD-2-Clause),
-  which can be read as documentation the way ADR-0037 used other drivers
-  for the MegaRAID interface.
+  visible in FreeBSD's `bce` driver (BSD licence), which can be read as
+  documentation.
 - **No emulator.** QEMU has no model of the chip. That is still true, so
   the driver must be checked in other ways (below) and on the real machine.
 
@@ -29,10 +28,18 @@ recommended an Intel card, for three reasons. This ADR revisits them:
    logic that touches the chip lives in a host-testable library,
    `libc/bnx2` (`foddi-bnx2`), generic over a register bus; the driver
    program (`userland/drivers/bnx2`) only maps memory, serves netd's NIC
-   protocol and polls every 10 ms, like `r8169`. Provenance: register
-   offsets, bit values, structure layouts and the order of the steps are
-   interface facts taken from FreeBSD's `bce` headers and source used as
-   documentation; no code was copied, and the library says so.
+   protocol and polls every 10 ms, like `r8169`. Provenance: written for
+   FoddiOS in Rust; no source text or comments were copied. The register
+   map, bit values, structure layouts, the order of the start-up steps and
+   the default coalescing values follow FreeBSD's `bce` driver
+   (`if_bce.c`, BSD-2-Clause; `if_bcereg.h`, tagged BSD-3-Clause with the
+   same two clauses in its text; Copyright QLogic), used as the chip's
+   documentation, and its notice is shipped (`docs/THIRD_PARTY.md`,
+   `firmware/NOTICE`). The Broadcom PHY's auxiliary status encoding was
+   checked against FreeBSD's `brgphy` (facts only). The legal review
+   pointed out that this follows `bce` more closely than ADR-0037's
+   interface facts did; whether that fits the project's "from scratch"
+   rule is Valerio's call, recorded here when he answers.
 2. **What it does**: the bootcode handshake (driver mailbox messages with
    sequence numbers, the reset signature, the driver pulse every second),
    the 5709's software reset, DMA set-up, context memory in two host pages,
@@ -54,8 +61,9 @@ recommended an Intel card, for three reasons. This ADR revisits them:
    the driver embeds; `firmware/NOTICE` next to it carries the original
    notices and the SHA-256 of the source file. This differs from the
    NVIDIA case (ADR-0049), whose licence forbids it; here the licence
-   explicitly allows redistribution with the notice. The ISO's
-   `notices.txt` must include it (see the legal review).
+   explicitly allows redistribution with the notice. `tools/mknotices.sh`
+   puts it into `NOTICES.txt` on the ISO and `notices.txt` in the update
+   package.
 4. **Which port**: devmgr starts `bnx2` on the first BCM5709 function it
    finds (function 0 of the first chip: "Gb1" on the R710's back panel).
    An Intel or Realtek card, if present, is still preferred: those drivers
