@@ -1536,7 +1536,7 @@ test-boot: test-deps
 	  ! mdir -i build/disk-usb-$$fw.img ::/BackupRestore >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-usb-$$fw.img || exit 1; \
 	  fsck.fat -n build/usb-$$fw.img || exit 1; \
-	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=232a3b has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,449=232a3b has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
