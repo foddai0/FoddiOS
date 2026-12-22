@@ -1815,7 +1815,9 @@ impl Server {
                     reply.data[0] = 1;
                     reply.data[1] = pack(o.rect.x, o.rect.y);
                     reply.data[2] = pack(o.rect.w, o.rect.h);
-                    reply.data[3] = o.primary as u64 | (self.ease as u64) << 1;
+                    reply.data[3] = o.primary as u64
+                        | (self.ease as u64) << 1
+                        | (self.local_outputs.is_some() as u64) << 2;
                 }
             }
             DISPLAY_STATS => {

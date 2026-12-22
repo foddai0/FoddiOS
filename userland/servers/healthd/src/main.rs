@@ -231,6 +231,11 @@ impl State {
             self.load_rules();
         }
         let disk = self.disk.as_mut().and_then(|d| d.statfs().ok());
+        let took = syscall::uptime_ms().saturating_sub(now);
+        if took >= 2000 {
+            // Callers (the shell among them) wait for healthd meanwhile.
+            println!("healthd: the disk took {took} ms to answer");
+        }
         if let Some((total, free)) = disk {
             self.status.disk_total = total;
             self.status.disk_free = free;
