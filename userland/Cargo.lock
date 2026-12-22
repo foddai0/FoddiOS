@@ -168,6 +168,7 @@ name = "foddi-backup"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-json",
  "foddi-smb",
 ]
 
@@ -481,6 +482,7 @@ dependencies = [
 name = "optimd"
 version = "0.1.0"
 dependencies = [
+ "foddi-health",
  "foddi-json",
  "foddi-locale",
  "libfoddi",
@@ -541,6 +543,7 @@ dependencies = [
  "foddi-locale",
  "foddi-math",
  "foddi-nvgpu",
+ "foddi-qr",
  "foddi-scan",
  "foddi-sound",
  "foddi-winapps",

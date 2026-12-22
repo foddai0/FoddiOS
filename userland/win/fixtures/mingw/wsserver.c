@@ -49,8 +49,15 @@ static void adapter_checks(void)
     ULONG size = 0;
     ULONG r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, NULL, NULL, &size);
     CHECK(r == ERROR_BUFFER_OVERFLOW && size >= sizeof(IP_ADAPTER_ADDRESSES), "GetAdaptersAddresses size");
-    IP_ADAPTER_ADDRESSES *list = malloc(size);
-    r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, NULL, list, &size);
+    /* An address that arrives between the two calls (DHCP, IPv6) makes the
+     * list longer than the size just read: ask again with the new size, as
+     * programs are meant to. */
+    IP_ADAPTER_ADDRESSES *list = NULL;
+    for (int i = 0; i < 5 && r == ERROR_BUFFER_OVERFLOW; i++) {
+        free(list);
+        list = malloc(size);
+        r = GetAdaptersAddresses(AF_UNSPEC, GAA_FLAG_INCLUDE_GATEWAYS, NULL, list, &size);
+    }
     CHECK(r == NO_ERROR, "GetAdaptersAddresses");
     if (r == NO_ERROR) {
         IP_ADAPTER_ADDRESSES *a = list;

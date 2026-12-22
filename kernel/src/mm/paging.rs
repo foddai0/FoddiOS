@@ -56,7 +56,7 @@ pub enum MapError {
     OutOfMemory,
 }
 
-fn read_cr3() -> u64 {
+pub fn read_cr3() -> u64 {
     let value: u64;
     // SAFETY: reading CR3 has no side effects.
     unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) };

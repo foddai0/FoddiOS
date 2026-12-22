@@ -5,13 +5,16 @@
 //! the last run, each destination's state and the latest snapshots, with
 //! "Back up now" and a restore of a snapshot into
 //! `/disk/Restored backups/`. The work is done by `backupd`
-//! (`libfoddi::backup`).
+//! (`libfoddi::backup`). For Dropbox, Google Drive and OneDrive the user
+//! signs in first, on a phone or another computer: the page shows a QR
+//! code and what to type, and never sees the account's password or token.
 
 use crate::{CONTENT_W, CONTENT_X, Settings, Target};
 use core::fmt::Write;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
-use foddi_gfx::{Canvas, Rect, icon, icons};
+use foddi_gfx::{Canvas, Color, Rect, icon, icons};
 use foddi_locale::{Text, time, tr, tr_fmt};
+use foddi_qr::QrCode;
 use libfoddi::backup::{self as bk, TextBuf};
 use libfoddi::ipc::Handle;
 use libfoddi::{println, syscall};
@@ -24,6 +27,8 @@ const TEXT_BUF: u64 = 0x1200_0000;
 pub const FIELD_MAX: usize = 120;
 pub const PASS_MIN: usize = 8;
 const DEFAULT_DEST: &str = "/usb/FoddiOS-Backup";
+/// The folder in a cloud drive.
+const DEFAULT_FOLDER: &str = "FoddiOS-Backup";
 /// Restores go here; never backed up.
 const RESTORE_DIR: &str = "/disk/Restored backups";
 const MAX_DESTS: usize = 4;
@@ -44,16 +49,36 @@ pub enum Kind {
     WebDav,
     S3,
     Smb,
+    Cloud,
 }
-const KINDS: [(Kind, &str); 4] = [
+const KINDS: [(Kind, &str); 5] = [
     (Kind::Folder, "backup.kind.folder"),
     (Kind::WebDav, "backup.kind.webdav"),
     (Kind::S3, "backup.kind.s3"),
     (Kind::Smb, "backup.kind.smb"),
+    (Kind::Cloud, "backup.kind.cloud"),
 ];
 
+/// The cloud drives' names, in the order of `bk::CLOUDS`.
+const CLOUD_NAMES: [&str; 3] =
+    ["backup.cloud.dropbox", "backup.cloud.gdrive", "backup.cloud.onedrive"];
+
+fn cloud_button(i: usize) -> Rect {
+    Rect::new(CONTENT_X + 20 + i as i32 * 118, ROW0_Y, 110, FIELD_H)
+}
+const SIGN_IN: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 160, ROW0_Y, 160, FIELD_H);
+
+// The sign-in panel, in place of the rest of the page.
+const PANEL: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 316);
+const QR_BOX: Rect = Rect::new(CONTENT_X + 20, 80 + 48, 220, 220);
+const STEPS_X: i32 = QR_BOX.right() + 20;
+const STEPS_W: i32 = PANEL.right() - 20 - STEPS_X;
+const CODE_FIELD: Rect = Rect::new(STEPS_X, 80 + 188, STEPS_W, FIELD_H);
+const CANCEL: Rect = Rect::new(PANEL.right() - 20 - 110, PANEL.bottom() - 50, 110, 34);
+const CONFIRM: Rect = Rect::new(CANCEL.x - 12 - 110, CANCEL.y, 110, 34);
+
 fn kind_button(i: usize) -> Rect {
-    Rect::new(CONTENT_X + 20 + i as i32 * 118, KIND_Y, 110, 30)
+    Rect::new(CONTENT_X + 20 + i as i32 * 114, KIND_Y, 106, 30)
 }
 
 // The slots of the form's text fields.
@@ -110,12 +135,19 @@ const SMB_FORM: [Field; 6] = [
     fld(F_PASS, 3, 0, "backup.passphrase", "backup.passphrase.hint"),
 ];
 
+const CLOUD_FORM: [Field; 3] = [
+    fld(F_DEST, 1, 1, "backup.cloud.folder", "backup.cloud.folder.hint"),
+    fld(F_COPY, 1, 2, "backup.copy", "backup.copy.hint"),
+    fld(F_PASS, 2, 0, "backup.passphrase", "backup.passphrase.hint"),
+];
+
 fn form(kind: Kind) -> &'static [Field] {
     match kind {
         Kind::Folder => &FOLDER_FORM,
         Kind::WebDav => &WEBDAV_FORM,
         Kind::S3 => &S3_FORM,
         Kind::Smb => &SMB_FORM,
+        Kind::Cloud => &CLOUD_FORM,
     }
 }
 
@@ -149,8 +181,8 @@ fn secret_slot(slot: usize) -> bool {
 }
 // With a plan.
 const STATUS_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
-const RUN_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 29, 140, 34);
-const FORGET_BUTTON: Rect = Rect::new(RUN_BUTTON.x - 12 - 120, 80 + 29, 120, 34);
+const RUN_BUTTON: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 140, 80 + 36, 140, 26);
+const FORGET_BUTTON: Rect = Rect::new(RUN_BUTTON.x - 12 - 120, 80 + 36, 120, 26);
 const CODE_CARD: Rect = Rect::new(CONTENT_X, 184, CONTENT_W, 96);
 const CODE_DONE: Rect = Rect::new(CONTENT_X + CONTENT_W - 20 - 100, 184 + 50, 100, 34);
 const ROW_H: i32 = 30;
@@ -164,13 +196,52 @@ pub enum Action {
     Forget,
     CodeDone,
     Restore(usize),
+    /// Chooses a cloud drive.
+    Cloud(usize),
+    SignIn,
+    /// Signs in again for a destination of the plan.
+    SignInAgain(usize),
+    /// Hands over the code that the cloud's page showed.
+    Confirm,
+    Cancel,
+}
+
+/// A sign-in to a cloud drive under way.
+pub struct SignIn {
+    /// The page to open.
+    url: Text<320>,
+    /// What to type there; empty when the page shows a code instead.
+    code: Text<40>,
+    /// Seconds between two questions to backupd.
+    pub interval: u32,
+    /// The next one is set.
+    pub armed: bool,
+}
+
+impl SignIn {
+    /// Whether the page asks by itself how it went.
+    pub fn polls(&self) -> bool {
+        !self.code.as_str().is_empty()
+    }
 }
 
 pub struct Page {
     /// backupd's status words; `None` when it does not answer.
     pub status: Option<[u64; 6]>,
     pub dests: [Text<FIELD_MAX>; MAX_DESTS],
+    /// The cloud drive of each destination, if it is one.
+    pub dest_clouds: [Option<usize>; MAX_DESTS],
     pub dest_count: usize,
+    /// The cloud drives this build can sign in to (a bit each), and the
+    /// destinations whose account needs a new sign-in (a bit each).
+    pub clouds: u64,
+    pub refused: u64,
+    /// The chosen cloud drive, and the one signed in to.
+    pub cloud: usize,
+    pub signed_in: Option<usize>,
+    pub sign_in: Option<SignIn>,
+    /// Sign in pressed: starts after the next redraw, which says so.
+    pub signing_in: bool,
     /// The newest snapshots, newest first: (position, time ms, files).
     pub snaps: [(usize, u64, u64); SNAPS_SHOWN],
     pub snap_count: usize,
@@ -199,7 +270,14 @@ impl Page {
         Page {
             status: None,
             dests: [Text::new(), Text::new(), Text::new(), Text::new()],
+            dest_clouds: [None; MAX_DESTS],
             dest_count: 0,
+            clouds: 0,
+            refused: 0,
+            cloud: 0,
+            signed_in: None,
+            sign_in: None,
+            signing_in: false,
             snaps: [(0, 0, 0); SNAPS_SHOWN],
             snap_count: 0,
             kind: Kind::Folder,
@@ -213,6 +291,17 @@ impl Page {
         }
     }
 
+    /// How many kinds of destination are offered: the clouds, last, only
+    /// when this build can sign in to one.
+    fn kinds(&self) -> usize {
+        KINDS.len() - usize::from(self.clouds == 0)
+    }
+
+    fn needs_sign_in(&self, dest: usize) -> bool {
+        self.refused & 1 << dest != 0
+            && self.dest_clouds[dest].is_some_and(|c| self.clouds & 1 << c != 0)
+    }
+
     fn has_plan(&self) -> bool {
         self.status.is_some_and(|s| s[0] == bk::STATE_READY)
     }
@@ -221,6 +310,11 @@ impl Page {
         self.status = bk::call(BACKUP, bk::BK_STATUS).ok().map(|m| m.data);
         self.dest_count = 0;
         self.snap_count = 0;
+        (self.clouds, self.refused) =
+            bk::call(BACKUP, bk::BK_CLOUDS).map_or((0, 0), |m| (m.data[1], m.data[2]));
+        if self.clouds & 1 << self.cloud == 0 {
+            self.cloud = (0..bk::CLOUDS.len()).find(|i| self.clouds & 1 << i != 0).unwrap_or(0);
+        }
         if !self.has_plan() {
             return;
         }
@@ -230,7 +324,8 @@ impl Page {
                 if let Some(rest) = line.strip_prefix("destination ")
                     && self.dest_count < MAX_DESTS
                 {
-                    let addr = rest.split_once(' ').map_or(rest, |(_, a)| a);
+                    let (kind, addr) = rest.split_once(' ').unwrap_or(("", rest));
+                    self.dest_clouds[self.dest_count] = bk::CLOUDS.iter().position(|c| *c == kind);
                     // Without the options (user=, region=, key=).
                     let addr = addr.split_whitespace().next().unwrap_or("");
                     let mut t = Text::new();
@@ -265,6 +360,28 @@ fn restore_button(i: usize, top: i32) -> Rect {
     Rect::new(r.right() - 12 - 96, r.y + 2, 96, r.h - 4)
 }
 
+/// "Sign in again", in place of a destination's state.
+fn again_button(i: usize, top: i32) -> Rect {
+    Rect::new(CONTENT_X + CONTENT_W - 20 - 150, top + 44 + i as i32 * ROW_H + 2, 150, ROW_H - 4)
+}
+
+fn draw_qr(c: &mut Canvas, text: &str) {
+    let Some(qr) = QrCode::encode(text.as_bytes()) else { return };
+    // Black on white in every theme, with a margin of four modules.
+    c.fill_round_rect(QR_BOX, 8, Color::hex(0xffffff));
+    let module = QR_BOX.w / (qr.size as i32 + 8);
+    let side = module * qr.size as i32;
+    let (x0, y0) = (QR_BOX.x + (QR_BOX.w - side) / 2, QR_BOX.y + (QR_BOX.h - side) / 2);
+    for y in 0..qr.size {
+        for x in 0..qr.size {
+            if qr.get(x, y) {
+                let (x, y) = (x0 + x as i32 * module, y0 + y as i32 * module);
+                c.fill_rect(Rect::new(x, y, module, module), Color::hex(0));
+            }
+        }
+    }
+}
+
 fn date_text(ms: u64, out: &mut Text<24>) {
     let d = time::local(syscall::time_zone(), ms);
     let _ = write!(out, "{:02}/{:02}/{} {:02}:{:02}", d.day, d.month, d.year, d.hour, d.minute);
@@ -284,8 +401,28 @@ impl Settings<'_> {
     pub fn backup_target(&self, x: i32, y: i32) -> Option<Target> {
         let b = &self.backup;
         b.status?;
+        if let Some(s) = &b.sign_in {
+            return if CANCEL.contains(x, y) {
+                Some(Target::Backup(Action::Cancel))
+            } else if !s.polls() && CONFIRM.contains(x, y) {
+                Some(Target::Backup(Action::Confirm))
+            } else {
+                None
+            };
+        }
         if !b.has_plan() {
-            if let Some(i) = (0..KINDS.len()).find(|&i| kind_button(i).contains(x, y)) {
+            if b.kind == Kind::Cloud && !b.signing_in {
+                let shown = |&i: &usize| b.clouds & 1 << i != 0;
+                if let Some(i) =
+                    (0..bk::CLOUDS.len()).filter(shown).find(|&i| cloud_button(i).contains(x, y))
+                {
+                    return Some(Target::Backup(Action::Cloud(i)));
+                }
+                if b.signed_in != Some(b.cloud) && SIGN_IN.contains(x, y) {
+                    return Some(Target::Backup(Action::SignIn));
+                }
+            }
+            if let Some(i) = (0..b.kinds()).find(|&i| kind_button(i).contains(x, y)) {
                 return Some(Target::Backup(Action::Kind(KINDS[i].0)));
             }
             if let Some(f) = form(b.kind).iter().find(|f| field_rect(f).contains(x, y)) {
@@ -302,7 +439,13 @@ impl Settings<'_> {
         if b.code.is_some() && CODE_DONE.contains(x, y) {
             return Some(Target::Backup(Action::CodeDone));
         }
-        let (_, snaps_top) = self.backup_lists_top();
+        let (top, snaps_top) = self.backup_lists_top();
+        if let Some(i) = (0..b.dest_count)
+            .filter(|&i| b.needs_sign_in(i))
+            .find(|&i| again_button(i, top).contains(x, y))
+        {
+            return Some(Target::Backup(Action::SignInAgain(i)));
+        }
         (0..b.snap_count)
             .find(|&i| restore_button(i, snaps_top).contains(x, y))
             .map(|i| Target::Backup(Action::Restore(i)))
@@ -324,12 +467,16 @@ impl Settings<'_> {
             );
             return;
         };
+        if let Some(s) = &b.sign_in {
+            self.draw_sign_in(c, s);
+            return;
+        }
         if !b.has_plan() {
             let r = setup_card(b.kind);
             Self::card(c, r, State::Normal);
             f.medium14.draw(c, r.x + 20, r.y + 28, tr(l, "backup.setup"), color::foreground());
             f.regular14.draw(c, r.x + 20, r.y + 48, tr(l, "backup.setup.desc"), color::muted());
-            for (i, (kind, key)) in KINDS.iter().enumerate() {
+            for (i, (kind, key)) in KINDS[..b.kinds()].iter().enumerate() {
                 let kind_style =
                     if *kind == b.kind { ButtonKind::Primary } else { ButtonKind::Secondary };
                 ui::button(
@@ -340,6 +487,9 @@ impl Settings<'_> {
                     kind_style,
                     self.state(Target::Backup(Action::Kind(*kind))),
                 );
+            }
+            if b.kind == Kind::Cloud {
+                self.draw_clouds(c);
             }
             for fd in form(b.kind) {
                 let fr = field_rect(fd);
@@ -376,6 +526,7 @@ impl Settings<'_> {
                 match b.kind {
                     Kind::Folder => "backup.notice",
                     Kind::Smb => "backup.notice.smb",
+                    Kind::Cloud => "backup.notice.cloud",
                     _ => "backup.notice.net",
                 },
             );
@@ -461,14 +612,27 @@ impl Settings<'_> {
                 _ => "backup.out.unreachable",
             };
             f.regular14.draw_centered_v(c, r.x + 20, y, ROW_H, tr(l, role), color::muted());
-            f.regular14.draw_centered_v(
-                c,
-                r.x + 120,
-                y,
-                ROW_H,
-                b.dests[i].as_str(),
-                color::foreground(),
-            );
+            let mut dest = Text::<160>::new();
+            if let Some(cloud) = b.dest_clouds[i] {
+                let _ = write!(dest, "{}: ", tr(l, CLOUD_NAMES[cloud]));
+            }
+            let _ = dest.write_str(b.dests[i].as_str());
+            f.regular14.draw_centered_v(c, r.x + 120, y, ROW_H, dest.as_str(), color::foreground());
+            if b.needs_sign_in(i) {
+                let action = Action::SignInAgain(i);
+                ui::button(
+                    c,
+                    &f.regular14,
+                    again_button(i, top),
+                    tr(
+                        l,
+                        if b.signing_in { "backup.cloud.starting" } else { "backup.cloud.again" },
+                    ),
+                    ButtonKind::Primary,
+                    self.state(Target::Backup(action)),
+                );
+                continue;
+            }
             let s = tr(l, state);
             let w = f.regular14.width(s);
             f.regular14.draw_centered_v(c, r.right() - 20 - w, y, ROW_H, s, color::muted());
@@ -513,6 +677,166 @@ impl Settings<'_> {
         }
     }
 
+    /// The choice of the cloud drive and its sign-in, in the form.
+    fn draw_clouds(&self, c: &mut Canvas) {
+        let (f, l, b) = (self.f, self.lang, &self.backup);
+        let label = tr(l, "backup.cloud.which");
+        f.regular14.draw(c, CONTENT_X + 20, ROW0_Y - 10, label, color::foreground());
+        for (i, name) in CLOUD_NAMES.iter().enumerate().filter(|(i, _)| b.clouds & 1 << i != 0) {
+            let style = if i == b.cloud { ButtonKind::Primary } else { ButtonKind::Secondary };
+            let state = self.state(Target::Backup(Action::Cloud(i)));
+            ui::button(c, &f.regular14, cloud_button(i), tr(l, name), style, state);
+        }
+        if b.signed_in == Some(b.cloud) {
+            let r = SIGN_IN;
+            icon::draw(c, icons::CIRCLE_CHECK, r.x + 8, r.y + 7, 20, color::success());
+            let text = tr(l, "backup.cloud.signed_in");
+            f.regular14.draw_centered_v(c, r.x + 36, r.y, r.h, text, color::foreground());
+        } else {
+            let key = if b.signing_in { "backup.cloud.starting" } else { "backup.cloud.sign_in" };
+            let state = self.state(Target::Backup(Action::SignIn));
+            ui::button(c, &f.medium14, SIGN_IN, tr(l, key), ButtonKind::Secondary, state);
+        }
+    }
+
+    /// The sign-in panel: a QR code of the cloud's page and the steps.
+    fn draw_sign_in(&self, c: &mut Canvas, s: &SignIn) {
+        let (f, l, b) = (self.f, self.lang, &self.backup);
+        let r = PANEL;
+        Self::card(c, r, State::Normal);
+        let mut line = [0u8; 96];
+        let title = tr_fmt(l, "backup.cloud.title", tr(l, CLOUD_NAMES[b.cloud]), &mut line);
+        f.medium14.draw(c, r.x + 20, r.y + 30, title, color::foreground());
+        draw_qr(c, s.url.as_str());
+        let x = STEPS_X;
+        let step = |c: &mut Canvas, y: i32, key: &'static str| {
+            f.regular14.draw_wrapped(c, x, y, STEPS_W, 18, tr(l, key), color::muted());
+        };
+        if s.polls() {
+            step(c, r.y + 64, "backup.cloud.step.open");
+            f.medium14.draw(c, x, r.y + 106, s.url.as_str(), color::nav_active_text());
+            step(c, r.y + 138, "backup.cloud.step.type");
+            f.medium20.draw(c, x, r.y + 172, s.code.as_str(), color::nav_active_text());
+            step(c, r.y + 204, "backup.cloud.step.approve");
+        } else {
+            step(c, r.y + 64, "backup.cloud.step.scan");
+            step(c, r.y + 118, "backup.cloud.step.code");
+            let hint = tr(l, "backup.cloud.code.hint");
+            let typed = b.fields[F_USER].as_str();
+            // The end of a long code stays in view.
+            let mut from = 0;
+            while f.regular14.width(&typed[from..]) > CODE_FIELD.w - 28 {
+                from += 1;
+            }
+            ui::text_field(c, &f.regular14, CODE_FIELD, &typed[from..], hint, true, true);
+            ui::button(
+                c,
+                &f.medium14,
+                CONFIRM,
+                tr(l, "backup.cloud.confirm"),
+                ButtonKind::Primary,
+                self.state(Target::Backup(Action::Confirm)),
+            );
+        }
+        ui::button(
+            c,
+            &f.medium14,
+            CANCEL,
+            tr(l, "backup.cloud.cancel"),
+            ButtonKind::Secondary,
+            self.state(Target::Backup(Action::Cancel)),
+        );
+        let mut y = r.bottom() + 24;
+        if let Some((key, error)) = b.note {
+            let tint = if error { color::danger() } else { color::muted() };
+            f.regular14.draw(c, r.x + 4, y, tr(l, key), tint);
+            y += 24;
+        }
+        let notice = tr(l, "backup.cloud.privacy");
+        f.regular14.draw_wrapped(c, r.x + 4, y, r.w - 8, 18, notice, color::muted());
+    }
+
+    /// Starts the sign-in to the chosen cloud (after the page said so).
+    pub fn backup_sign_in(&mut self) {
+        let b = &mut self.backup;
+        b.signing_in = false;
+        let name = bk::CLOUDS[b.cloud];
+        let started = TextBuf::new(TEXT_BUF).and_then(|mut buf| {
+            let r = buf.call(BACKUP, bk::BK_SIGNIN, name)?;
+            let (mut url, mut code) = (Text::new(), Text::new());
+            let (u, c) = buf.text(&r).split_once('\n').ok_or(syscall::EINVAL)?;
+            url.write_str(u).map_err(|_| syscall::EINVAL)?;
+            code.write_str(c).map_err(|_| syscall::EINVAL)?;
+            let interval = (r.data[1] as u32).clamp(1, 60);
+            Ok(SignIn { url, code, interval, armed: false })
+        });
+        match started {
+            Ok(s) => {
+                println!("settings: backup: signing in to {name}");
+                b.note = None;
+                b.fields[F_USER] = Text::new();
+                b.focus = F_USER;
+                b.sign_in = Some(s);
+            }
+            Err(e) => {
+                println!("settings: backup: sign-in to {name} refused: error {e}");
+                b.note = Some(("backup.err.sign_in", true));
+            }
+        }
+    }
+
+    /// Asks backupd how the sign-in stands; true when the page changed.
+    pub fn backup_poll(&mut self) -> bool {
+        let b = &mut self.backup;
+        let Some(s) = b.sign_in.as_mut() else { return false };
+        s.armed = false;
+        let mut code = Text::<FIELD_MAX>::new();
+        if !s.polls() {
+            let _ = code.write_str(b.fields[F_USER].as_str().trim());
+            if code.as_str().is_empty() {
+                return false;
+            }
+        }
+        let r = TextBuf::new(TEXT_BUF).and_then(|mut buf| {
+            let r = buf.call(BACKUP, bk::BK_SIGNIN_POLL, code.as_str());
+            buf.clear();
+            r
+        });
+        code.wipe();
+        let error = match r {
+            Ok(r) if r.data[1] == bk::SIGNIN_DONE => {
+                println!("settings: backup: signed in to {}", bk::CLOUDS[b.cloud]);
+                b.sign_in = None;
+                b.fields[F_USER].wipe();
+                b.focus = F_PASS;
+                if b.has_plan() {
+                    b.note = Some(("backup.cloud.renewed", false));
+                } else {
+                    b.signed_in = Some(b.cloud);
+                    b.note = None;
+                }
+                self.backup.reload();
+                return true;
+            }
+            Ok(r) => {
+                s.interval = (r.data[2] as u32).clamp(1, 60);
+                return false;
+            }
+            Err(syscall::EACCES) => "backup.cloud.denied",
+            Err(syscall::ETIMEDOUT | syscall::ENOENT) => "backup.cloud.expired",
+            // The network may come back before the code ends.
+            Err(_) if s.polls() => return false,
+            Err(_) => "backup.err.sign_in",
+        };
+        println!("settings: backup: sign-in: {error}");
+        b.note = Some((error, true));
+        // A mistyped code can be typed again; the rest starts over.
+        if s.polls() || error == "backup.cloud.expired" {
+            b.sign_in = None;
+        }
+        true
+    }
+
     /// A key typed on the Backup page's form.
     pub fn backup_key(&mut self, k: u32) -> bool {
         use libfoddi::display::key;
@@ -522,8 +846,20 @@ impl Settings<'_> {
         {
             return false;
         }
+        if let Some(s) = &self.backup.sign_in {
+            // Only the code a cloud's page showed is typed here.
+            if s.polls() || k == key::TAB {
+                return false;
+            }
+            if k == key::ENTER {
+                self.backup_activate(Action::Confirm);
+                return true;
+            }
+        } else if self.backup.signing_in {
+            return false;
+        }
         // With a plan, Enter closes the recovery code, then backs up now.
-        if self.backup.has_plan() {
+        if self.backup.has_plan() && self.backup.sign_in.is_none() {
             if k != key::ENTER || self.backup.running {
                 return false;
             }
@@ -587,6 +923,13 @@ impl Settings<'_> {
                     // logged outside the secrets file.
                     && !dest[8..].split('/').next().unwrap_or("").contains('@')
             }
+            // One plain folder name.
+            Kind::Cloud => {
+                (1..=64).contains(&dest.len())
+                    && !dest.starts_with('.')
+                    && !dest.ends_with('.')
+                    && dest.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            }
             // smb://host/share, a folder inside it optional.
             Kind::Smb => {
                 dest.strip_prefix("smb://").is_some_and(|rest| {
@@ -599,13 +942,23 @@ impl Settings<'_> {
         };
         if !dest_ok || (!copy.is_empty() && !folder_ok(copy)) {
             b.note = Some((
-                if kind == Kind::Folder { "backup.err.folder" } else { "backup.err.url" },
+                match kind {
+                    Kind::Folder => "backup.err.folder",
+                    // The name in the cloud, or the folder of the copy.
+                    Kind::Cloud if !dest_ok => "backup.err.cloud_folder",
+                    Kind::Cloud => "backup.err.folder",
+                    _ => "backup.err.url",
+                },
                 true,
             ));
             return;
         }
         let bad_word = |t: &str| t.is_empty() || t.contains(char::is_whitespace);
-        if kind != Kind::Folder
+        if kind == Kind::Cloud && b.signed_in != Some(b.cloud) {
+            b.note = Some(("backup.err.not_signed_in", true));
+            return;
+        }
+        if !matches!(kind, Kind::Folder | Kind::Cloud)
             && (bad_word(user) || bad_word(secret) || region.contains(char::is_whitespace))
         {
             b.note = Some(("backup.err.account", true));
@@ -618,8 +971,6 @@ impl Settings<'_> {
         // The whole data disk, but not the backups and restores kept on it.
         let mut req = Text::<1024>::new();
         let _ = write!(req, "{pass}\nname System\nsource /disk\nexclude {RESTORE_DIR}\n");
-        // Keys that only work on this computer stay out of the backups.
-        let _ = req.write_str("exclude /disk/FoddiOS/claude-key\nexclude /disk/FoddiOS/tls\n");
         for d in [dest, copy] {
             if d.starts_with("/disk/") {
                 let _ = writeln!(req, "exclude {d}");
@@ -640,6 +991,10 @@ impl Settings<'_> {
                     "destination s3 {dest} region={region} key={user}\nsecret 1 {secret}"
                 );
             }
+            // backupd has the account's token.
+            Kind::Cloud => {
+                let _ = writeln!(req, "destination {} {dest}", bk::CLOUDS[b.cloud]);
+            }
             Kind::Smb => {
                 let _ = write!(req, "destination smb {dest} user={user}");
                 if !region.is_empty() {
@@ -656,7 +1011,7 @@ impl Settings<'_> {
             let code = r.map(|r| {
                 let mut t = Text::<32>::new();
                 let _ = t.write_str(buf.text(&r));
-                t
+                (t, r.data[1] != 0)
             });
             buf.clear();
             code
@@ -666,12 +1021,13 @@ impl Settings<'_> {
         b.fields[F_PASS].wipe();
         b.fields[F_SECRET].wipe();
         match result {
-            Ok(code) => {
+            Ok((code, open)) => {
                 println!("settings: backup: set up to {dest}");
                 b.fields[F_USER] = Text::new();
                 b.fields[F_REGION] = Text::new();
+                b.signed_in = None;
                 b.code = (!code.as_str().is_empty()).then_some(code);
-                b.note = None;
+                b.note = open.then_some(("backup.cloud.unused", true));
             }
             Err(e) => {
                 println!("settings: backup: setup refused: error {e}");
@@ -701,6 +1057,10 @@ impl Settings<'_> {
             }
         };
         self.backup.reload();
+        let b = &mut self.backup;
+        if (0..b.dest_count).any(|i| b.needs_sign_in(i)) {
+            b.note = Some(("backup.err.account_refused", true));
+        }
     }
 
     pub fn backup_activate(&mut self, a: Action) {
@@ -719,12 +1079,44 @@ impl Settings<'_> {
                     b.fields[F_SECRET].wipe();
                     b.fields[F_USER] = Text::new();
                     b.fields[F_REGION] = Text::new();
-                    if k == Kind::Folder {
-                        let _ = b.fields[F_DEST].write_str(DEFAULT_DEST);
+                    match k {
+                        Kind::Folder => {
+                            let _ = b.fields[F_DEST].write_str(DEFAULT_DEST);
+                        }
+                        Kind::Cloud => {
+                            let _ = b.fields[F_DEST].write_str(DEFAULT_FOLDER);
+                        }
+                        _ => {}
                     }
                     b.focus = F_DEST;
                     println!("settings: backup: kind {:?}", k);
                 }
+            }
+            Action::Cloud(i) => {
+                self.backup.cloud = i;
+                self.backup.note = None;
+                println!("settings: backup: cloud {}", bk::CLOUDS[i]);
+            }
+            Action::SignIn => self.backup.signing_in = true,
+            Action::SignInAgain(i) => {
+                if let Some(cloud) = self.backup.dest_clouds[i] {
+                    self.backup.cloud = cloud;
+                    self.backup.signing_in = true;
+                }
+            }
+            Action::Confirm => {
+                self.backup_poll();
+            }
+            Action::Cancel => {
+                // An account signed in to that only the user can let go of.
+                let open = bk::call(BACKUP, bk::BK_SIGNIN_CANCEL).is_ok_and(|m| m.data[1] != 0);
+                let b = &mut self.backup;
+                b.sign_in = None;
+                b.signed_in = None;
+                b.fields[F_USER].wipe();
+                b.focus = F_PASS;
+                b.note = open.then_some(("backup.cloud.unused", true));
+                println!("settings: backup: sign-in cancelled");
             }
             Action::Field(i) => self.backup.focus = i,
             Action::SetUp => self.backup.setting_up = true,
@@ -738,11 +1130,18 @@ impl Settings<'_> {
                 self.backup.forget_armed = false;
                 // The plan, the saved passphrase and secrets go; the backups
                 // stay where they are.
-                let ok = bk::call(BACKUP, bk::BK_FORGET).is_ok();
+                let r = bk::call(BACKUP, bk::BK_FORGET);
+                let ok = r.is_ok();
+                // Cloud accounts where only the user can close the access.
+                let open = r.is_ok_and(|m| m.data[1] != 0);
                 println!("settings: backup: forget {}", if ok { "done" } else { "failed" });
                 self.backup.code = None;
-                self.backup.note =
-                    Some(if ok { ("backup.forgotten", false) } else { ("backup.err.setup", true) });
+                self.backup.signed_in = None;
+                self.backup.note = Some(match (ok, open) {
+                    (true, true) => ("backup.forgotten.open", true),
+                    (true, false) => ("backup.forgotten", false),
+                    _ => ("backup.err.setup", true),
+                });
                 self.backup.reload();
             }
             Action::CodeDone => self.backup.code = None,

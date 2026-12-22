@@ -35,6 +35,31 @@ pub const BK_RESTORE: u64 = 5;
 pub const BK_FORGET: u64 = 6;
 /// The plan. Reply text: the plan as saved, empty without one.
 pub const BK_PLAN: u64 = 7;
+/// The cloud drives. Reply: `data[1]` a bit for each one this build can
+/// sign in to ([`CLOUDS`] order), `data[2]` a bit for each destination of
+/// the plan whose account needs a new sign-in.
+pub const BK_CLOUDS: u64 = 8;
+/// Starts a sign-in. Text: the cloud's name ([`CLOUDS`]). Reply text: the
+/// address the user opens and, on a second line, the code to type there.
+/// That line is empty when the page shows a code to bring back instead
+/// ([`BK_SIGNIN_POLL`]). `data[1]` is the pause between two polls in
+/// seconds.
+pub const BK_SIGNIN: u64 = 9;
+/// Asks how the sign-in stands. Text: the code the page showed, if any.
+/// Reply: `data[1]` [`SIGNIN_PENDING`] or [`SIGNIN_DONE`], `data[2]` the
+/// pause before the next poll in seconds. Errors: EACCES (refused),
+/// ETIMEDOUT (the code is too old), ENOENT (no sign-in under way).
+/// backupd keeps the account's token: a [`BK_SETUP`] whose plan names the
+/// cloud uses it, and a plan that waits for a new sign-in gets it at once.
+pub const BK_SIGNIN_POLL: u64 = 10;
+/// Drops the sign-in under way and the accounts no plan uses.
+pub const BK_SIGNIN_CANCEL: u64 = 11;
+
+pub const SIGNIN_PENDING: u64 = 0;
+pub const SIGNIN_DONE: u64 = 1;
+
+/// The cloud drives' names, as in a plan.
+pub const CLOUDS: [&str; 3] = ["dropbox", "gdrive", "onedrive"];
 
 pub const STATE_NO_PLAN: u64 = 0;
 pub const STATE_READY: u64 = 1;

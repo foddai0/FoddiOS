@@ -31,7 +31,9 @@ mod agents;
 mod appearance;
 mod backup;
 mod datetime;
+mod device;
 mod devices;
+mod events;
 mod graphics;
 mod health;
 mod providers;
@@ -130,6 +132,8 @@ const OPT_TICK: u64 = 1 << 5;
 /// The display notification's bit for the timer that follows an NVIDIA
 /// driver download.
 const GPU_TICK: u64 = 1 << 6;
+/// While a sign-in to a cloud drive waits on the Backup page.
+const SIGN_IN_TICK: u64 = 1 << 7;
 /// The Optimization page: status card and its button, the switches, the
 /// schedule card and its two choices.
 const OPT_HEAD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 92);
@@ -322,12 +326,16 @@ enum Page {
     Connection,
     /// Network > Devices: the home network map (A5).
     Devices,
+    /// Network > Devices > a device: its name, group, ports (A5).
+    Device,
     /// System > Storage: disks and partitions.
     Storage,
     /// System > Health: the health monitor and the repair rules.
     Health,
     /// System > Health > History: what FoddiOS did by itself (ADR-0061).
     History,
+    /// System > Health > Events: the journal's events and the daily reports.
+    Events,
     /// Date & time > Time zone: the list of zones.
     TimeZones,
     /// About > Graphics card: an NVIDIA card's firmware (ADR-0049).
@@ -408,12 +416,29 @@ enum Target {
     GpuDecline,
     /// The Health page's History button.
     HealthHistory,
+    /// The Health page's Events button.
+    HealthEvents,
+    /// The Events page: events (0) or reports (1), and the page turned
+    /// towards older (0) or newer (1).
+    EventsTab(usize),
+    EventsTurn(usize),
+    /// The Security page's History button.
+    SecurityHistory,
     /// The Undo button of the `n`-th history row shown.
     HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
     Devices,
     /// The Devices page's switch that allows network discovery.
     Discovery,
+    /// The Devices page: list (0) or map (1), the next part, a device.
+    DevicesView(usize),
+    DevicesPart,
+    DeviceRow(usize),
+    DeviceRouter,
+    /// A device's page: its fields, a group in use, Save.
+    DeviceField(usize),
+    DeviceGroup(usize),
+    DeviceSave,
     /// The Sound page (see `sound`).
     Sound(sound::Part),
     /// Apps: the Open and Uninstall buttons of a Windows program.
@@ -575,10 +600,12 @@ struct Settings<'a> {
     /// newer run has finished.
     opt_waiting: Option<u64>,
     health: health::Page,
+    events: events::Page,
     gpu: graphics::Page,
     usage: agents::Page,
     providers: providers::Page,
     devices: devices::Page,
+    device: device::Page,
     /// Apps: the installed Windows programs.
     winapps: winapps::Page,
     sound: sound::Page,
@@ -660,7 +687,7 @@ impl Settings<'_> {
     /// The section a sub-page belongs to (shown before it in the title).
     fn parent(&self) -> usize {
         match self.page {
-            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
+            Page::Firewall | Page::Connection | Page::Devices | Page::Device => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -670,11 +697,17 @@ impl Settings<'_> {
         }
     }
 
+    /// The page the breadcrumb goes back to.
+    fn crumb(&self) -> &'static str {
+        let key = if self.page == Page::Device { "settings.devices" } else { NAV[self.parent()].0 };
+        tr(self.lang, key)
+    }
+
     /// A sub-page's title with the breadcrumb: "System > `page`".
     fn crumb_title(&self, c: &mut Canvas, page: &str) {
         let f = self.f;
         let crumb = self.crumb_rect();
-        let system = tr(self.lang, NAV[self.parent()].0);
+        let system = self.crumb();
         let crumb_color =
             if self.hover == Some(Target::Crumb) { color::foreground() } else { color::muted() };
         f.medium20.draw(c, crumb.x, 42, system, crumb_color);
@@ -685,7 +718,7 @@ impl Settings<'_> {
 
     fn crumb_rect(&self) -> Rect {
         // A little wider than the word, so it is easy to hit.
-        let w = self.f.medium20.width(tr(self.lang, NAV[self.parent()].0)) + 24;
+        let w = self.f.medium20.width(self.crumb()) + 24;
         Rect::new(CONTENT_X, 20, w, 40)
     }
 
@@ -760,6 +793,9 @@ impl Settings<'_> {
             Page::Devices => self
                 .devices_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Device => self
+                .device_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Firewall => {
                 if self.crumb_rect().contains(x, y) {
                     return Some(Target::Crumb);
@@ -831,9 +867,10 @@ impl Settings<'_> {
             Page::History => self
                 .history_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
-            Page::Section(NAV_SECURITY) => {
-                security::LOG_BUTTON.contains(x, y).then_some(Target::SecurityLog)
-            }
+            Page::Events => self
+                .events_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::Section(NAV_SECURITY) => self.security_target(x, y),
             Page::SecurityLog => self.crumb_rect().contains(x, y).then_some(Target::Crumb),
             Page::Health => self
                 .health_target(x, y)
@@ -934,6 +971,7 @@ impl Settings<'_> {
             Page::Firewall => self.draw_firewall(c),
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
+            Page::Device => self.draw_device(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
             Page::Section(NAV_TIME) => self.draw_datetime(c),
@@ -952,6 +990,7 @@ impl Settings<'_> {
             Page::Usage => self.draw_usage(c),
             Page::Providers => self.draw_providers(c),
             Page::History => self.draw_history(c),
+            Page::Events => self.draw_events(c),
             Page::SecurityLog => self.draw_security_log(c),
         }
     }
@@ -988,10 +1027,13 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Firewall | Page::Connection | Page::Devices => NAV_NETWORK,
-            Page::Displays | Page::Sound | Page::Storage | Page::Health | Page::History => {
-                NAV_SYSTEM
-            }
+            Page::Firewall | Page::Connection | Page::Devices | Page::Device => NAV_NETWORK,
+            Page::Displays
+            | Page::Sound
+            | Page::Storage
+            | Page::Health
+            | Page::History
+            | Page::Events => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -2447,6 +2489,10 @@ impl Settings<'_> {
                 println!("settings: history: {} action(s)", self.health.history_count());
                 "history"
             }
+            Page::Events => {
+                self.load_events();
+                "events"
+            }
             Page::Section(NAV_HOME) => "home",
             Page::Section(NAV_SYSTEM) => "system",
             Page::Section(NAV_APPEARANCE) => "appearance",
@@ -2510,10 +2556,17 @@ impl Settings<'_> {
                 self.load_network();
                 "firewall"
             }
+            Page::Device => {
+                self.load_device();
+                "device"
+            }
             Page::Devices => {
+                if self.net_state.is_none() {
+                    self.load_network();
+                }
                 self.reload_devices();
                 self.load_device_files();
-                let d = self.devices;
+                let d = &self.devices;
                 println!(
                     "settings: devices: discovery {}, {} device(s)",
                     if d.allowed == Some(true) { "on" } else { "off" },
@@ -2566,6 +2619,12 @@ impl Settings<'_> {
             }
             Page::Section(NAV_SECURITY) => {
                 self.security.reload();
+                self.load_history();
+                match self.last_security_fix() {
+                    // The file's name stays out of the log.
+                    Some(e) => println!("settings: security: last fix {} {}", e.when, e.action),
+                    None => println!("settings: security: no fix yet"),
+                }
                 match self.security.summary {
                     Some(s) => println!(
                         "settings: security: score {}, {} finding(s), {} port(s) listening, {} reachable",
@@ -2686,13 +2745,16 @@ impl Settings<'_> {
             Target::HealthDiagnose => self.health_diagnose_click(),
             Target::AboutGpu => self.open(Page::Graphics),
             Target::GpuShow | Target::GpuAccept | Target::GpuDecline => self.graphics_click(t),
-            Target::HealthHistory => self.open(Page::History),
+            Target::HealthHistory | Target::SecurityHistory => self.open(Page::History),
+            Target::HealthEvents => self.open(Page::Events),
+            Target::EventsTab(_) | Target::EventsTurn(_) => self.events_click(t),
             Target::HistoryUndo(i) => self.history_undo(i),
             Target::DiskTab(_) | Target::Item(_) | Target::Storage(_) => self.storage_click(t),
             Target::OptRun | Target::OptSwitch(_) | Target::OptEvery(_) | Target::OptMode(_) => {
                 self.optimization_click(d, t)
             }
             Target::Row(_) => {}
+            Target::Crumb if self.page == Page::Device => self.open(Page::Devices),
             Target::Crumb => self.open(Page::Section(self.parent())),
             Target::UsageLink => self.open(Page::Usage),
             Target::ProvidersLink => self.open(Page::Providers),
@@ -2703,6 +2765,13 @@ impl Settings<'_> {
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
             Target::Discovery => self.discovery_click(),
+            Target::DevicesView(_)
+            | Target::DevicesPart
+            | Target::DeviceRow(_)
+            | Target::DeviceRouter => self.devices_click(t),
+            Target::DeviceField(_) | Target::DeviceGroup(_) | Target::DeviceSave => {
+                self.device_click(t)
+            }
             Target::WinAppOpen(i) => self.winapp_click(i, false),
             Target::WinAppRemove(i) => self.winapp_click(i, true),
             Target::V4Mode(i) => self.set_v4_mode(i == 1),
@@ -2866,6 +2935,7 @@ impl Settings<'_> {
         }
         if e.is(EventKind::Key) {
             return self.key_event(e.code)
+                || self.device_key(e.code)
                 || self.providers_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
@@ -3008,10 +3078,12 @@ fn main() -> i32 {
         opt_status: None,
         opt_waiting: None,
         health: health::Page::new(),
+        events: events::Page::new(),
         gpu: graphics::Page::new(),
         usage: agents::Page::new(),
         providers: providers::Page::new(),
         devices: devices::Page::new(),
+        device: device::Page::new(),
         winapps: winapps::Page::new(),
         sound: sound::Page::new(),
         security: security::Page::new(),
@@ -3037,10 +3109,12 @@ fn main() -> i32 {
     // Home and About show the running version.
     s.refresh_updates(false);
     s.reload(&mut d);
-    // Opened from the taskbar: straight to the page of what was clicked.
+    // Opened from the taskbar or a notice: straight to the page of what was clicked.
     match (args[0] >> 24) & 0xff {
         1 => s.open(Page::Section(NAV_TIME)),
-        2 => s.open(Page::Sound),
+        // Opened from the notice of a fix FoddiOS made: its History.
+        2 => s.open(Page::History),
+        3 => s.open(Page::Sound),
         _ => {}
     }
     let redraw = |s: &Settings, win: &mut Surface, d: &Display| {
@@ -3073,6 +3147,10 @@ fn main() -> i32 {
         if bits & GPU_TICK != 0 && s.page == Page::Graphics {
             s.graphics_refresh();
             dirty = true;
+        }
+        if bits & SIGN_IN_TICK != 0 {
+            // Without the page, the next question waits until it is back.
+            dirty |= s.backup_poll();
         }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
@@ -3114,6 +3192,18 @@ fn main() -> i32 {
         if s.syncing {
             s.sync_now();
             redraw(&s, &mut win, &d);
+        }
+        if s.backup.signing_in {
+            s.backup_sign_in();
+            redraw(&s, &mut win, &d);
+        }
+        if let Some(w) = s.backup.sign_in.as_mut()
+            && s.page == Page::Section(NAV_BACKUP)
+            && w.polls()
+            && !w.armed
+        {
+            let wait = u64::from(w.interval) * 1000;
+            w.armed = libfoddi::ipc::notify_after(d.notification, SIGN_IN_TICK, wait).is_ok();
         }
         if s.backup.setting_up {
             s.backup_setup();

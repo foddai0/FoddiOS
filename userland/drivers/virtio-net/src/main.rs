@@ -386,6 +386,9 @@ fn main() -> i32 {
                 Some(buf) => Ok(dev.take_frame(buf) as u64),
                 None => Err(EINVAL),
             },
+            // The driver does not take the control queue with which it could
+            // set filters, so the device already passes on every frame.
+            net::NIC_ALL_FRAMES => Ok(0),
             _ => Err(EINVAL),
         };
         let mut reply = Message::new(0);

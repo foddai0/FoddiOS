@@ -2,12 +2,14 @@
 //! Security Center's score and what it found, one row per kind of
 //! finding with what the user can do about it. The counts come from
 //! `securityd` (`libfoddi::security::summary`); the score and the bands
-//! from `foddi_scan::score`. Claude reads the full report when asked.
+//! from `foddi_scan::score`. The score card ends with the last fix FoddiOS
+//! made by itself (ADR-0061) and has a button to the History. Claude reads
+//! the full report when asked.
 //!
 //! Its "Security log" button opens the latest security events that
 //! eventd keeps in `FoddiOS/security.log` (SEC6, ADR-0078), newest first.
 
-use crate::{CONTENT_W, CONTENT_X, Settings};
+use crate::{CONTENT_W, CONTENT_X, Settings, Target};
 use core::fmt::Write;
 use foddi_events::security::Kind as EventKind;
 use foddi_gfx::ui::{self, ButtonKind, State, color};
@@ -139,6 +141,12 @@ impl Page {
     }
 }
 
+/// The History button, left of the "Security log" one.
+fn history_rect(s: &Settings) -> Rect {
+    let w = ui::button_width(&s.f.medium14, tr(s.lang, "settings.history"));
+    Rect::new(LOG_BUTTON.x - 10 - w, LOG_BUTTON.y, w, LOG_BUTTON.h)
+}
+
 /// The catalog keys of a kind's title and advice.
 fn keys(k: Kind) -> (&'static str, &'static str) {
     match k {
@@ -155,6 +163,13 @@ fn keys(k: Kind) -> (&'static str, &'static str) {
 }
 
 impl Settings<'_> {
+    pub fn security_target(&self, x: i32, y: i32) -> Option<Target> {
+        if LOG_BUTTON.contains(x, y) {
+            return Some(Target::SecurityLog);
+        }
+        history_rect(self).contains(x, y).then_some(Target::SecurityHistory)
+    }
+
     pub fn draw_security(&self, c: &mut Canvas) {
         let f = self.f;
         let l = self.lang;
@@ -162,7 +177,7 @@ impl Settings<'_> {
         let r = SCORE_CARD;
         Self::card(c, r, State::Normal);
         let label = tr(l, "settings.security.log");
-        let state = self.state(crate::Target::SecurityLog);
+        let state = self.state(Target::SecurityLog);
         ui::button(c, &f.medium14, LOG_BUTTON, label, ButtonKind::Secondary, state);
         let Some(s) = self.security.summary else {
             let none = tr(l, "settings.security.none");
@@ -194,20 +209,25 @@ impl Settings<'_> {
         let mut buf = [0u8; 96];
         let found = tr_fmt(l, "settings.security.findings", count.as_str(), &mut buf);
         f.regular14.draw(c, x, r.y + 68, found, color::foreground());
-        let state = match (s.scanned, s.probed) {
-            (false, _) => "settings.security.not_scanned",
-            (true, false) => "settings.security.no_network",
-            (true, true) => "settings.security.ask_claude",
+        // What FoddiOS fixed by itself last (ADR-0061), with the History one click away.
+        let mut buf = [0u8; 192];
+        let line = match (s.scanned, s.probed, self.last_security_fix()) {
+            (false, _, None) => tr(l, "settings.security.not_scanned"),
+            (true, false, None) => tr(l, "settings.security.no_network"),
+            (true, true, None) => tr(l, "settings.security.no_fix"),
+            (_, _, Some(e)) => {
+                let mut what = [0u8; 128];
+                let what = tr_fmt(l, crate::health::action_key(&e), e.subject, &mut what);
+                let mut fix = Text::<160>::new();
+                let _ = write!(fix, "{} \u{2022} {what}", e.when);
+                tr_fmt(l, "settings.security.last_fix", fix.as_str(), &mut buf)
+            }
         };
-        f.regular14.draw_wrapped(
-            c,
-            x,
-            r.y + 92,
-            r.right() - 20 - x,
-            18,
-            tr(l, state),
-            color::muted(),
-        );
+        let button = history_rect(self);
+        f.regular14.draw_wrapped(c, x, r.y + 92, r.right() - 20 - x, 18, line, color::muted());
+        let label = tr(l, "settings.history");
+        let state = self.state(Target::SecurityHistory);
+        ui::button(c, &f.medium14, button, label, ButtonKind::Secondary, state);
 
         let r = LIST_CARD;
         Self::card(c, r, State::Normal);

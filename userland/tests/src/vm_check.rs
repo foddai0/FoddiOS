@@ -10,10 +10,15 @@
 //!    monitor), spins long enough for host timer interrupts to arrive, and
 //!    halts.
 //!
+//! 3. a 64-bit guest that single-steps one instruction: its debug
+//!    exception, which the kernel intercepts, must come back to it;
+//! 4. with Intel VT-x, a real-mode guest that changes the CR0 bits of which
+//!    it only has a copy.
+//!
 //! It also checks that a notification stops a running guest and that an
 //! inconsistent guest state fails cleanly instead of harming the host.
 //!
-//! Both guests use paging: QEMU before 9.2 does not apply nested paging to
+//! The first three use paging: QEMU before 9.2 does not apply nested paging to
 //! guests that run without paging (real mode), so such guests cannot be
 //! checked under the QEMU of the CI (see ADR-0015).
 
@@ -68,6 +73,43 @@ fn long_mode_code() -> [u8; 37] {
     ]
 }
 const LONG_MODE_TAIL: &[u8] = &[0x75, 0xfc, 0xf4]; // jnz dec; hlt
+
+/// 64-bit code at 0x3000: load the IDT, set the trap flag for one
+/// instruction. The HLT is only reached without a debug exception.
+const STEP_CODE: &[u8] = &[
+    0x0f, 0x01, 0x1c, 0x25, 0x00, 0x31, 0x00, 0x00, // lidt [0x3100]
+    0x68, 0x02, 0x01, 0x00, 0x00, // push 0x102 (TF)
+    0x9d, // popfq
+    0x90, // nop
+    0xf4, // hlt
+];
+/// Its debug exception handler at 0x3080: print DR6.BS as a digit.
+const STEP_HANDLER: &[u8] = &[
+    0x0f, 0x21, 0xf0, // mov rax, dr6
+    0xc1, 0xe8, 0x0e, // shr eax, 14
+    0x24, 0x01, // and al, 1
+    0x04, b'0', // add al, '0'
+    0x66, 0xba, 0xf8, 0x03, // mov dx, 0x3f8
+    0xee, // out dx, al
+    0xf4, // hlt
+];
+const STEP_HANDLER_AT: u64 = 0x3080;
+
+/// Real-mode code at 0x4000: print 'R', set CR0.CD, NW and NE, read them
+/// back and print 'Y' if they are all there.
+const REAL_MODE_CODE: &[u8] = &[
+    0xba, 0xf8, 0x03, // mov dx, 0x3f8
+    0xb0, b'R', 0xee, // mov al, 'R'; out dx, al
+    0x0f, 0x20, 0xc0, // mov eax, cr0
+    0x66, 0x0d, 0x20, 0x00, 0x00, 0x60, // or eax, 0x60000020
+    0x0f, 0x22, 0xc0, // mov cr0, eax
+    0x0f, 0x20, 0xc1, // mov ecx, cr0
+    0x66, 0x39, 0xc8, // cmp eax, ecx
+    0xb0, b'N', // mov al, 'N'
+    0x75, 0x02, // jne +2
+    0xb0, b'Y', // mov al, 'Y'
+    0xee, 0xf4, // out dx, al; hlt
+];
 
 fn check(ok: bool, what: &str) -> bool {
     if ok {
@@ -297,6 +339,45 @@ fn main() -> i32 {
     );
     all_ok &= check(out.host_interrupts > 0, "host timer interrupts kept running during the guest");
     all_ok &= check(run.gprs[reg::RCX] == 0, "guest registers came back (rcx counted down to 0)");
+
+    // Guest 3: the same page tables, a GDT and an IDT of its own.
+    ram[0x3000..0x3000 + STEP_CODE.len()].copy_from_slice(STEP_CODE);
+    let handler = STEP_HANDLER_AT as usize;
+    ram[handler..handler + STEP_HANDLER.len()].copy_from_slice(STEP_HANDLER);
+    ram[0x3100..0x3102].copy_from_slice(&0x1fu16.to_le_bytes()); // two gates
+    put(ram, 0x3102, 0x3200);
+    put(ram, 0x3210, 0x8e00 << 32 | 0x08 << 16 | STEP_HANDLER_AT);
+    put(ram, 0x3218, 0);
+    put(ram, 0x3300, 0);
+    put(ram, 0x3308, 0x00af_9b00_0000_ffff); // 64-bit code
+    let mut step = s;
+    step.gdtr_base = 0x3300;
+    step.gdtr_limit = 0xf;
+    vm::vcpu_set_state(cpu1, &step).expect("vcpu_set_state");
+    let mut run = Run { rip: 0x3000, rflags: 2, ..Run::default() };
+    run.gprs[reg::RSP] = 0x8000;
+    let out = run_until_halt(cpu1, &mut run);
+    all_ok &= check(
+        out.end == exit::HLT && &out.serial[..out.serial_len] == b"1",
+        "a debug exception goes to the guest's handler",
+    );
+
+    if info & vm::INFO_VMX != 0 {
+        ram[0x4000..0x4000 + REAL_MODE_CODE.len()].copy_from_slice(REAL_MODE_CODE);
+        let cpu2 = vm::vcpu_create(vmh).expect("vcpu_create");
+        let mut real = vm::vcpu_get_state(cpu2).expect("vcpu_get_state");
+        real.segments[seg::CS] = Segment::new(0x400, 0x9b, 0xffff, 0x4000);
+        real.cr0 &= !(0b11 << 29);
+        vm::vcpu_set_state(cpu2, &real).expect("vcpu_set_state");
+        let mut run = Run { rflags: 2, ..Run::default() };
+        let out = run_until_halt(cpu2, &mut run);
+        let cr0 = vm::vcpu_get_state(cpu2).expect("vcpu_get_state").cr0;
+        all_ok &= check(
+            out.end == exit::HLT && &out.serial[..out.serial_len] == b"RY",
+            "a real-mode guest changes CR0 and reads it back",
+        );
+        all_ok &= check(cr0 == 0x6000_0030, "the monitor sees the CR0 the guest wrote");
+    }
 
     // An impossible state (CR0.NW without CR0.CD) must fail the entry.
     let mut bad = s;

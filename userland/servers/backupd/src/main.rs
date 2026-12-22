@@ -9,9 +9,12 @@
 //!
 //! ```text
 //! plan         the plan (foddi_backup::plan)
-//! passphrase   unlocks the repository for scheduled runs
+//! passphrase   unlocks the repository for scheduled runs (sealed)
 //! state        last=<unix ms> result=<code> snapshots=<n> outcomes=<word>
-//! secrets      passwords and secret keys of the network destinations
+//!              signin=<destinations that need a new sign-in>
+//! secrets      passwords, secret keys and tokens of the network
+//!              destinations (sealed)
+//! device-key   32 random bytes that open the sealed files
 //! ```
 //!
 //! Destinations: folders on FoddiOS volumes (a USB disk, a second disk),
@@ -20,7 +23,10 @@
 //! (`destination webdav https://host/dav/Backups user=me`,
 //! `destination s3 https://endpoint/bucket/prefix region=eu-west-1 key=ID`);
 //! the setup request passes their secrets as `secret <n> <value>` lines,
-//! which are saved apart from the plan.
+//! which are saved apart from the plan. The cloud drives (Dropbox, Google
+//! Drive, OneDrive) are a folder name in the plan
+//! (`destination gdrive FoddiOS-Backup`); the user signs in first
+//! (`cloud`), and the account's refresh token is the secret.
 //!
 //! Protocol: `libfoddi::backup`. Capabilities: 0 = vfs (SEND), 1 = its
 //! endpoint (RECV), 2 = netd (SEND).
@@ -30,6 +36,7 @@
 
 extern crate alloc;
 
+mod cloud;
 mod heap;
 mod net;
 mod vfs;
@@ -37,12 +44,15 @@ mod vfs;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use cloud::Sessions;
 use core::fmt::Write;
 use foddi_backup::chunker::Params;
+use foddi_backup::cloud::{Cloud, Provider, SignIn};
 use foddi_backup::keys::DEFAULT_ITERATIONS;
 use foddi_backup::plan::{DestKind, DestOutcome, Destination, Plan};
 use foddi_backup::repo::{BackupOptions, KeyCache, Repository};
 use foddi_backup::s3::S3;
+use foddi_backup::sealed;
 use foddi_backup::smb::Smb;
 use foddi_backup::store::Store;
 use foddi_backup::webdav::WebDav;
@@ -72,10 +82,14 @@ const FILES_BASE: u64 = 0x3000_0000;
 const DIR: &str = "FoddiOS/backup";
 const PLAN: &str = "FoddiOS/backup/plan";
 const PASSPHRASE: &str = "FoddiOS/backup/passphrase";
+/// The key of the two files above and below (`foddi_backup::sealed`).
+const DEVICE_KEY: &str = "FoddiOS/backup/device-key";
 const STATE: &str = "FoddiOS/backup/state";
 /// The network destinations' passwords and secret keys, one per line:
 /// `<destination number> <secret>`.
 const SECRETS: &str = "FoddiOS/backup/secrets";
+
+const TEST_MARK: &str = "backup-test-server";
 
 /// The schedule is looked at once a minute.
 const TICK_MS: u64 = 60_000;
@@ -102,6 +116,8 @@ struct State {
     result: i64,
     snapshots: u64,
     outcomes: u64,
+    /// A bit per destination whose account needs a new sign-in.
+    signin: u64,
 }
 
 struct Backupd {
@@ -114,6 +130,12 @@ struct Backupd {
     /// once, not on every request.
     keys: KeyCache,
     state: State,
+    /// The accounts of the plan's cloud destinations.
+    sessions: Sessions,
+    /// The sign-in under way, and the refresh tokens of finished ones that
+    /// no plan uses yet.
+    signing_in: Option<SignIn>,
+    signed_in: Vec<(Provider, String)>,
     /// When the plan was set up in this session, in seconds.
     set_up_at: Option<u64>,
 }
@@ -124,6 +146,7 @@ enum AnyStore {
     WebDav(WebDav<Https>),
     Smb(Smb<net::SmbLink, KernelRng>),
     S3(S3<Https>),
+    Cloud(Cloud<net::AnyHost>),
 }
 
 impl Store for AnyStore {
@@ -133,6 +156,7 @@ impl Store for AnyStore {
             AnyStore::WebDav(s) => s.put(name, data),
             AnyStore::Smb(s) => s.put(name, data),
             AnyStore::S3(s) => s.put(name, data),
+            AnyStore::Cloud(s) => s.put(name, data),
         }
     }
     fn get(&mut self, name: &str) -> Result<Vec<u8>, Error> {
@@ -141,6 +165,7 @@ impl Store for AnyStore {
             AnyStore::WebDav(s) => s.get(name),
             AnyStore::Smb(s) => s.get(name),
             AnyStore::S3(s) => s.get(name),
+            AnyStore::Cloud(s) => s.get(name),
         }
     }
     fn get_range(&mut self, name: &str, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
@@ -149,6 +174,7 @@ impl Store for AnyStore {
             AnyStore::WebDav(s) => s.get_range(name, offset, len),
             AnyStore::Smb(s) => s.get_range(name, offset, len),
             AnyStore::S3(s) => s.get_range(name, offset, len),
+            AnyStore::Cloud(s) => s.get_range(name, offset, len),
         }
     }
     fn list(&mut self, prefix: &str) -> Result<Vec<String>, Error> {
@@ -157,6 +183,7 @@ impl Store for AnyStore {
             AnyStore::WebDav(s) => s.list(prefix),
             AnyStore::Smb(s) => s.list(prefix),
             AnyStore::S3(s) => s.list(prefix),
+            AnyStore::Cloud(s) => s.list(prefix),
         }
     }
     fn delete(&mut self, name: &str) -> Result<(), Error> {
@@ -165,6 +192,7 @@ impl Store for AnyStore {
             AnyStore::WebDav(s) => s.delete(name),
             AnyStore::Smb(s) => s.delete(name),
             AnyStore::S3(s) => s.delete(name),
+            AnyStore::Cloud(s) => s.delete(name),
         }
     }
 }
@@ -195,7 +223,12 @@ fn now_s() -> u64 {
 /// Connects to destination `i` (from 0). A network destination is asked
 /// for the repository's config first, so one that cannot be reached is
 /// left out of the run (the run then goes to the next one).
-fn open_store(i: usize, d: &Destination, secrets: &[(usize, String)]) -> Result<AnyStore, Error> {
+fn open_store(
+    i: usize,
+    d: &Destination,
+    secrets: &[(usize, String)],
+    sessions: &Sessions,
+) -> Result<AnyStore, Error> {
     let secret = secrets.iter().find(|(n, _)| *n == i + 1).map_or("", |(_, v)| v.as_str());
     let url = address_of(d);
     let mut store = match d.kind {
@@ -222,7 +255,12 @@ fn open_store(i: usize, d: &Destination, secrets: &[(usize, String)]) -> Result<
             let link = net::SmbLink::connect(addr.host, addr.port)?;
             AnyStore::Smb(Smb::connect(link, KernelRng, &addr, user, domain, secret)?)
         }
-        _ => return Err(Error::Unsupported("this kind of destination is not supported yet")),
+        DestKind::Dropbox | DestKind::GoogleDrive | DestKind::OneDrive => {
+            let session = sessions
+                .get(i + 1)
+                .ok_or(Error::Unsupported("this build has no sign-in for this cloud"))?;
+            AnyStore::Cloud(Cloud::new(net::AnyHost, session, url)?)
+        }
     };
     match store.get("config") {
         Ok(_) | Err(Error::NotFound(_)) => Ok(store),
@@ -234,18 +272,34 @@ fn errno(e: &Error) -> i64 {
     match e {
         Error::NotFound(_) => ENOENT,
         Error::WrongKey => EACCES,
+        Error::SignIn => EPERM,
         Error::Unsupported(_) => EINVAL,
         _ => EIO,
     }
 }
 
-fn read_text(m: &mut Mount, path: &str) -> Option<String> {
+fn read_bytes(m: &mut Mount, path: &str) -> Option<Vec<u8>> {
     let f = m.open(path).ok()?;
     let mut buf = alloc::vec![0u8; f.size.min(64 * 1024) as usize];
     let n = m.read(&f, 0, &mut buf).unwrap_or(0);
     m.close(f);
     buf.truncate(n);
-    String::from_utf8(buf).ok()
+    Some(buf)
+}
+
+fn read_text(m: &mut Mount, path: &str) -> Option<String> {
+    String::from_utf8(read_bytes(m, path)?).ok()
+}
+
+/// Overwrites a file in place before it is removed or replaced, so nothing
+/// of it stays in its clusters (not a secure erase: flash disks may keep
+/// old blocks).
+fn wipe_file(m: &mut Mount, path: &str) {
+    if let Ok(mut f) = m.open(path) {
+        let zeros = alloc::vec![0u8; f.size.min(64 * 1024) as usize];
+        let _ = m.write_all(&mut f, 0, &zeros);
+        m.close(f);
+    }
 }
 
 impl Backupd {
@@ -260,8 +314,15 @@ impl Backupd {
                 Err(e) => println!("backupd: plan line {}: {}", e.line, e.what),
             }
         }
-        self.passphrase = read_text(m, PASSPHRASE).map(|s| s.trim_end_matches('\n').to_string());
-        self.secrets = read_text(m, SECRETS).map(|t| parse_secrets(&t)).unwrap_or_default();
+        self.passphrase = self.read_sealed(PASSPHRASE);
+        if let Some(mut t) = self.read_sealed(SECRETS) {
+            self.secrets = parse_secrets(&t);
+            cloud::wipe(&mut t);
+        }
+        let Some(m) = self.disk.as_mut() else { return };
+        if let Some(p) = self.plan.as_ref() {
+            self.sessions = Sessions::new(p, &self.secrets);
+        }
         if let Some(text) = read_text(m, STATE) {
             for item in text.split_whitespace() {
                 match item.split_once('=') {
@@ -269,70 +330,141 @@ impl Backupd {
                     Some(("result", v)) => self.state.result = v.parse().unwrap_or(0),
                     Some(("snapshots", v)) => self.state.snapshots = v.parse().unwrap_or(0),
                     Some(("outcomes", v)) => self.state.outcomes = v.parse().unwrap_or(0),
+                    Some(("signin", v)) => self.state.signin = v.parse().unwrap_or(0),
                     _ => {}
                 }
             }
         }
     }
 
-    fn save(&mut self, path: &str, text: &str) -> Result<(), i64> {
+    /// The key that seals the passphrase and the secrets: read from the
+    /// disk, or made and saved now when `make` is set.
+    fn device_key(&mut self, make: bool) -> Result<[u8; 32], i64> {
+        let m = self.disk.as_mut().ok_or(ENOENT)?;
+        let mut key = [0u8; 32];
+        if let Some(mut saved) = read_bytes(m, DEVICE_KEY)
+            && saved.len() == key.len()
+        {
+            key.copy_from_slice(&saved);
+            saved.fill(0);
+        } else if make {
+            syscall::random(&mut key);
+            self.save(DEVICE_KEY, &key)?;
+        } else {
+            return Err(ENOENT);
+        }
+        Ok(key)
+    }
+
+    /// Reads a sealed file. One in plain text, from before the files were
+    /// sealed, is sealed now.
+    fn read_sealed(&mut self, path: &str) -> Option<String> {
+        let mut bytes = read_bytes(self.disk.as_mut()?, path)?;
+        if sealed::is_sealed(&bytes) {
+            let text = self.device_key(false).ok().and_then(|k| sealed::open(&k, path, &bytes));
+            if text.is_none() {
+                println!("backupd: {path} cannot be opened: set the backup up again");
+            }
+            return text;
+        }
+        let text = core::str::from_utf8(&bytes).ok().map(|t| t.trim_end_matches('\n').to_string());
+        bytes.fill(0);
+        let text = text.filter(|t| !t.is_empty())?;
+        match self.save_sealed(path, &text) {
+            Ok(()) => println!("backupd: {path} was plain text and is now encrypted"),
+            Err(e) => println!("backupd: cannot encrypt {path}: error {e}"),
+        }
+        Some(text)
+    }
+
+    /// Saves `text` sealed, over what was there.
+    fn save_sealed(&mut self, path: &str, text: &str) -> Result<(), i64> {
+        let mut key = self.device_key(true)?;
+        let file = sealed::seal(&key, path, text, &mut KernelRng);
+        key.fill(0);
+        if let Some(m) = self.disk.as_mut() {
+            wipe_file(m, path);
+        }
+        self.save(path, &file)
+    }
+
+    fn save(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
         let m = self.disk.as_mut().ok_or(ENOENT)?;
         for dir in ["FoddiOS", DIR] {
             if let Ok(f) = m.create(dir, true) {
                 m.close(f);
             }
         }
-        m.save(path, text.as_bytes())
+        m.save(path, data)
     }
 
-    /// Overwrites the saved passphrase before it is removed or replaced,
-    /// so a shorter new one leaves nothing of the old one in its clusters
-    /// (removed, not securely erased: flash disks may keep old blocks).
-    fn wipe_passphrase(&mut self) {
-        let Some(len) = self.passphrase.as_ref().map(String::len) else { return };
-        if let Some(m) = self.disk.as_mut() {
-            let _ = m.save(PASSPHRASE, &alloc::vec![0u8; len]);
-        }
-    }
-
-    /// Like `wipe_passphrase`, for the destinations' secrets.
-    fn wipe_secrets(&mut self) {
-        let len: usize = self.secrets.iter().map(|(_, v)| v.len() + 8).sum();
-        if len > 0
-            && let Some(m) = self.disk.as_mut()
-        {
-            let _ = m.save(SECRETS, &alloc::vec![0u8; len]);
-        }
+    /// Forgets the destinations' secrets, here and on the disk.
+    fn drop_secrets(&mut self) {
         for (_, v) in self.secrets.iter_mut() {
-            // SAFETY: zeros keep the String valid UTF-8.
-            unsafe { v.as_bytes_mut() }.fill(0);
+            cloud::wipe(v);
         }
         self.secrets.clear();
+        self.remove_file(SECRETS);
+    }
+
+    fn remove_file(&mut self, path: &str) {
+        if let Some(m) = self.disk.as_mut() {
+            wipe_file(m, path);
+            let _ = m.remove(path);
+        }
+    }
+
+    fn save_secrets(&mut self) -> Result<(), i64> {
+        if self.secrets.is_empty() {
+            return Ok(());
+        }
+        let mut t = String::new();
+        for (n, v) in &self.secrets {
+            let _ = writeln!(t, "{n} {v}");
+        }
+        let r = self.save_sealed(SECRETS, &t);
+        cloud::wipe(&mut t);
+        r
+    }
+
+    /// Saves the refresh tokens that a provider replaced.
+    fn keep_renewed(&mut self) {
+        if self.sessions.renewed(&mut self.secrets)
+            && let Err(e) = self.save_secrets()
+        {
+            println!("backupd: cannot save the account's new token: error {e}");
+        }
     }
 
     fn save_state(&mut self) {
         let s = self.state;
         let text = format!(
-            "last={} result={} snapshots={} outcomes={}\n",
-            s.last_ms, s.result, s.snapshots, s.outcomes
+            "last={} result={} snapshots={} outcomes={} signin={}\n",
+            s.last_ms, s.result, s.snapshots, s.outcomes, s.signin
         );
-        if let Err(e) = self.save(STATE, &text) {
+        if let Err(e) = self.save(STATE, text.as_bytes()) {
             println!("backupd: cannot save the state: error {e}");
         }
     }
 
     /// Connects to every destination of the plan that can be reached now.
-    fn stores(plan: &Plan, secrets: &[(usize, String)]) -> Vec<Option<AnyStore>> {
+    fn stores(
+        plan: &Plan,
+        secrets: &[(usize, String)],
+        sessions: &Sessions,
+    ) -> Vec<Option<AnyStore>> {
         plan.destinations
             .iter()
             .enumerate()
-            .map(|(i, d)| match open_store(i, d, secrets) {
+            .map(|(i, d)| match open_store(i, d, secrets, sessions) {
                 Ok(s) => Some(s),
                 Err(e) => {
                     println!(
                         "backupd: destination {} ({}) cannot be reached: {:?}",
                         i + 1,
-                        address_of(d),
+                        // The kind only: errors go to the journal, which an
+                        // AI service may read to diagnose a problem.
+                        d.kind.name(),
                         e
                     );
                     None
@@ -341,7 +473,7 @@ impl Backupd {
             .collect()
     }
 
-    fn setup(&mut self, text: &str, out: &mut String) -> Result<(), i64> {
+    fn setup(&mut self, text: &str, out: &mut String, reply: &mut Message) -> Result<(), i64> {
         let (pass, rest) = text.split_once('\n').ok_or(EINVAL)?;
         if pass.len() < 8 {
             return Err(EINVAL);
@@ -365,9 +497,23 @@ impl Backupd {
             println!("backupd: plan line {}: {}", e.line, e.what);
             EINVAL
         })?;
+        // A cloud drive without a secret of its own uses the account the
+        // user has just signed in to.
+        for (i, d) in plan.destinations.iter().enumerate() {
+            if let Some(p) = Provider::of(d.kind)
+                && !secrets.iter().any(|(n, _)| *n == i + 1)
+            {
+                let Some((_, token)) = self.signed_in.iter().find(|(q, _)| *q == p) else {
+                    println!("backupd: destination {}: no account signed in", i + 1);
+                    return Err(EPERM);
+                };
+                secrets.push((i + 1, token.clone()));
+            }
+        }
+        let sessions = Sessions::new(&plan, &secrets);
         let first = &plan.destinations[0];
-        let store = open_store(0, first, &secrets).map_err(|e| {
-            println!("backupd: destination 1 ({}): {:?}", address_of(first), e);
+        let store = open_store(0, first, &secrets, &sessions).map_err(|e| {
+            println!("backupd: destination 1 ({}): {:?}", first.kind.name(), e);
             errno(&e)
         })?;
         match Repository::init(store, pass, DEFAULT_ITERATIONS, CHUNKS, PACK, &mut KernelRng) {
@@ -378,7 +524,7 @@ impl Backupd {
                 out.push_str(&code);
             }
             Err(Error::Exists) => {
-                let store = open_store(0, first, &secrets).map_err(|e| errno(&e))?;
+                let store = open_store(0, first, &secrets, &sessions).map_err(|e| errno(&e))?;
                 self.keys.clear();
                 Repository::open_cached(store, pass, &mut self.keys).map_err(|e| errno(&e))?;
                 println!("backupd: joined the backup in {}", address_of(first));
@@ -388,26 +534,25 @@ impl Backupd {
                 return Err(errno(&e));
             }
         }
-        self.save(PLAN, &plan.to_text())?;
-        self.wipe_passphrase();
-        self.save(PASSPHRASE, pass)?;
-        self.wipe_secrets();
-        if !secrets.is_empty() {
-            let mut t = String::new();
-            for (n, v) in &secrets {
-                let _ = writeln!(t, "{n} {v}");
-            }
-            self.save(SECRETS, &t)?;
-            // SAFETY: zeros keep the String valid UTF-8.
-            unsafe { t.as_bytes_mut() }.fill(0);
-        }
+        sessions.renewed(&mut secrets);
+        // Accounts that only the old plan used, or that were signed in to
+        // and not chosen.
+        let mut unused = self.accounts();
+        unused.retain(|(p, _)| !plan.destinations.iter().any(|d| Provider::of(d.kind) == Some(*p)));
+        self.save(PLAN, plan.to_text().as_bytes())?;
+        self.save_sealed(PASSPHRASE, pass)?;
+        self.drop_secrets();
+        self.secrets = secrets;
+        self.save_secrets()?;
+        self.sessions = sessions;
+        self.drop_signed_in();
         println!("backupd: plan '{}' with {} destination(s)", plan.name, plan.destinations.len());
         self.plan = Some(plan);
         self.passphrase = Some(pass.to_string());
-        self.secrets = secrets;
         self.state = State::default();
         self.save_state();
         self.set_up_at = Some(syscall::time_now_ms() / 1000);
+        reply.data[1] = cloud::close(unused);
         Ok(())
     }
 
@@ -415,7 +560,7 @@ impl Backupd {
         let (Some(plan), Some(pass)) = (self.plan.clone(), self.passphrase.clone()) else {
             return Err(ENOENT);
         };
-        let mut stores = Self::stores(&plan, &self.secrets);
+        let mut stores = Self::stores(&plan, &self.secrets, &self.sessions);
         let mut refs: Vec<Option<&mut dyn Store>> =
             stores.iter_mut().map(|s| s.as_mut().map(|x| x as &mut dyn Store)).collect();
         let paths: Vec<&str> = plan.sources.iter().map(String::as_str).collect();
@@ -481,6 +626,8 @@ impl Backupd {
             }
         };
         self.state.result = r.err().unwrap_or(0);
+        self.state.signin = self.sessions.refused();
+        self.keep_renewed();
         self.save_state();
         r
     }
@@ -491,7 +638,7 @@ impl Backupd {
             return Err(ENOENT);
         };
         let mut last = ENOENT;
-        for s in Self::stores(plan, &self.secrets).into_iter().flatten() {
+        for s in Self::stores(plan, &self.secrets, &self.sessions).into_iter().flatten() {
             match Repository::open_cached(s, pass, &mut self.keys) {
                 Ok(r) => return Ok(r),
                 Err(e) => last = errno(&e),
@@ -582,7 +729,7 @@ impl Backupd {
         let mut out = String::new();
         match msg.label {
             BK_STATUS => {}
-            BK_SETUP => self.setup(&input, &mut out)?,
+            BK_SETUP => self.setup(&input, &mut out, reply)?,
             BK_RUN => self.run(reply)?,
             BK_SNAPSHOTS => self.snapshots(&mut out)?,
             BK_RESTORE => self.restore(&input, reply)?,
@@ -591,18 +738,34 @@ impl Backupd {
                     out = p.to_text();
                 }
             }
+            BK_CLOUDS => {
+                reply.data[1] = cloud::available();
+                reply.data[2] = self.state.signin;
+            }
+            BK_SIGNIN => self.sign_in(input.trim(), &mut out, reply)?,
+            BK_SIGNIN_POLL => self.sign_in_poll(&input, reply)?,
+            BK_SIGNIN_CANCEL => {
+                self.signing_in = None;
+                reply.data[1] = self.cancel_signed_in();
+            }
             BK_FORGET => {
+                self.signing_in = None;
+                let accounts = self.accounts();
+                self.drop_signed_in();
+                self.sessions = Sessions::default();
+                self.state.signin = 0;
                 self.plan = None;
                 self.keys.clear();
-                self.wipe_passphrase();
-                self.wipe_secrets();
-                self.passphrase = None;
-                if let Some(m) = self.disk.as_mut() {
-                    let _ = m.remove(PLAN);
-                    let _ = m.remove(PASSPHRASE);
-                    let _ = m.remove(SECRETS);
+                if let Some(mut p) = self.passphrase.take() {
+                    cloud::wipe(&mut p);
+                }
+                self.drop_secrets();
+                for path in [PASSPHRASE, DEVICE_KEY, PLAN] {
+                    self.remove_file(path);
                 }
                 println!("backupd: plan forgotten");
+                // Last, because the network may be slow or away.
+                reply.data[1] = cloud::close(accounts);
             }
             _ => return Err(EINVAL),
         }
@@ -616,16 +779,23 @@ impl Backupd {
 }
 
 fn main() -> i32 {
-    // Start argument 0: 1 in the network boot test (test DNS and root).
-    let [test, ..] = libfoddi::start_args();
-    net::init(NETD, test == 1);
+    // The stand-in servers of the boot tests (test DNS, root and cloud
+    // drives): start argument 0 in the network boot test, or a mark on the
+    // disk. Never in a release.
+    let [arg, ..] = libfoddi::start_args();
+    let mut disk = Mount::connect(VFS, "disk", DISK_BUF).ok();
+    let marked = disk.as_mut().is_some_and(|m| m.open(TEST_MARK).map(|f| m.close(f)).is_ok());
+    net::init(NETD, (arg == 1 || marked) && option_env!("FODDIOS_RELEASE").is_none());
     let mut b = Backupd {
-        disk: Mount::connect(VFS, "disk", DISK_BUF).ok(),
+        disk,
         plan: None,
         passphrase: None,
         secrets: Vec::new(),
         keys: KeyCache::default(),
         state: State::default(),
+        sessions: Sessions::default(),
+        signing_in: None,
+        signed_in: Vec::new(),
         set_up_at: None,
     };
     b.load();

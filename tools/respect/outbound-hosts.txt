@@ -31,6 +31,14 @@ it.wikipedia.org       browser    a link on the browser's home page, contacted o
 huggingface.co         models     only when the user picks a model to download in the Models app
 gitlab.com             nvgpu      downloads NVIDIA's GSP firmware (NVIDIA's licence, pinned by hash) for a supported card; see the Nvidia driver's ADR for when
 registry-1.docker.io   oci        library only, used by no service yet: will be contacted when the user pulls a container image without naming a registry; Docker Hub then also sends the client to its token server (auth.docker.io) and a download host
+www.dropbox.com        settings   the Dropbox sign-in page, shown as a QR code and opened by the user on another device; FoddiOS itself does not contact it
+api.dropboxapi.com     backupd    only in builds registered with Dropbox, after the user signs in from Settings > Backup; then at each backup, check, restore or removal: account token, file list, deletions, closing the access
+content.dropboxapi.com backupd    as above: uploads and downloads of the encrypted backup files
+oauth2.googleapis.com  backupd    only in builds registered with Google, when the user starts a sign-in in Settings > Backup; then to renew the access token and to close the access
+www.googleapis.com     backupd    as above: Google Drive file list, uploads, downloads and deletions of the encrypted backup files
+login.microsoftonline.com  backupd  only in builds registered with Microsoft, when the user starts a sign-in in Settings > Backup; then to renew the access token
+graph.microsoft.com    backupd    as above: OneDrive file list, uploads, downloads and deletions of the encrypted backup files
+# OneDrive downloads: graph.microsoft.com sends backupd to a one-time address on a storage host that Microsoft chooses; it is called without the account's token.
 
 # Names in the code that are not contacted
 console.anthropic.com  claude     a link shown in the Claude app to create a key

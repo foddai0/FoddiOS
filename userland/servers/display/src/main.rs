@@ -116,6 +116,8 @@ struct Surface {
     title_len: usize,
     /// Keys without a key code are sent too (`FLAG_ALL_KEYS`).
     all_keys: bool,
+    /// Showing it leaves the keyboard where it is (`FLAG_NO_FOCUS`).
+    no_focus: bool,
     /// The program redraws at a new size when asked (`FLAG_RESIZABLE`).
     resizable: bool,
     /// Bytes of pixel memory mapped at `addr`.
@@ -895,14 +897,14 @@ impl Server {
     fn show(&mut self, i: usize, visible: bool) {
         let Some(s) = self.surfaces[i].as_mut() else { return };
         s.visible = visible;
-        let (layer, passive) = (s.layer, s.popup && !s.takes_focus);
+        let (layer, keyless) = (s.layer, s.no_focus || s.popup && !s.takes_focus);
         if visible && s.decorated && s.z == 0 {
             let f = s.frame();
             println!("display: window '{}' at {},{} size {}x{}", s.title(), f.x, f.y, f.w, f.h);
         }
         if visible {
             self.raise(i);
-            if layer != LAYER_BACKGROUND && !passive {
+            if layer != LAYER_BACKGROUND && !keyless {
                 self.set_focus(Some(i));
             }
             self.compose_surface(i);
@@ -1542,6 +1544,7 @@ impl Server {
             title_len: 0,
             resizable: decorated && msg.data[2] & FLAG_RESIZABLE != 0,
             all_keys: msg.data[2] & FLAG_ALL_KEYS != 0,
+            no_focus: msg.data[2] & FLAG_NO_FOCUS != 0,
             capacity,
             restore: None,
             target: None,

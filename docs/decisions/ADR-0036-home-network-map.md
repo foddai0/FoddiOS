@@ -1,6 +1,6 @@
 # ADR-0036: The home network manager (A5)
 
-- Status: accepted (2026-12-17, A track, ADR-0031); steps after the first are a plan
+- Status: accepted (2026-12-17, A track, ADR-0031); all steps done (2026-12-21)
 
 ## Context
 Valerio wants FoddiOS to map his home network: list the devices, rename and organise them, see
@@ -43,10 +43,28 @@ network discovery should be a conscious choice.
   `FoddiOS/device-names` (`aa:bb:cc:dd:ee:ff Name`, `foddi_lan::names`, host-tested), so a name
   follows a device whose address changes. Settings > Devices shows each device's name (else its
   maker) with the probes' open ports and worst risk; the network map and `network_devices` show
-  the names too. Renaming and grouping inside the Settings page come with the network map app.
-- **Later steps**: mDNS, SSDP/UPnP and NetBIOS names (netd needs multicast receive); groups chosen by the user; risk rules (open Telnet,
-  default panels, versions against advisories, shared with the Security Center, ADR-0035); the
-  network map app; Claude's explanations.
+  the names too. Renaming and grouping inside the Settings page came with step 5.
+- **Step 4, the names devices give themselves** (2026-12-21, `foddi_lan::announce`, host-tested):
+  after the ports, securityd asks each found device for its name over UPnP (an `M-SEARCH`, then the
+  description's `friendlyName`, maker and model), mDNS (the reverse name of its address) and
+  NetBIOS (node status). **Every question goes to that one device**, not to a multicast group: the
+  three protocols allow it, only devices already found are asked, other devices see nothing, netd
+  needs no multicast and the firewall lets in only the answer to a question it saw leave. A device
+  that answers only multicast questions keeps its maker's name. The description is read only from
+  the device's own address, so a device cannot send this computer elsewhere. The texts come from
+  other people's devices: they are cut to 40 bytes without control, invisible or quoting characters
+  before they are kept, shown or given to an AI agent. They go to the network map and never to the
+  log, because they often hold a person's name ("Anna's phone").
+- **Step 5, names, groups and the map in Settings**: Network & internet > Devices shows the devices
+  as a list or as a map around the router, with the colour of the worst risk; a click opens the
+  device: its name and group (typed, or a group already in use), what it says about itself, and its
+  open ports and risks. Groups are kept like names, by MAC, in `FoddiOS/device-groups`. The shown
+  name is the user's, else the device's own, else its model, else its maker. The map is a view of
+  this page rather than an app of its own: it needs the same data and the same capabilities.
+- **Turning discovery off forgets** (2026-12-21): within 15 s securityd drops the devices, their
+  ports and names, stops the lookups in the vulnerability lists and deletes `FoddiOS/network-map`.
+  The names and groups the user gave stay.
+- **Versions against advisories**: see ADR-0035, step 4.
 
 ## Alternatives
 - *A separate discovery service*: it would need raw frames, which only netd has; ARP belongs in

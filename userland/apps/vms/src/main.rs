@@ -1,11 +1,12 @@
 //! Virtual machines: the app for FoddiOS's virtual machines (ADR-0015,
 //! V5), in the style of a hypervisor manager. On the left the list of
 //! machines with their state; on the right the selected machine's
-//! settings (guest, network switch, memory, start with FoddiOS) and its
+//! settings (guest, network switch, memory, processors, start with FoddiOS) and its
 //! power buttons: Start; while it runs, Shut down (Linux: the guest is
 //! asked to turn itself off) and Force stop, which asks for confirmation
 //! first, or just Stop for the test guest, which has nothing to lose.
-//! Rename (or F2) changes the name of a machine that is off. "New machine" creates a machine with a free
+//! Snapshot keeps a copy of the disk and settings of a machine that is
+//! off, to go back to later. Rename (or F2) changes the name of a machine that is off. "New machine" creates a machine with a free
 //! name and the defaults (test guest, NAT, 64 MiB). Settings change at
 //! once and are saved by `vmmd`; a running machine's settings are locked.
 //! "Show screen" opens a second window with the machine's screen, redrawn
@@ -31,7 +32,7 @@ use libfoddi::display::{
 };
 use libfoddi::ipc::{self, Handle};
 use libfoddi::println;
-use libfoddi::syscall::{EBUSY, EEXIST};
+use libfoddi::syscall::{EBUSY, EEXIST, ENOSPC};
 use libfoddi::vmsvc::*;
 
 libfoddi::entry!(main);
@@ -39,11 +40,11 @@ libfoddi::entry!(main);
 const VMMD: Handle = 1;
 
 const W: i32 = 720;
-const H: i32 = 460;
+const H: i32 = 564;
 const PAD: i32 = 24;
 const LIST_W: i32 = 220;
 const ROW: i32 = 48;
-const LABEL_W: i32 = 150;
+const LABEL_W: i32 = 136;
 const TICK: u64 = 2;
 /// Redraws the screen window.
 const SCREEN_TICK: u64 = 4;
@@ -53,6 +54,9 @@ const SCREEN_AT: u64 = 0x40_0000_0000;
 /// The memory sizes offered, in MiB.
 const MEMORY: [u32; 8] = [16, 32, 64, 128, 256, 512, 1024, 2048];
 const NEW_MEMORY: u32 = 64;
+/// The settings changed with a - and a + button.
+const MEMORY_ROW: i32 = 2;
+const CPUS_ROW: i32 = 3;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Hit {
@@ -60,14 +64,19 @@ enum Hit {
     Row(usize),
     Guest(usize),
     Switch(usize),
-    Less,
-    More,
+    LessMemory,
+    MoreMemory,
+    FewerCpus,
+    MoreCpus,
     Autostart,
     /// Start, Shut down or Stop: what the machine's state allows.
     Power,
     ForceStop,
     Show,
     Rename,
+    TakeSnapshot,
+    GoBack,
+    DeleteSnapshot,
     /// The buttons of the confirmation.
     Confirm,
     Cancel,
@@ -116,8 +125,34 @@ struct App<'a> {
     screen: Option<ScreenWindow>,
     /// The new name being typed.
     renaming: Option<Text<NAME_MAX>>,
-    /// Asking whether to stop this machine by force.
-    confirm: Option<Info>,
+    /// Asking whether to do this to this machine.
+    confirm: Option<(Ask, Info)>,
+}
+
+/// What asks for a confirmation first.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Ask {
+    ForceStop,
+    /// Take a snapshot over the one there is.
+    ReplaceSnapshot,
+    GoBack,
+    DeleteSnapshot,
+}
+
+impl Ask {
+    /// The title, the text and the button (keys into the catalog).
+    fn texts(self) -> [&'static str; 3] {
+        match self {
+            Ask::ForceStop => ["vms.stop_title", "vms.stop_confirm", "vms.force_stop"],
+            Ask::ReplaceSnapshot => {
+                ["vms.replace_title", "vms.replace_confirm", "vms.snapshot.replace"]
+            }
+            Ask::GoBack => ["vms.back_title", "vms.back_confirm", "vms.snapshot.back"],
+            Ask::DeleteSnapshot => {
+                ["vms.delete_title", "vms.delete_confirm", "vms.snapshot.delete"]
+            }
+        }
+    }
 }
 
 fn close_screen(d: &Display, s: ScreenWindow) {
@@ -154,13 +189,14 @@ impl App<'_> {
         Rect::new(PAD, PAD + 56 + i as i32 * ROW, LIST_W, ROW - 4)
     }
 
-    fn memory_buttons(&self) -> [Rect; 2] {
-        let c = control(2);
+    /// The - and + buttons of setting `row` (`MEMORY_ROW`, `CPUS_ROW`).
+    fn steppers(&self, row: i32) -> [Rect; 2] {
+        let c = control(row);
         [Rect::new(c.x, c.y, 40, c.h), Rect::new(c.x + 40 + 96, c.y, 40, c.h)]
     }
 
     fn autostart_toggle(&self) -> Rect {
-        let c = control(3);
+        let c = control(4);
         Rect::new(c.x, c.y + (c.h - ui::TOGGLE_H) / 2, ui::TOGGLE_W, ui::TOGGLE_H)
     }
 
@@ -198,6 +234,17 @@ impl App<'_> {
         ]
     }
 
+    /// Take, Restore and Delete, for the snapshot.
+    fn snapshot_buttons(&self) -> [Rect; 3] {
+        let c = control(5);
+        let mut x = c.x;
+        ["vms.snapshot.take", "vms.snapshot.back", "vms.snapshot.delete"].map(|key| {
+            let r = Rect::new(x, c.y, self.width(key), c.h);
+            x = r.right() + 8;
+            r
+        })
+    }
+
     fn rename_button(&self) -> Rect {
         let d = detail();
         let w = self.width("vms.rename");
@@ -210,9 +257,9 @@ impl App<'_> {
     }
 
     /// The confirmation's panel and its buttons.
-    fn dialog(&self) -> (Rect, Rect, Rect) {
+    fn dialog(&self, ask: Ask) -> (Rect, Rect, Rect) {
         let r = Rect::new((W - 440) / 2, (H - 200) / 2, 440, 200);
-        let (yes, no) = (self.width("vms.force_stop"), self.width("vms.cancel"));
+        let (yes, no) = (self.width(ask.texts()[2]), self.width("vms.cancel"));
         let y = r.bottom() - 20 - size::CONTROL_HEIGHT;
         let confirm = Rect::new(r.right() - 24 - yes, y, yes, size::CONTROL_HEIGHT);
         (r, confirm, Rect::new(confirm.x - 12 - no, y, no, size::CONTROL_HEIGHT))
@@ -223,9 +270,9 @@ impl App<'_> {
     }
 
     fn hit(&self, x: i32, y: i32) -> Option<Hit> {
-        if self.confirm.is_some() {
+        if let Some((ask, _)) = self.confirm {
             // Only the confirmation's buttons work while it is open.
-            let (_, yes, no) = self.dialog();
+            let (_, yes, no) = self.dialog(ask);
             return [(yes, Hit::Confirm), (no, Hit::Cancel)]
                 .into_iter()
                 .find(|(r, _)| r.contains(x, y))
@@ -250,14 +297,21 @@ impl App<'_> {
                 return Some(Hit::Switch(i));
             }
         }
-        let [less, more] = self.memory_buttons();
+        let [less, more] = self.steppers(MEMORY_ROW);
+        let [fewer, more_cpus] = self.steppers(CPUS_ROW);
         let [power, force, show] = self.power_buttons(&m);
         if Self::can_force(&m) && force.contains(x, y) {
             return Some(Hit::ForceStop);
         }
+        let [take, back, delete] = self.snapshot_buttons();
         [
-            (less, Hit::Less),
-            (more, Hit::More),
+            (take, Hit::TakeSnapshot),
+            (back, Hit::GoBack),
+            (delete, Hit::DeleteSnapshot),
+            (less, Hit::LessMemory),
+            (more, Hit::MoreMemory),
+            (fewer, Hit::FewerCpus),
+            (more_cpus, Hit::MoreCpus),
             (self.autostart_toggle(), Hit::Autostart),
             (power, Hit::Power),
             (show, Hit::Show),
@@ -331,11 +385,12 @@ impl App<'_> {
         match self.vms.set(&m) {
             Ok(()) => {
                 println!(
-                    "vms: '{}' now {} guest, {} switch, {} MiB, autostart {}",
+                    "vms: '{}' now {} guest, {} switch, {} MiB, {} processor(s), autostart {}",
                     m.name(),
                     m.guest.name(),
                     m.switch.name(),
                     m.memory_mib,
+                    m.cpus,
                     if m.autostart { "on" } else { "off" }
                 );
                 self.note = None;
@@ -501,6 +556,30 @@ impl App<'_> {
         self.refresh();
     }
 
+    /// Asks before doing `ask` to the selected machine.
+    fn ask(&mut self, ask: Ask) {
+        self.note = None;
+        self.confirm = self.current().map(|m| (ask, m));
+    }
+
+    /// Takes, goes back to or deletes the snapshot of `m`, wherever it is
+    /// in the list now.
+    fn snapshot(&mut self, m: &Info, what: u64) {
+        self.refresh();
+        let same = |o: &Option<Info>| o.is_some_and(|o| o.name() == m.name());
+        let Some(i) = self.list.iter().position(same) else { return };
+        self.note = match self.vms.snapshot(i, what) {
+            Ok(()) => None,
+            Err(EBUSY) => Some("vms.snapshot.busy"),
+            Err(ENOSPC) => Some("vms.snapshot.no_room"),
+            Err(e) => {
+                println!("vms: the snapshot of '{}' failed: error {e}", m.name());
+                Some("vms.snapshot.failed")
+            }
+        };
+        self.refresh();
+    }
+
     /// Stops `m` at once, wherever it is in the list now.
     fn stop(&mut self, m: &Info) {
         self.refresh();
@@ -522,14 +601,33 @@ impl App<'_> {
             Hit::Rename => self.start_rename(),
             Hit::Power => self.power(),
             Hit::ForceStop => {
-                self.confirm = self.current();
+                self.ask(Ask::ForceStop);
                 println!("vms: asking before a forced stop");
             }
+            Hit::TakeSnapshot | Hit::GoBack | Hit::DeleteSnapshot
+                if self.current().is_some_and(|m| m.state == State::Running) =>
+            {
+                self.note = Some("vms.snapshot.busy");
+            }
+            Hit::TakeSnapshot => match self.current() {
+                Some(m) if m.snapshot => self.ask(Ask::ReplaceSnapshot),
+                Some(m) => self.snapshot(&m, SNAPSHOT_TAKE),
+                None => {}
+            },
+            Hit::GoBack if self.current().is_some_and(|m| m.snapshot) => self.ask(Ask::GoBack),
+            Hit::DeleteSnapshot if self.current().is_some_and(|m| m.snapshot) => {
+                self.ask(Ask::DeleteSnapshot)
+            }
+            Hit::GoBack | Hit::DeleteSnapshot => {}
             Hit::Cancel => self.confirm = None,
             Hit::Confirm => {
-                if let Some(m) = self.confirm.take() {
-                    self.stop(&m);
-                    self.note = None;
+                self.note = None;
+                match self.confirm.take() {
+                    Some((Ask::ForceStop, m)) => self.stop(&m),
+                    Some((Ask::ReplaceSnapshot, m)) => self.snapshot(&m, SNAPSHOT_TAKE),
+                    Some((Ask::GoBack, m)) => self.snapshot(&m, SNAPSHOT_GO_BACK),
+                    Some((Ask::DeleteSnapshot, m)) => self.snapshot(&m, SNAPSHOT_DELETE),
+                    None => {}
                 }
             }
             Hit::Show => self.show_screen(d),
@@ -542,14 +640,16 @@ impl App<'_> {
             Hit::Switch(s) => {
                 self.change(|m| m.switch = [Switch::External, Switch::Internal, Switch::Nat][s])
             }
-            Hit::Less => self.change(|m| {
+            Hit::LessMemory => self.change(|m| {
                 m.memory_mib =
                     MEMORY.iter().rev().copied().find(|&x| x < m.memory_mib).unwrap_or(MEMORY[0])
             }),
-            Hit::More => self.change(|m| {
+            Hit::MoreMemory => self.change(|m| {
                 m.memory_mib =
                     MEMORY.iter().copied().find(|&x| x > m.memory_mib).unwrap_or(m.memory_mib)
             }),
+            Hit::FewerCpus => self.change(|m| m.cpus = m.cpus.saturating_sub(1).max(1)),
+            Hit::MoreCpus => self.change(|m| m.cpus = (m.cpus + 1).min(MAX_CPUS)),
             Hit::Autostart => self.change(|m| m.autostart = !m.autostart),
         }
     }
@@ -568,6 +668,12 @@ impl App<'_> {
 
     fn state_text(&self, m: &Info) -> &'static str {
         match m.state {
+            State::Off | State::Failed if m.copying == Some(Copying::Taking) => {
+                tr(self.lang, "vms.state.taking")
+            }
+            State::Off | State::Failed if m.copying.is_some() => {
+                tr(self.lang, "vms.state.going_back")
+            }
             State::Running if m.stopping => tr(self.lang, "vms.state.stopping"),
             State::Off => tr(self.lang, "vms.state.off"),
             State::Running => tr(self.lang, "vms.state.running"),
@@ -623,12 +729,19 @@ impl App<'_> {
         let Some(m) = self.current() else { return };
         let d = detail();
         let running = m.state == State::Running;
+        // Nothing changes while it runs or its disk is being copied.
+        let locked = running || m.copying.is_some();
         if let Some(text) = &self.renaming {
             let r = self.name_field();
             ui::text_field(&mut c, &f.regular14, r, text.as_str(), "", true, true);
         } else {
             f.medium20.draw(&mut c, d.x, d.y + 22, m.name(), color::foreground());
-            f.regular14.draw(&mut c, d.x, d.y + 44, self.state_text(&m), color::muted());
+            let mut state = Text::<64>::new();
+            let _ = state.write_str(self.state_text(&m));
+            if m.copying.is_some() {
+                let _ = write!(state, " ({}%)", m.percent);
+            }
+            f.regular14.draw(&mut c, d.x, d.y + 44, state.as_str(), color::muted());
         }
         let label = if self.renaming.is_some() { "vms.save" } else { "vms.rename" };
         ui::button(
@@ -637,10 +750,11 @@ impl App<'_> {
             self.rename_button(),
             tr(lang, label),
             ButtonKind::Secondary,
-            self.look(Hit::Rename, !running),
+            self.look(Hit::Rename, !locked),
         );
 
-        let labels = ["vms.guest", "vms.network", "vms.memory", "vms.autostart"];
+        let labels =
+            ["vms.guest", "vms.network", "vms.memory", "vms.cpus", "vms.autostart", "vms.snapshot"];
         for (i, key) in labels.iter().enumerate() {
             let r = setting_row(i as i32);
             f.regular14.draw_centered_v(&mut c, r.x, r.y, r.h, tr(lang, key), color::muted());
@@ -667,45 +781,37 @@ impl App<'_> {
             m.switch.code() as usize,
             hover_seg(3, Hit::Switch),
         );
-        let [less, more] = self.memory_buttons();
-        let can_less = !running && m.memory_mib > MEMORY[0];
-        let can_more = !running && m.memory_mib < MEMORY[MEMORY.len() - 1];
-        ui::button(
-            &mut c,
-            &f.medium16,
-            less,
-            "-",
-            ButtonKind::Secondary,
-            self.look(Hit::Less, can_less),
-        );
-        ui::button(
-            &mut c,
-            &f.medium16,
-            more,
-            "+",
-            ButtonKind::Secondary,
-            self.look(Hit::More, can_more),
-        );
-        let mut mem = Text::<16>::new();
-        let _ = write!(mem, "{} MiB", m.memory_mib);
-        let mid = Rect::new(less.right(), less.y, more.x - less.right(), less.h);
-        let mw = f.medium14.width(mem.as_str());
-        f.medium14.draw_centered_v(
-            &mut c,
-            mid.x + (mid.w - mw) / 2,
-            mid.y,
-            mid.h,
-            mem.as_str(),
-            color::foreground(),
-        );
+        let mut text = Text::<16>::new();
+        let _ = write!(text, "{} MiB", m.memory_mib);
+        let can = [
+            !locked && m.memory_mib > MEMORY[0],
+            !locked && m.memory_mib < MEMORY[MEMORY.len() - 1],
+        ];
+        let hits = [Hit::LessMemory, Hit::MoreMemory];
+        self.draw_stepper(&mut c, MEMORY_ROW, text.as_str(), hits, can);
+        let mut text = Text::<16>::new();
+        let _ = write!(text, "{}", m.cpus);
+        let can = [!locked && m.cpus > 1, !locked && m.cpus < MAX_CPUS];
+        self.draw_stepper(&mut c, CPUS_ROW, text.as_str(), [Hit::FewerCpus, Hit::MoreCpus], can);
         let t = self.autostart_toggle();
-        let tl = if running { Look::Disabled } else { self.look(Hit::Autostart, true) };
+        let tl = if locked { Look::Disabled } else { self.look(Hit::Autostart, true) };
         ui::toggle(&mut c, t.x, t.y, m.autostart, tl);
 
-        let note_y = setting_row(4).y + 18;
+        let buttons = [
+            ("vms.snapshot.take", Hit::TakeSnapshot, !locked),
+            ("vms.snapshot.back", Hit::GoBack, !locked && m.snapshot),
+            ("vms.snapshot.delete", Hit::DeleteSnapshot, !locked && m.snapshot),
+        ];
+        for (r, (key, hit, on)) in self.snapshot_buttons().into_iter().zip(buttons) {
+            let look = self.look(hit, on);
+            ui::button(&mut c, &f.medium14, r, tr(lang, key), ButtonKind::Secondary, look);
+        }
+
+        let note_y = setting_row(6).y + 18;
         let mut buf = [0u8; 160];
         let note = match self.note {
             Some(key) => Some(tr(lang, key)),
+            None if m.copy_failed => Some(tr(lang, "vms.snapshot.failed")),
             None if m.guest == Guest::Linux && !running => {
                 Some(tr_fmt(lang, "vms.linux_files", m.name(), &mut buf))
             }
@@ -732,7 +838,7 @@ impl App<'_> {
             power,
             tr(lang, Self::power_label(&m)),
             ButtonKind::Primary,
-            self.look(Hit::Power, !m.stopping),
+            self.look(Hit::Power, !m.stopping && m.copying.is_none()),
         );
         if Self::can_force(&m) {
             ui::button(
@@ -744,26 +850,39 @@ impl App<'_> {
                 self.look(Hit::ForceStop, true),
             );
         }
-        if let Some(m) = &self.confirm {
-            self.draw_confirm(&mut c, m);
+        if let Some((ask, m)) = &self.confirm {
+            self.draw_confirm(&mut c, *ask, m);
         }
     }
 
-    /// "Force stop?", over the dimmed window.
-    fn draw_confirm(&self, c: &mut Canvas, m: &Info) {
+    /// The value of setting `row` between its - and + buttons.
+    fn draw_stepper(&self, c: &mut Canvas, row: i32, value: &str, hits: [Hit; 2], can: [bool; 2]) {
         let f = self.f;
-        let (r, yes, no) = self.dialog();
+        let [less, more] = self.steppers(row);
+        for (i, (r, label)) in [(less, "-"), (more, "+")].into_iter().enumerate() {
+            let look = self.look(hits[i], can[i]);
+            ui::button(c, &f.medium16, r, label, ButtonKind::Secondary, look);
+        }
+        let x = less.right() + (more.x - less.right() - f.medium14.width(value)) / 2;
+        f.medium14.draw_centered_v(c, x, less.y, less.h, value, color::foreground());
+    }
+
+    /// The question of `ask`, over the dimmed window.
+    fn draw_confirm(&self, c: &mut Canvas, ask: Ask, m: &Info) {
+        let f = self.f;
+        let (r, yes, no) = self.dialog(ask);
+        let [title, text, action] = ask.texts();
         c.fill_rect_alpha(Rect::new(0, 0, W, H), Color::hex(0), color::overlay_alpha());
         ui::panel(c, r);
         c.stroke_round_rect(r, size::PANEL_RADIUS, 1, color::control_border());
         let mut buf = [0u8; 96];
-        let title = tr_fmt(self.lang, "vms.stop_title", m.name(), &mut buf);
+        let title = tr_fmt(self.lang, title, m.name(), &mut buf);
         f.medium16.draw(c, r.x + 24, r.y + 36, title, color::foreground());
-        let text = tr(self.lang, "vms.stop_confirm");
+        let text = tr(self.lang, text);
         f.regular14.draw_wrapped(c, r.x + 24, r.y + 64, r.w - 48, 20, text, color::muted());
         for (hit, r, key, kind) in [
             (Hit::Cancel, no, "vms.cancel", ButtonKind::Secondary),
-            (Hit::Confirm, yes, "vms.force_stop", ButtonKind::Primary),
+            (Hit::Confirm, yes, action, ButtonKind::Primary),
         ] {
             ui::button(c, &f.medium14, r, tr(self.lang, key), kind, self.look(hit, true));
         }

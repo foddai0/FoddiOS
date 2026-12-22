@@ -41,6 +41,7 @@
 mod account;
 mod ask;
 mod diagnose;
+mod explain;
 mod keys;
 mod local;
 mod report;
@@ -352,6 +353,7 @@ fn main() -> i32 {
     }
     let test = ep.host == TEST.host;
     let mut diagnoses = diagnose::Diagnoses::new();
+    let mut explanations = explain::Explanations::new();
     let mut review = review::Review::load(&mut disk, test);
     // When the timer rings next (uptime, ms).
     let mut rings_at: Option<u64> = None;
@@ -367,6 +369,8 @@ fn main() -> i32 {
     loop {
         if msg.label == ipc::NOTIFICATION {
             diagnoses.waiting |= msg.data[0] & DIAGNOSIS != 0;
+            // healthd rings the same bell for the fixes to explain.
+            explanations.waiting |= msg.data[0] & DIAGNOSIS != 0;
             if msg.data[0] & TICK != 0 {
                 rings_at = None;
             }
@@ -722,11 +726,13 @@ fn main() -> i32 {
             // on first.
             if review.asking() {
                 review.step(&mut disk, &ctx)
+            } else if explanations.asking() {
+                explanations.step(&mut disk, &ctx)
             } else {
-                match diagnoses.step(&mut disk, &ctx) {
-                    None => review.step(&mut disk, &ctx),
-                    again => again,
-                }
+                diagnoses
+                    .step(&mut disk, &ctx)
+                    .or_else(|| explanations.step(&mut disk, &ctx))
+                    .or_else(|| review.step(&mut disk, &ctx))
             }
         };
         if let (Some(ms), Ok(bell)) = (again, bell) {

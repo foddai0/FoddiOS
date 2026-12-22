@@ -26,6 +26,19 @@ release moves it under its version when `develop` is merged into `main`.
 - Sound devices (ADR-0090): the HD Audio driver works with interrupts,
   follows what is plugged in and can use HDMI and DisplayPort outputs
   (these two not tried on real boards yet).
+- Virtual machines on Intel processors (V2): VT-x with extended page tables,
+  besides AMD-V. So far tried only on an emulated Intel PC.
+- Virtual machines with up to four processors (V6): a Processors setting in
+  the app. FoddiOS still runs on one processor core, so this lets a guest
+  use several, but does not make it faster yet.
+- Snapshots of virtual machines (V6): a machine that is off can keep one
+  copy of its disk and settings and go back to it. It is on the same disk,
+  so it does not replace a backup.
+- Backups to Dropbox, Google Drive and OneDrive (ADR-0058): sign in from
+  Settings > Backup with a QR code or a short code on any device; FoddiOS
+  sees only the files it makes there. Only in builds registered with the
+  provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
+  not yet against the real services.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
@@ -54,6 +67,23 @@ release moves it under its version when `develop` is merged into `main`.
 - Local models answer faster on processors with AVX2; programs may use AVX.
 - TCP connections between programs of the same computer (127.0.0.1 and ::1),
   also for Windows programs.
+- Notifications for what FoddiOS fixes by itself (ADR-0061): a card says
+  what was done and opens the History; Settings > Security shows the last
+  fix. With "An AI agent explains problems and fixes" on, the History also
+  says in plain words why each fix was made.
+- Settings > System > Health > Events: the events of the system journal and
+  the daily reports, which now also hold the storage optimizer's results.
+- After a kernel panic the next start says what happened and records it in
+  the journal (ADR-0088). Restart loops of a service and network losses are
+  reported as incidents.
+- Settings > Network > Devices: a map of the home network, a page for each
+  device with its name, group, open ports and risks, and the names devices
+  give themselves (UPnP, mDNS, NetBIOS). The Security Center checks the
+  versions they announce against the NVD's records.
+- Privacy: the incident diagnoses no longer hold any IP address, and turning
+  network discovery off deletes the network map and stops the lookups. If
+  "An AI agent explains problems and fixes" was already on, the fixes are
+  sent only after you turn it off and on again.
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function
@@ -83,6 +113,20 @@ release moves it under its version when `develop` is merged into `main`.
 ### Changed
 - The assistant uses Claude Opus 5.6, which requires Anthropic to keep
   requests and answers for 30 days; the storage optimization uses Claude Sonnet 5.6.
+- Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
+  installing next to another system, M37 disks from other computers, M38
+  Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
+  approach chosen for later: Windows programs through winget's manifests.
+- The Task Manager's network capability is look-only (SEC8): netd answers
+  it only for the traffic counters and the status, and refuses every other
+  request, so the Task Manager cannot open connections.
+- Notification cards no longer take the keyboard: what is being typed keeps
+  going to the window it was in.
+- Backups: the passphrase and the destinations' passwords, keys and tokens are
+  saved encrypted, with a key kept on the same disk; backups no longer hold
+  the AI agents' saved keys or the remote desktop's key. Backups made before
+  may still hold them until they are removed; whoever has the passphrase or
+  the recovery code can read them.
 - The taskbar floats by default, at the bottom, with soft icons
   (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
   a taskbar style keeps it; one saved before the taskbar settings
@@ -95,11 +139,20 @@ release moves it under its version when `develop` is merged into `main`.
 ### Fixed
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
+- Virtual machines on the external switch get answers with Intel and Realtek
+  network cards too: the drivers only received frames for FoddiOS's own
+  address.
+- Files: a name typed quickly is no longer split in two when the machine is
+  slow to redraw between letters.
 - A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
 - The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security
+- A virtual machine's guest can no longer hang the computer with debug or
+  alignment check exceptions that raise each other without end
+  (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are
+  affected on AMD processors: run only guests you trust there.
 - The HTTP request parser (`libc/http`, used by the web admin panel)
   refuses a request with several Content-Length headers that differ
   (RFC 9112 section 6.3), found by the security watch of 2026-12-21.
@@ -199,7 +252,7 @@ Settings. Experimental: try it in a virtual machine.
   cannot answer, the incident goes to the next agent of the task, which may
   be a service, under that agent's notice. A report too long for the model's
   context is cut at its end.
-- Virtual machines app and manager (V5, ADR-0015): `vmmd`
+- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked
   "start with FoddiOS" at boot. The Virtual machines app (English and

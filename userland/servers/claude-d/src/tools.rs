@@ -31,7 +31,7 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"name_device","description":"Gives a device of the user's home network the name the user chose (shown in Settings and in the network map), or removes its name when the name is empty. The device is given by its IPv4 address or its MAC address, as network_devices lists them.","input_schema":{"type":"object","properties":{"device":{"type":"string","description":"IPv4 address (e.g. 192.168.1.20) or MAC address (aa:bb:cc:dd:ee:ff)"},"name":{"type":"string","description":"The new name, at most 40 characters; empty to remove the name"}},"required":["device","name"]}},"#,
     r#"{"name":"network_devices","description":"Lists the devices FoddiOS found on the user's home network (only when the user allowed network discovery in Settings): IPv4 address, MAC address, the card's maker when known, and when each was last seen; then the Security Center's probe of common ports: open ports, service banners and risks such as an open Telnet or an old camera web server.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"ask_local_model","description":"Hands a simple piece of work (a summary, a translation, extracting facts, a first draft) to a small language model on the user's own computer, when the user set one up. It is free, slow (up to minutes) and less able than you: check what it returns, and do harder work yourself. With path the model reads that text file itself and you get only its answer, so use it when the user does not want the file's content to leave the computer. The model knows nothing of this conversation.","input_schema":{"type":"object","properties":{"instructions":{"type":"string","description":"The complete task, in the language the answer should have"},"path":{"type":"string","description":"A text file on the user's disk to work on (optional)"}},"required":["instructions"]}},"#,
-    r#"{"name":"backup_status","description":"Reads the state of FoddiOS's backups: whether a backup plan is set up, its destinations by kind (folder with its volume, WebDAV, S3, SMB; no addresses) with how each did in the last run, when the last run ended and how it went, and the newest versions kept (reading the versions contacts the backup storage). It cannot change, run or restore backups: the user does that in Settings > Backup.","input_schema":{"type":"object","properties":{}}},"#,
+    r#"{"name":"backup_status","description":"Reads the state of FoddiOS's backups: whether a backup plan is set up, its destinations by kind (folder with its volume, WebDAV, S3, SMB, Dropbox, Google Drive, OneDrive; no addresses) with how each did in the last run, when the last run ended and how it went, and the newest versions kept (reading the versions contacts the backup storage). It cannot change, run or restore backups: the user does that in Settings > Backup.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"security_status","description":"Reads FoddiOS's Security Center: the file scanner's findings (known malicious files moved to the quarantine, disguised programs, scripts in downloads folders), the quarantine, the firewall's open ports and signs of intrusion such as port scans.","input_schema":{"type":"object","properties":{}}},"#,
     r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
 );
@@ -91,14 +91,14 @@ const HEALTH_BUF: u64 = 0x3000_0000;
 static mut HEALTH: Option<&'static mut [u8]> = None;
 
 /// The buffer shared with healthd (attached the first time).
-pub fn health_buffer() -> Result<&'static [u8], i64> {
+pub fn health_buffer() -> Result<&'static mut [u8], i64> {
     // SAFETY: one thread; HEALTH is only used here, and callers read the
     // buffer between calls to healthd only.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(HEALTH) };
     if slot.is_none() {
         *slot = Some(libfoddi::health::attach(HEALTHD, HEALTH_BUF).map_err(|_| EIO)?);
     }
-    slot.as_deref().ok_or(EIO)
+    slot.as_deref_mut().ok_or(EIO)
 }
 
 /// Copies healthd's report into `out` (attaching a buffer the first time).
@@ -223,22 +223,17 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
         return Ok(());
     }
     let _ = writeln!(out, "home network map: {n} device(s)");
-    let mut names = [0u8; 2048];
-    let len = match disk.open(foddi_lan::names::PATH) {
-        Ok(f) => {
-            let len = disk.read(&f, 0, &mut names).unwrap_or(0);
-            disk.close(f);
-            len
-        }
-        Err(_) => 0,
-    };
-    let names = core::str::from_utf8(&names[..len]).unwrap_or("");
+    let (mut names, mut groups) = ([0u8; 4096], [0u8; 4096]);
+    let n = disk.read_file(foddi_lan::names::PATH, &mut names).unwrap_or(0);
+    let names = core::str::from_utf8(&names[..n]).unwrap_or("");
+    let n = disk.read_file(foddi_lan::names::GROUPS_PATH, &mut groups).unwrap_or(0);
+    let groups = core::str::from_utf8(&groups[..n]).unwrap_or("");
     for r in records.chunks_exact(foddi_lan::RECORD_SIZE) {
         let Some((d, ago)) = foddi_lan::Device::decode(r) else { continue };
         let m = d.mac;
-        let _ = writeln!(
+        let _ = write!(
             out,
-            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}{}{}{} (seen {ago} s ago)",
+            "{} {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x} {}",
             libfoddi::net::Ipv4(d.ip),
             m[0],
             m[1],
@@ -247,10 +242,14 @@ fn network_devices(disk: &mut Mount, out: &mut Out) -> Result<(), i64> {
             m[4],
             m[5],
             foddi_lan::vendor(m).unwrap_or("unknown maker"),
-            if foddi_lan::names::lookup(names, m).is_some() { ", named '" } else { "" },
-            foddi_lan::names::lookup(names, m).unwrap_or(""),
-            if foddi_lan::names::lookup(names, m).is_some() { "'" } else { "" },
         );
+        if let Some(name) = foddi_lan::names::lookup(names, m) {
+            let _ = write!(out, ", named '{name}'");
+        }
+        if let Some(group) = foddi_lan::names::lookup(groups, m) {
+            let _ = write!(out, ", in the group '{group}'");
+        }
+        let _ = writeln!(out, " (seen {ago} s ago)");
     }
     // The Security Center's port probes (A5 step 2): open ports, banners
     // and risks of each device, written after every pass.
@@ -321,6 +320,13 @@ fn name_device(disk: &mut Mount, device: &str, name: &str, out: &mut Out) -> Res
         write!(out, "named '{}'", name.trim())
     };
     Ok(())
+}
+
+/// Whether the user chose Italian (`lang=it` in the profile the shell saves).
+pub fn italian(disk: &mut Mount) -> bool {
+    let mut buf = [0u8; 128];
+    let n = disk.read_file("FoddiOS/profile", &mut buf).unwrap_or(0);
+    core::str::from_utf8(&buf[..n]).unwrap_or("").lines().any(|l| l.trim() == "lang=it")
 }
 
 /// The user's name from the shell's profile, for [`redact`].
@@ -415,7 +421,7 @@ pub fn system_events(
         let line = &out.buf[i..j];
         let text = core::str::from_utf8(line).unwrap_or("");
         let severe = foddi_events::journal_severity(text).is_some_and(|s| s >= min)
-            || text.contains(" notice eventd: boot");
+            || foddi_events::is_boot_mark(text);
         let matches = contains.is_empty()
             || line.windows(contains.len()).any(|w| w.eq_ignore_ascii_case(contains.as_bytes()));
         let len = line.len();

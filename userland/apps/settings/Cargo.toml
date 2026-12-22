@@ -14,6 +14,7 @@ foddi-gfx = { path = "../../../libc/gfx" }
 foddi-locale = { path = "../../../libc/locale" }
 foddi-lan = { path = "../../../libc/lan" }
 foddi-agents = { path = "../../../libc/agents" }
+foddi-qr = { path = "../../../libc/qr" }
 foddi-scan = { path = "../../../libc/scan" }
 foddi-crypto = { path = "../../../libc/crypto" }
 foddi-nvgpu = { path = "../../../libc/nvgpu" }

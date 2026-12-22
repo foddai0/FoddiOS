@@ -11,7 +11,7 @@ use libfoddi::syscall::{EEXIST, EIO, ENOENT};
 use crate::RESULT;
 use crate::tools::{self, Out};
 
-const REPORTS_DIR: &str = "FoddiOS/reports";
+const REPORTS_DIR: &str = foddi_health::report::DIR;
 
 /// Adds the health monitor's report to a question.
 pub fn put_health(q: &mut Out, scratch: &mut [u8]) {
@@ -62,7 +62,7 @@ pub fn has_ipv4(line: &str) -> bool {
     })
 }
 
-/// Masks MAC addresses and removes the user's name and personal paths
+/// Masks MAC addresses and removes IP addresses, the user's name and personal paths
 /// from the first `len` bytes of a question: none of it leaves the
 /// computer.
 pub fn redact(
@@ -73,7 +73,7 @@ pub fn redact(
 ) -> Result<&'static str, i64> {
     let user = tools::user_name(disk);
     let text = core::str::from_utf8(&question[..len]).map_err(|_| EIO)?;
-    let n = foddi_events::redact::redact(text, user.as_str(), scratch);
+    let n = foddi_events::redact::redact_addresses(text, user.as_str(), scratch);
     question[..n].copy_from_slice(&scratch[..n]);
     core::str::from_utf8(&question[..n]).map_err(|_| EIO)
 }

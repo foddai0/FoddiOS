@@ -88,12 +88,14 @@ of `w` pixels) plus a layer and flags:
 - `FLAG_ALL_KEYS` (`1 << 12`): the surface also gets the keys that have no
   key code (F1, F3 to F12, Insert...), with code 0 and their `position`.
   The Virtual machines app uses it for a machine's screen;
-- `FLAG_FOCUS` (`1 << 13`): a popup that takes the keyboard focus when it
+- `FLAG_NO_FOCUS` (`1 << 13`): showing the surface does not give it the
+  keyboard (notification cards);
+- `FLAG_FOCUS` (`1 << 14`): a popup that takes the keyboard focus when it
   is shown.
 
 Clicking a normal-layer surface raises it and gives it the keyboard focus;
-showing a surface does the same (except background surfaces and popups
-without `FLAG_FOCUS`).
+showing a surface does the same (except background surfaces, popups
+without `FLAG_FOCUS` and `FLAG_NO_FOCUS` surfaces).
 
 ## Title bar buttons
 

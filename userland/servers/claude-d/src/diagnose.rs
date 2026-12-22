@@ -53,7 +53,7 @@ const REQUEST: Request = Request {
     cache: false,
 };
 
-const FAMILY_NAMES: [&str; foddi_health::FAMILIES.len()] = foddi_health::FAMILIES;
+const FAMILY_NAMES: [&str; foddi_health::INCIDENTS.len()] = foddi_health::INCIDENTS;
 
 /// The incident being diagnosed.
 struct Current {
@@ -194,6 +194,9 @@ fn question(disk: &mut Mount, incident: &str) -> Result<&'static str, i64> {
         unsafe { (&mut *core::ptr::addr_of_mut!(TURNS), &mut *core::ptr::addr_of_mut!(RESULT)) };
     let mut q = Out { buf: turns, len: 0 };
     let _ = writeln!(q, "Incident found by the health monitor:\n{incident}\n");
+    if tools::italian(disk) {
+        let _ = writeln!(q, "Write the explanation in Italian.\n");
+    }
     report::put_health(&mut q, result);
     report::put_events(disk, &mut q, result, EVENTS_MAX, |_| false);
     let n = q.len;

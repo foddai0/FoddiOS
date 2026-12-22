@@ -1308,6 +1308,12 @@ impl<'a> Desktop<'a> {
         if let Some(h) = &mut self.health {
             h.check(d, self.fonts, self.lang);
         }
+        // healthd signals the same bit for its automatic fixes (ADR-0061).
+        if let Some(n) = &mut self.notices
+            && n.check_fixes(d, self.fonts, self.lang, crate::HEALTH)
+        {
+            self.draw_bar(d);
+        }
     }
 
     /// A click on the health card's buttons.
@@ -1345,11 +1351,15 @@ impl<'a> Desktop<'a> {
             if click.is_some() {
                 self.draw_bar(d);
             }
-            if let Some(Click::OpenSettings) = click
+            if let Some(Click::OpenSettings | Click::OpenHistory) = click
                 && let Some(i) = APPS.iter().position(|a| a.program == "settings")
             {
                 self.set_menu(d, false);
+                if let Some(Click::OpenHistory) = click {
+                    self.settings_page = SETTINGS_PAGE_HISTORY;
+                }
                 self.open_app(d, i);
+                self.settings_page = 0;
             }
         }
         true
@@ -1449,7 +1459,8 @@ impl<'a> Desktop<'a> {
     fn check_online(&mut self) {
         if self.net.is_none() {
             self.net_badge += 1;
-            self.net = ipc::cap_mint(crate::NET, rights::SEND, self.net_badge)
+            let look = libfoddi::net::BADGE_LOOK | self.net_badge;
+            self.net = ipc::cap_mint(crate::NET, rights::SEND, look)
                 .and_then(|h| libfoddi::net::Net::connect(h, NET_BUF))
                 .map_err(|e| println!("shell: no network state: error {e}"))
                 .ok();
@@ -1847,8 +1858,11 @@ impl<'a> Desktop<'a> {
             Service::Monitor => {
                 // Without either capability the Task Manager still lists
                 // processes; its network and disk graphs say "not available".
+                // Look-only (SEC8): netd answers it only for the counters
+                // and the status.
                 self.net_badge += 1;
-                net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge)
+                let look = libfoddi::net::BADGE_LOOK | self.net_badge;
+                net_cap = ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, look)
                     .inspect_err(|e| println!("shell: no network capability for taskmgr: {e}"))
                     .ok();
                 // GRANT too: spawning passes only capabilities that have it.
@@ -2544,8 +2558,10 @@ const NET_BUF: u64 = 0x1780_0000;
 
 /// Settings' start page for Date & time (start argument 0, bits 24-31).
 const SETTINGS_PAGE_TIME: u64 = 1;
+/// Settings opens at System > Health > History (a notice of a fix, ADR-0061).
+const SETTINGS_PAGE_HISTORY: u64 = 2;
 /// The same for Sound.
-const SETTINGS_PAGE_SOUND: u64 = 2;
+const SETTINGS_PAGE_SOUND: u64 = 3;
 
 /// How many tray buttons sound adds: the volume, and the sign that a
 /// program records.
