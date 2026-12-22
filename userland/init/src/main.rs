@@ -279,6 +279,9 @@ fn main() -> i32 {
     // authd's endpoint (ADR-0096): the shell signs the user in, claude-d
     // gets the key that seals the saved API keys.
     let authd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let authd_backup =
+        ipc::cap_mint(authd_ep, rights::SEND | rights::GRANT, libfoddi::auth::BADGE_BACKUP)
+            .expect("init: mint");
     let authd_claude =
         ipc::cap_mint(authd_ep, rights::SEND | rights::GRANT, libfoddi::auth::BADGE_CLAUDE)
             .expect("init: mint");
@@ -701,6 +704,7 @@ fn main() -> i32 {
                 Grant::only(vfs_ep, rights::SEND),
                 Grant::only(backupd_ep, rights::RECV),
                 Grant::all(backupd_net),
+                Grant::only(authd_backup, rights::SEND),
             ],
             [u64::from(net_test), 0, 0, 0],
             true,

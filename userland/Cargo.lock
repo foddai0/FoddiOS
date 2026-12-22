@@ -41,6 +41,7 @@ name = "backupd"
 version = "0.1.0"
 dependencies = [
  "foddi-backup",
+ "foddi-crypto",
  "foddi-locale",
  "foddi-tls",
  "libfoddi",

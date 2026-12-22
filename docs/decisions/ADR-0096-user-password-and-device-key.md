@@ -15,10 +15,10 @@ screens was lost at every start.
 
 ### One device key, opened by the password
 - One random 32-byte **device key** seals the keys of Claude and the
-  other AI services and the apps' secrets (`backupd` still has a key of its
-  own, backlog SEC5b). The new
+  other AI services, the backup passphrase and credentials, and the apps'
+  secrets. The new
   service `authd` is the only one that reads or writes it. Services that
-  seal files with it (`claude-d`, later `backupd`) ask `authd` for it over a
+  seal files with it (`claude-d`, `backupd`) ask `authd` for it over a
   capability with their own badge (`docs/abi/auth.md`).
 - **Without a password** the key is in `FoddiOS/device-key`, as before, and
   what ADR-0064 says about that still holds.
@@ -78,15 +78,18 @@ the arrangement of the screens in `FoddiOS/screens`; the shell puts it back
 at the start, and when screens of the same number and sizes come back.
 
 ## What this does not protect
-The interface says the first point before the password is set; the README
-adds the backup credentials; the rest is documented here.
+The interface says the first point before the password is set; the rest is
+documented here.
 
 - **Files are not encrypted.** Whoever holds the disk can read documents,
   the profile and the logs. Encrypting the disk is separate work.
-- **The backup passphrase and credentials** (passwords, keys, cloud sign-in
-  tokens) in `FoddiOS/backup/` are still sealed with a key of their own on
-  the same disk, until backlog SEC5b. Whoever has the disk can open the
-  backups.
+- **The backup credentials' old key.** Before SEC5b `backupd` sealed the
+  passphrase and the credentials (passwords, keys, cloud sign-in tokens) in
+  `FoddiOS/backup/` with a key of its own beside them. At the first start,
+  or sign-in, that gives it the device key it seals them again with that and
+  overwrites and removes the old key. What the next points say about flash
+  disks and old copies holds for these files too: a passphrase or token that
+  matters should be replaced if the disk leaves the user's hands.
 - **Somebody who can change the disk** can delete `user-keys`: FoddiOS then
   starts without a password. The secrets stay closed, since their key is
   gone with the file. The same happens when the file is damaged beyond
@@ -127,8 +130,11 @@ adds the backup credentials; the rest is documented here.
 ## Consequences
 - `claude-d` starts without a key when there is a password and loads it at
   the sign-in; background work with Claude waits until then.
-- Scheduled backups that need a secret will wait for the first sign-in too,
-  once `backupd` uses `authd` (backlog SEC5b).
+- `backupd` waits for the first sign-in too: until then no backup runs. One
+  that was due in the meantime runs within a minute of the sign-in. A
+  computer that restarts at night and that nobody signs in to makes no
+  backups; the Backup page says so before a backup is set up.
 - `make test-accounts` goes through it on two screens: the password from the
   setup, the lock after a minute, a wrong password, a wrong recovery code,
-  the test key and the password not readable anywhere in the disk image.
+  the test key, the password and the backup passphrase not readable anywhere
+  in the disk image, a scheduled backup that waits for the sign-in.

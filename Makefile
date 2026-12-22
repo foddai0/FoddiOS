@@ -2126,14 +2126,21 @@ test-nics:
 # password and a wrong recovery code, and lets the right password in.
 # Nothing on the disk may show the key or the password. Second boot: the
 # key stays closed until the password is typed, the screens are where they
-# were left, and Settings removes the password.
+# were left, a scheduled backup set up in the first boot runs only after the
+# sign-in (backupd gets the key that opens its passphrase from authd, SEC5b),
+# and Settings removes the password.
 ACCOUNT_KEYS := $(shell od -An -N6 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
+# Clears the destination that Settings > Backup suggests (19 letters).
+ACCOUNT_ERASE = backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace \
+  backspace backspace backspace backspace backspace backspace backspace backspace backspace
 ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 dump@0:build/screen-account-password.ppm \
   a b c ret a b c ret wait:1 backspace backspace backspace tab backspace backspace backspace \
   $(ACCOUNT_KEYS) ret $(ACCOUNT_KEYS) ret until:shell:_setup_page_Code wait:0.5 ret until:shell:_setup_page_Claude wait:0.5 ret \
   until:claude:_ready wait:1 f o d d i o s minus t e s t minus k e y minus n o t minus r e a l ret until:claude:_key_accepted wait:1 \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:457,446 press release until:settings:_page_displays wait:1 \
   move:-3000,-2000 move:732,286 press move:-157,98 release until:settings:_screen_arrangement_saved wait:1 \
+  move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 tab $(ACCOUNT_ERASE) shift-7 d i s k shift-7 shift-b a k \
+  tab tab $(BACKUP_TEST_KEYS) dump@0:build/screen-account-backup.ppm ret until:settings:_backup:_set_up_to wait:1 ret wait:1 \
   move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 dump@0:build/screen-account-settings.ppm \
   move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 tab wait:62 until:shell:_locked,_password_needed \
   wait:1 dump@0:build/screen-account-lock.ppm dump@1:build/screen-account-lock-2.ppm a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password \
@@ -2142,6 +2149,7 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
   esc until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_signed_in_as wait:1 dump@0:build/screen-account-back.ppm
 ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
   until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
+  seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
   $(ACCOUNT_KEYS) move:-3000,-2000 move:695,387 press release until:settings:_accounts:_password_removed wait:1 dump@0:build/screen-account-removed.ppm
 
@@ -2155,21 +2163,28 @@ test-accounts: $(DISK)
 	QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT_SCRIPT)" \
 	  tools/qemu-test.sh build/test/account1.iso bios timeout "authd: ready, no password" "shell: keyboard layout it" \
-	    "shell: folders ready in Users/Valerio" "authd: password set, the device key is encrypted with it" "claude-d: key saved" \
+	    "shell: folders ready in Users/Valerio" "backupd: new backup made in /disk/Bak" "authd: password set, the device key is encrypted with it" "claude-d: key saved" \
 	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "shell: no input for " "display: screens locked" \
 	    "authd: wrong password" "eventd: security event: sign-in (authd)" "authd: wrong recovery code" "authd: password accepted" \
 	    "display: screens unlocked" "shell: signed in as 'Valerio'" || exit 1; \
 	python3 tools/check-screen.py build/screen-account-lock-2.ppm 100,100=000000 640,400=000000 1200,700=000000 || exit 1; \
-	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' '); do \
+	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' ') $$(echo $(BACKUP_TEST_KEYS) | tr -d ' '); do \
 	  if grep -aq "$$word" build/disk-account.img; then echo "a secret is readable on the disk"; exit 1; fi; \
 	done; \
 	mtype -i build/disk-account.img ::/FoddiOS/user-keys | head -c 4 | grep -q FUK1 || exit 1; \
 	mdir -i build/disk-account.img ::/FoddiOS/agent-keys.bin ::/Users/Valerio/Desktop ::/Users/Valerio/Documents >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null 2>&1; then echo "the device key is on the disk"; exit 1; fi; \
+	mtype -i build/disk-account.img ::/FoddiOS/backup/passphrase | head -c 4 | grep -qx FBS1 || { echo "the backup passphrase is not sealed"; exit 1; }; \
+	if mdir -i build/disk-account.img ::/FoddiOS/backup/device-key >/dev/null 2>&1; then echo "backupd keeps a key of its own"; exit 1; fi; \
+	mtype -i build/disk-account.img ::/FoddiOS/backup/plan | sed -e 's/^schedule .*/schedule hourly 1/' -e 's|^source .*|source /disk/Users|' > build/account-plan; \
+	grep -qx "source /disk/Users" build/account-plan && grep -qx "schedule hourly 1" build/account-plan || exit 1; \
+	mcopy -o -i build/disk-account.img build/account-plan ::/FoddiOS/backup/plan; \
 	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT2_SCRIPT)" \
 	  tools/qemu-test.sh build/test/account2.iso bios timeout "authd: ready, waiting for the password" "shell: screens arranged as saved" \
 	    "shell: locked, password needed" "authd: wrong password" "authd: password accepted" "claude-d: the user signed in, key opened" \
+	    "backupd: ready, plan 'System' with 1 destination(s), waiting for the user to sign in" "backupd: the user signed in, the plan can run" \
+	    "backupd: scheduled run" "backupd: backup done" \
 	    "authd: password removed" "settings: accounts: password removed" || exit 1; \
 	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
@@ -2180,7 +2195,8 @@ test-accounts: $(DISK)
 # plan and a backup. For the second boot the saved token is replaced by a
 # wrong one, as if the user had taken the access back: the backup fails and
 # the page offers to sign in again, after which it works. That token is in
-# plain text, as builds before the sealed files kept it: backupd seals it.
+# plain text, as builds before the sealed files kept it: backupd seals it,
+# and removes the key of its own that later builds had.
 # The card about the failed backup is up when Enter is pressed: it must not
 # take the keyboard from Settings. Last, Forget closes the access at the stand-in and removes every secret.
 CLOUD_OPEN = app:settings until:settings:_ready wait:1 move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1
@@ -2213,8 +2229,9 @@ test-backup-cloud:
 	  mtype -i $$img ::/FoddiOS/backup/plan | grep -qx "destination gdrive FoddiOS-Backup" || exit 1; \
 	  for f in passphrase secrets; do mtype -i $$img ::/FoddiOS/backup/$$f | head -c 4 | grep -qx FBS1 || { echo "FAIL: $$f is not sealed"; exit 1; }; done; \
 	  printf '1 wrong\n' | mcopy -o -i $$img - ::/FoddiOS/backup/secrets; \
+	  head -c 32 /dev/urandom | mcopy -i $$img - ::/FoddiOS/backup/device-key; \
 	  QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=3 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CLOUD_AGAIN_SCRIPT)" \
-	    tools/qemu-test.sh build/test/cloudagain.iso $$fw timeout "backupd: FoddiOS/backup/secrets was plain text and is now encrypted" "backupd: ready, plan 'System' with 1 destination(s)" \
+	    tools/qemu-test.sh build/test/cloudagain.iso $$fw timeout "backupd: FoddiOS/backup/secrets was plain text and is now encrypted" "backupd: its own key is not needed any more and is removed" "backupd: ready, plan 'System' with 1 destination(s)" \
 	      "backupd: destination 1 (gdrive) cannot be reached: SignIn" "settings: backup: run failed" "backupd: signed in to gdrive" \
 	      "settings: backup: done" "settings: backup: 1 destination(s), 2 snapshot(s)" "backupd: plan forgotten" "backupd: access to gdrive closed" "settings: backup: forget done" || exit 1; \
 	  mtype -i $$img ::/FoddiOS/backup/state | grep -q "result=0 .*signin=0" || exit 1; \

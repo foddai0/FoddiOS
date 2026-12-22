@@ -14,8 +14,13 @@
 //!              signin=<destinations that need a new sign-in>
 //! secrets      passwords, secret keys and tokens of the network
 //!              destinations (sealed)
-//! device-key   32 random bytes that open the sealed files
 //! ```
+//!
+//! The sealed files open with the computer's device key, which `authd`
+//! gives (ADR-0096): with a password, only after the user has signed in.
+//! Until then nothing runs. Earlier versions had a key of their own in
+//! `device-key`; files sealed with it are moved to the computer's key and
+//! it is removed.
 //!
 //! Destinations: folders on FoddiOS volumes (a USB disk, a second disk),
 //! WebDAV and S3-compatible storage over HTTPS. In a plan a network
@@ -29,7 +34,7 @@
 //! (`cloud`), and the account's refresh token is the secret.
 //!
 //! Protocol: `libfoddi::backup`. Capabilities: 0 = vfs (SEND), 1 = its
-//! endpoint (RECV), 2 = netd (SEND).
+//! endpoint (RECV), 2 = netd (SEND), 3 = `authd` (SEND, for the device key).
 
 #![no_std]
 #![no_main]
@@ -52,16 +57,17 @@ use foddi_backup::keys::DEFAULT_ITERATIONS;
 use foddi_backup::plan::{DestKind, DestOutcome, Destination, Plan};
 use foddi_backup::repo::{BackupOptions, KeyCache, Repository};
 use foddi_backup::s3::S3;
-use foddi_backup::sealed;
+use foddi_backup::sealed::{self, Under};
 use foddi_backup::smb::Smb;
 use foddi_backup::store::Store;
 use foddi_backup::webdav::WebDav;
 use foddi_backup::{Error, Rng};
+use libfoddi::auth;
 use libfoddi::backup::*;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::println;
-use libfoddi::syscall::{self, EACCES, EINVAL, EIO, ENOENT, EPERM};
+use libfoddi::syscall::{self, EACCES, EAGAIN, EINVAL, EIO, ENOENT, EPERM};
 use net::Https;
 use vfs::{Files, FolderStore};
 
@@ -70,6 +76,7 @@ libfoddi::entry!(main);
 const VFS: Handle = 0;
 const ENDPOINT: Handle = 1;
 const NETD: Handle = 2;
+const AUTHD: Handle = 3;
 
 const DISK_BUF: u64 = 0x1000_0000;
 /// Where a request's text object is mapped while it is served.
@@ -82,14 +89,19 @@ const FILES_BASE: u64 = 0x3000_0000;
 const DIR: &str = "FoddiOS/backup";
 const PLAN: &str = "FoddiOS/backup/plan";
 const PASSPHRASE: &str = "FoddiOS/backup/passphrase";
-/// The key of the two files above and below (`foddi_backup::sealed`).
-const DEVICE_KEY: &str = "FoddiOS/backup/device-key";
+/// The key of the sealed files in versions before they used `authd`'s.
+const OLD_KEY: &str = "FoddiOS/backup/device-key";
 const STATE: &str = "FoddiOS/backup/state";
 /// The network destinations' passwords and secret keys, one per line:
 /// `<destination number> <secret>`.
 const SECRETS: &str = "FoddiOS/backup/secrets";
 
 const TEST_MARK: &str = "backup-test-server";
+
+/// Notifications: the schedule's timer, and `authd`'s word that the user has
+/// signed in.
+const TICK: u64 = 1 << 0;
+const SIGNED_IN: u64 = 1 << 1;
 
 /// The schedule is looked at once a minute.
 const TICK_MS: u64 = 60_000;
@@ -124,6 +136,8 @@ struct Backupd {
     disk: Option<Mount>,
     plan: Option<Plan>,
     passphrase: Option<String>,
+    /// The passphrase and the secrets wait for the user to sign in.
+    locked: bool,
     /// Secrets of the network destinations, by destination number.
     secrets: Vec<(usize, String)>,
     /// The keys of the plan's repository, so the passphrase is stretched
@@ -314,15 +328,6 @@ impl Backupd {
                 Err(e) => println!("backupd: plan line {}: {}", e.line, e.what),
             }
         }
-        self.passphrase = self.read_sealed(PASSPHRASE);
-        if let Some(mut t) = self.read_sealed(SECRETS) {
-            self.secrets = parse_secrets(&t);
-            cloud::wipe(&mut t);
-        }
-        let Some(m) = self.disk.as_mut() else { return };
-        if let Some(p) = self.plan.as_ref() {
-            self.sessions = Sessions::new(p, &self.secrets);
-        }
         if let Some(text) = read_text(m, STATE) {
             for item in text.split_whitespace() {
                 match item.split_once('=') {
@@ -337,51 +342,99 @@ impl Backupd {
         }
     }
 
-    /// The key that seals the passphrase and the secrets: read from the
-    /// disk, or made and saved now when `make` is set.
-    fn device_key(&mut self, make: bool) -> Result<[u8; 32], i64> {
-        let m = self.disk.as_mut().ok_or(ENOENT)?;
-        let mut key = [0u8; 32];
-        if let Some(mut saved) = read_bytes(m, DEVICE_KEY)
-            && saved.len() == key.len()
-        {
-            key.copy_from_slice(&saved);
-            saved.fill(0);
-        } else if make {
-            syscall::random(&mut key);
-            self.save(DEVICE_KEY, &key)?;
-        } else {
-            return Err(ENOENT);
+    /// Reads the passphrase and the destinations' secrets, or notes that
+    /// they wait for the user to sign in.
+    fn load_secrets(&mut self) {
+        if self.disk.is_none() {
+            return;
         }
-        Ok(key)
+        let mut key = match auth::device_key(AUTHD) {
+            Ok(k) => k,
+            Err(e) => {
+                self.locked = e == EAGAIN;
+                if !self.locked {
+                    println!("backupd: no device key: error {e}");
+                }
+                return;
+            }
+        };
+        self.locked = false;
+        self.passphrase = self.read_sealed(&key, PASSPHRASE);
+        if let Some(mut t) = self.read_sealed(&key, SECRETS) {
+            self.secrets = parse_secrets(&t);
+            cloud::wipe(&mut t);
+        }
+        // Only when nothing needs the old key any more.
+        if self.sealed_with(&key, PASSPHRASE) && self.sealed_with(&key, SECRETS) {
+            if let Some(mut old) = self.old_key() {
+                foddi_crypto::wipe(&mut old);
+                println!("backupd: its own key is not needed any more and is removed");
+            }
+            self.remove_file(OLD_KEY);
+        }
+        foddi_crypto::wipe(&mut key);
+        if let Some(p) = self.plan.as_ref() {
+            self.sessions = Sessions::new(p, &self.secrets);
+        }
     }
 
-    /// Reads a sealed file. One in plain text, from before the files were
-    /// sealed, is sealed now.
-    fn read_sealed(&mut self, path: &str) -> Option<String> {
-        let mut bytes = read_bytes(self.disk.as_mut()?, path)?;
-        if sealed::is_sealed(&bytes) {
-            let text = self.device_key(false).ok().and_then(|k| sealed::open(&k, path, &bytes));
-            if text.is_none() {
-                println!("backupd: {path} cannot be opened: set the backup up again");
-            }
-            return text;
+    /// Whether the file `path` opens with `key`, or is not there.
+    fn sealed_with(&mut self, key: &[u8; 32], path: &str) -> bool {
+        let Some(m) = self.disk.as_mut() else { return false };
+        match m.open(path) {
+            Ok(f) => m.close(f),
+            Err(e) => return e == ENOENT,
         }
-        let text = core::str::from_utf8(&bytes).ok().map(|t| t.trim_end_matches('\n').to_string());
-        bytes.fill(0);
-        let text = text.filter(|t| !t.is_empty())?;
-        match self.save_sealed(path, &text) {
-            Ok(()) => println!("backupd: {path} was plain text and is now encrypted"),
-            Err(e) => println!("backupd: cannot encrypt {path}: error {e}"),
+        let Some(mut text) = read_bytes(m, path).and_then(|b| sealed::open(key, path, &b)) else {
+            return false;
+        };
+        cloud::wipe(&mut text);
+        true
+    }
+
+    /// The key that sealed the files in earlier versions.
+    fn old_key(&mut self) -> Option<[u8; 32]> {
+        let mut saved = read_bytes(self.disk.as_mut()?, OLD_KEY)?;
+        let key = saved.as_slice().try_into().ok();
+        foddi_crypto::wipe(&mut saved);
+        key
+    }
+
+    /// Reads a sealed file. One in plain text or under the old key, from
+    /// earlier versions, is sealed with `key` now.
+    fn read_sealed(&mut self, key: &[u8; 32], path: &str) -> Option<String> {
+        let mut bytes = read_bytes(self.disk.as_mut()?, path)?;
+        let mut old = self.old_key();
+        let found = sealed::open_any(key, old.as_ref(), path, &bytes);
+        if let Some(k) = old.as_mut() {
+            foddi_crypto::wipe(k);
+        }
+        let was = match found {
+            Some((_, Under::Key)) => None,
+            Some((_, Under::OldKey)) => Some("under its own key"),
+            Some((_, Under::Nothing)) => Some("plain text"),
+            None if bytes.is_empty() => return None,
+            None => {
+                println!("backupd: {path} cannot be opened: set the backup up again");
+                return None;
+            }
+        };
+        foddi_crypto::wipe(&mut bytes);
+        let (text, _) = found?;
+        if let Some(was) = was {
+            match self.save_sealed(path, &text) {
+                Ok(()) => println!("backupd: {path} was {was} and is now encrypted"),
+                Err(e) => println!("backupd: cannot encrypt {path}: error {e}"),
+            }
         }
         Some(text)
     }
 
     /// Saves `text` sealed, over what was there.
     fn save_sealed(&mut self, path: &str, text: &str) -> Result<(), i64> {
-        let mut key = self.device_key(true)?;
+        let mut key = auth::device_key(AUTHD)?;
         let file = sealed::seal(&key, path, text, &mut KernelRng);
-        key.fill(0);
+        foddi_crypto::wipe(&mut key);
         if let Some(m) = self.disk.as_mut() {
             wipe_file(m, path);
         }
@@ -478,6 +531,10 @@ impl Backupd {
         if pass.len() < 8 {
             return Err(EINVAL);
         }
+        // Before anything is made: the passphrase could not be kept.
+        if self.locked {
+            return Err(EAGAIN);
+        }
         // `secret <n> <value>` lines carry the network destinations'
         // passwords; they are kept apart from the plan.
         let mut secrets = Vec::new();
@@ -557,6 +614,9 @@ impl Backupd {
     }
 
     fn run(&mut self, reply: &mut Message) -> Result<(), i64> {
+        if self.locked {
+            return Err(EAGAIN);
+        }
         let (Some(plan), Some(pass)) = (self.plan.clone(), self.passphrase.clone()) else {
             return Err(ENOENT);
         };
@@ -634,6 +694,9 @@ impl Backupd {
 
     /// A repository on the first destination that can be reached.
     fn open_any(&mut self) -> Result<Repository<AnyStore>, i64> {
+        if self.locked {
+            return Err(EAGAIN);
+        }
         let (Some(plan), Some(pass)) = (self.plan.as_ref(), self.passphrase.as_ref()) else {
             return Err(ENOENT);
         };
@@ -695,7 +758,7 @@ impl Backupd {
 
     fn status(&self, reply: &mut Message) {
         let s = self.state;
-        let state = if self.plan.is_some() && self.passphrase.is_some() {
+        let state = if self.plan.is_some() && (self.passphrase.is_some() || self.locked) {
             STATE_READY
         } else {
             STATE_NO_PLAN
@@ -760,7 +823,7 @@ impl Backupd {
                     cloud::wipe(&mut p);
                 }
                 self.drop_secrets();
-                for path in [PASSPHRASE, DEVICE_KEY, PLAN] {
+                for path in [PASSPHRASE, OLD_KEY, PLAN] {
                     self.remove_file(path);
                 }
                 println!("backupd: plan forgotten");
@@ -790,6 +853,7 @@ fn main() -> i32 {
         disk,
         plan: None,
         passphrase: None,
+        locked: false,
         secrets: Vec::new(),
         keys: KeyCache::default(),
         state: State::default(),
@@ -799,30 +863,45 @@ fn main() -> i32 {
         set_up_at: None,
     };
     b.load();
-    match &b.plan {
-        Some(p) => println!(
-            "backupd: ready, plan '{}' with {} destination(s)",
-            p.name,
-            p.destinations.len()
-        ),
-        None => println!("backupd: ready, no plan"),
-    }
     let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n));
     let Ok(timer) = timer else {
         println!("backupd: cannot set up the timer");
         return 1;
     };
-    let _ = ipc::notify_after(timer, 1, TICK_MS);
+    // Before the secrets are read, so that no sign-in is missed.
+    if let Err(e) = auth::watch(AUTHD, timer, SIGNED_IN) {
+        println!("backupd: no word of the sign-in: error {e}");
+    }
+    b.load_secrets();
+    match &b.plan {
+        Some(p) => println!(
+            "backupd: ready, plan '{}' with {} destination(s){}",
+            p.name,
+            p.destinations.len(),
+            if b.locked { ", waiting for the user to sign in" } else { "" }
+        ),
+        None => println!("backupd: ready, no plan"),
+    }
+    let _ = ipc::notify_after(timer, TICK, TICK_MS);
     let mut msg = Message::new(0);
     loop {
         let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == ipc::NOTIFICATION {
+            if b.locked {
+                b.load_secrets();
+                if !b.locked && b.plan.is_some() {
+                    println!("backupd: the user signed in, the plan can run");
+                }
+            }
+            if msg.data[0] & TICK == 0 {
+                continue;
+            }
             if b.due() {
                 println!("backupd: scheduled run");
                 let mut r = Message::new(0);
                 let _ = b.run(&mut r);
             }
-            let _ = ipc::notify_after(timer, 1, TICK_MS);
+            let _ = ipc::notify_after(timer, TICK, TICK_MS);
             continue;
         }
         let mut reply = Message::new(0);
