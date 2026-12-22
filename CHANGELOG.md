@@ -10,6 +10,7 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Added
 - Network on the Dell PowerEdge R710's built-in ports (ADR-0102): a `bnx2` driver for the Broadcom NetXtreme II BCM5709 (first port, polled) with Broadcom's on-chip firmware, its chip logic tested on the host against a model of the controller; `make test-r710` now boots the installer from a USB stick on a USB 2 controller.
+- Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.
@@ -87,6 +88,10 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- A moving wallpaper stays still while the desktop is on remote screens:
+  every frame of it redrew every remote screen, about 290 KiB a frame on
+  a fast machine, which also made the copy check of `tools/frd-check.py`
+  fail under KVM.
 - Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
   installing next to another system, M37 disks from other computers, M38
   Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
@@ -114,6 +119,23 @@ release moves it under its version when `develop` is merged into `main`.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.
+- The boot tests wait for the Start menu to open before they type an app's
+  name, instead of a fixed half second: on a busy machine the first letters
+  went to the window in use. They also wait up to three minutes, not one,
+  for each line they expect. The R710 test lets the disk settle
+  five seconds before it checks it, and the weather screenshot waits four
+  seconds after the forecast arrives instead of one and a half. The
+  virtual machine snapshot boots, the installed-system boots and the crash
+  test's journal check allow for slow emulated disks, and the registry
+  test program waits up to two minutes for its child process. The test
+  guest of the virtual machine tests tries a ping for 15 seconds, not 5,
+  answers its neighbour for 20 seconds after the neighbour's first ping,
+  and the USB boot may last eight minutes; the Task Manager screenshot
+  waits three seconds after the filter is typed. The shell and healthd
+  log when a call to healthd or the disk takes two seconds or more.
+- `make test-boot` runs in four parts (`test-boot-desktop`, `-devices`,
+  `-health`, `-vms`): as one recipe it had reached the shell's 128 KiB
+  limit for a command, and the local gate now runs the parts side by side.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek

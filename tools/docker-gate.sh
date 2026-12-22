@@ -74,7 +74,7 @@ CHECKOUT='
 '
 
 # The boot test parts: the targets that the commit's `make test` recipe
-# runs after test-host (test-boot once for each firmware), so a part added
+# runs after test-host (each test-boot part once for each firmware), so a part added
 # there is gated here too.
 # The Makefile is read once into a variable: `git show | grep -q` under
 # pipefail fails at random when grep exits before git has written it all.
@@ -83,7 +83,7 @@ PARTS=()
 while read -r target; do
     case "$target" in
         test-host) ;;
-        test-boot) PARTS+=("test-boot TEST_FW=bios" "test-boot TEST_FW=uefi") ;;
+        test-boot | test-boot-*) PARTS+=("$target TEST_FW=bios" "$target TEST_FW=uefi") ;;
         *) PARTS+=("$target") ;;
     esac
 done < <(printf '%s\n' "$MAKEFILE" | sed -n '/^test: /,/^$/p' \
