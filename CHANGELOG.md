@@ -14,9 +14,11 @@ release moves it under its version when `develop` is merged into `main`.
   only. It waits on a parked screen that nobody sees, goes to the
   session's screens when a client signs in, and back when it leaves. The
   machine's own screen keeps showing the server console during a session
-  (no padlock) and its keyboard and mouse never reach the desktop. A
-  machine with no graphics card at all starts the same way instead of
-  starting nothing. `test-r710` boots the server image on the emulated
+  (no padlock) and its keyboard and mouse never reach the desktop (the
+  power button still shuts the machine down). The desktop is not locked
+  between sessions: the next administrator who signs in finds it as it
+  was left. A machine with no graphics card at all starts the same way
+  instead of starting nothing (checked under BIOS; UEFI not yet tried). `test-r710` boots the server image on the emulated
   R710 with nothing attached and signs in from a client;
   `tools/qemu-test.sh` gained `QEMU_NO_SCREEN=1`.
 - FoddiOS Remote Desktop, the Remote app (ADR-0063, day 16): FoddiOS's

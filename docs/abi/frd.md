@@ -372,6 +372,16 @@ administrator (`POST /remote`), which is how a server without a monitor is
 switched on. The server console shows the address while it is on; it takes
 no input, so it has no switch.
 
+### A server's desktop between sessions
+
+On a server (the `server` boot entry, or a machine without a screen)
+the desktop is kept between sessions. Disconnecting does not sign out
+or lock: programs keep running, and the next administrator who signs in
+gets the desktop as it was left, open windows included. Close what
+others should not see before leaving. The machine's keyboard and mouse
+do not reach that desktop; its power button still shuts the machine
+down.
+
 ## Techniques and their sources
 
 ADR-0063's rule: every technique is our own plain engineering, or was
@@ -407,7 +417,8 @@ plainest form meanwhile.
 | The local pointer hidden over the picture, since the server draws its own; modifier keys pressed and released on the other machine to match the modifier state reported with each local key | FoddiOS client (`apps/remote`) | ordinary engineering; sources to be recorded (LEG7) |
 | Per-monitor scale taken from the operating system and sent with the monitor list | Windows client, MONITORS | ordinary engineering; use of a platform API; X11 reports each screen's physical size (1987) |
 | The machine's own screens show a fixed picture and its keyboard and mouse are ignored while the desktop is on remote screens. Plainest form: no key sequence is let through and nothing at the machine ends the session. An administrator can end it from Settings inside the session or from the web panel on another computer; the machine's own keyboard and mouse cannot | display server | ordinary engineering; the behaviour of Windows XP Remote Desktop (2001), whose documentation says the console "locks down" (no display on the machine's monitor, no input from its keyboard and mouse). lawyer: to confirm, and before any way to take the desktop back at the machine (LEG7) |
-| On a server (the `server` boot entry, or a machine with no screen) the desktop exists only for remote sessions: between them it is drawn into memory that nobody sees, and the machine's screen shows a status console that takes no input | display server, init | ordinary engineering; a desktop with no physical screen as in the X virtual framebuffer server (Xvfb, X11R6, 1994) and in Xvnc (1998), where a session's desktop lives in the server's memory and outlasts the viewers |
+| On a server (the `server` boot entry, or a machine with no screen) the desktop exists only for remote sessions: between them it is drawn into memory that nobody sees, and the machine's screen shows a status console that takes no input | display server, init | ordinary engineering; a desktop with no physical screen: the X virtual framebuffer server (Xvfb, new in X11R6, May 1994); a desktop kept in the server's memory that outlasts its viewers: the X-based VNC server (Xvnc; Richardson, Stafford-Fraser, Wood, Hopper, "Virtual Network Computing", IEEE Internet Computing 2(1), 1998); local screen and input: see the row above. lawyer: first pass only (LEG7) |
+| A moving wallpaper held still while the desktop is on remote screens or parked | shell, `OUTPUT_LIST` bit 2 | ordinary engineering; sources to be recorded (LEG7) |
 | A new monitor list during a session: the previous screens stay the desktop until the new ones are committed, then one swap; programs are told the screens changed | MONITORS, display server | ordinary engineering (replace only when the new state is complete); screens resized while programs run, with clients notified, in the X Resize and Rotate Extension (Gettys, Packard, USENIX 2001). lawyer: to confirm (LEG7) |
 | Windows left on a screen that went moved to the primary screen; maximized windows refitted to their screen | display server | ordinary engineering of window systems with several monitors (multi-monitor support of Windows 98, 1998; RandR 2001) |
 | Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the server remembers the sequence number of the clipboard it set; the Windows client the text it put); text from a client leaves the desktop's clipboard with its session | clipboard | the selection model of X11: content converted on request, the INCR mechanism for large content, timestamps naming a selection's ownership (ICCCM, 1988–1989); clipboard text passed between viewer and server in RFB (ClientCutText and ServerCutText, about 1998); delayed rendering of clipboard content in the Windows API (about 1990–1992); a clipboard change counter (GetClipboardSequenceNumber, Windows 2000); not echoing the text just received, and clearing what a session brought, are ordinary engineering. lawyer: first pass only (LEG7) |

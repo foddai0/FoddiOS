@@ -264,7 +264,10 @@ boot entry), or with no framebuffer at all, the desktop is never on the
 machine's own screens. It starts on a *parked screen*, 1024x768 of
 memory that nobody sees; `REMOTE_COMMIT` moves it to the session's
 screens and `REMOTE_END` back to the parked one. The machine's keyboard
-and mouse never reach it. The machine's screens, if any, show what the
+and mouse never reach it (the power button still shuts the machine
+down). Nothing locks or signs out when a session ends: programs keep
+running, and the next administrator who signs in gets the desktop as it
+was left, open windows included. The machine's screens, if any, show what the
 client with badge 5 (`BADGE_CONSOLE`, the server console `srvcon`)
 draws: its `DISPLAY_HELLO` answers with the size of the machine's first
 screen, and its one surface is copied to the top left of each of them
