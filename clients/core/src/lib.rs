@@ -29,9 +29,13 @@ pub use foddi_frd::control::{Screen as Place, bye, result};
 pub use foddi_frd::input::{button, lock};
 pub use picture::{Picture, Rect};
 
-/// What this client reads: palette and compressed tiles, copies.
-pub const FEATURES: u32 =
-    feature::PALETTE | feature::COMPRESSED | feature::COPY | feature::CLIPBOARD_TEXT;
+/// What this client reads: palette and compressed tiles, copies, lossy
+/// tiles (each followed by a lossless one when its picture rests).
+pub const FEATURES: u32 = feature::PALETTE
+    | feature::COMPRESSED
+    | feature::COPY
+    | feature::LOSSY
+    | feature::CLIPBOARD_TEXT;
 
 /// What went wrong; the connection is over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

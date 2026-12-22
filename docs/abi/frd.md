@@ -207,16 +207,65 @@ A part is `encoding: u8`, 3 reserved bytes, `x, y, w, h: u16`, then data:
 | 2 | palette | 0 | `colours: u8` (2–16), the colours, then runs covering the rectangle in row order: one byte `index << 4 \| (length - 1)` for lengths up to 15, and for longer runs `index << 4 \| 15` followed by `u16` length - 16 |
 | 3 | compressed | 1 | the next piece of the screen's DEFLATE stream (RFC 1951, no zlib or gzip wrapper), which decompresses to the raw form of this part. Each screen has one stream per layout: repeats may reach into the 32 KiB the stream produced before this part. A piece is a run of whole blocks, none marked final, ending with an empty stored block (the bytes `00 00 FF FF`), so it ends on a byte boundary and can be read when it arrives. Parts sent in other encodings are not part of the stream |
 | 4 | copy | 2 | `from_x, from_y: u16`: the rectangle's new content is what the screen showed at that place **before this frame** |
-| 5 | lossy | 4 | reserved (ADR-0063, codec layer 4) |
+| 5 | lossy | 4 | `scale: u8` (1–255), one reserved byte (0), then a baseline DCT picture of the rectangle without a file around it (see "Lossy parts") |
 
 Parts with `w` or `h` of 0, or reaching outside the screen, end the
-connection. Raw, palette and compressed parts lie inside one **tile** (tiles are
+connection. Raw, palette, compressed and lossy parts lie inside one **tile** (tiles are
 64 × 64 pixels and start at multiples of 64), so they are at most that
 large; fill and copy parts may be of any size. The server chooses per tile a form the client announced; the
 choice is not part of the protocol. A server sends a tile only if it
 differs from what the client shows, and then only the smallest rectangle
 around the pixels that differ, except in a screen's first frame of a
 layout, which carries every tile whole.
+
+### Lossy parts
+
+A lossy part shows its rectangle approximately. Its data is coded the way
+ITU-T T.81 (1992) describes for the baseline sequential DCT process, with
+that document's example tables, but with nothing of a picture file: no
+markers, no table or frame headers, no byte stuffing.
+
+1. The rectangle is widened to multiples of 16 pixels by repeating its
+   last column and its last row.
+2. Each pixel becomes Y, Cb and Cr (`Y = 0.299 R + 0.587 G + 0.114 B`,
+   `Cb = 128 - 0.168736 R - 0.331264 G + 0.5 B`,
+   `Cr = 128 + 0.5 R - 0.418688 G - 0.081312 B`); Cb and Cr are kept at
+   half the size in both directions, each value the mean of 2 × 2 pixels.
+3. The picture is coded in units of 16 × 16 pixels, row by row, each as
+   four 8 × 8 blocks of Y (top left, top right, bottom left, bottom
+   right), one of Cb and one of Cr.
+4. A block's samples minus 128 go through the forward DCT of T.81 A.3.3
+   and each coefficient is divided, rounding, by its entry of the
+   quantization table: T.81 table K.1 for Y, K.2 for Cb and Cr, each entry
+   multiplied by `scale` / 100, rounded, and kept within 1–255.
+5. The coefficients are coded in the zigzag order of T.81 figure A.6 as in
+   T.81 F.1.2: the first as the difference from the first coefficient of
+   the same component's previous block in this part (0 before the first),
+   the others as runs of zeros and values, with the Huffman tables K.3
+   (DC, Y), K.4 (DC, Cb and Cr), K.5 (AC, Y) and K.6 (AC, Cb and Cr). Bits
+   are written from the most significant bit of each byte; the last byte
+   is filled with 1 bits.
+
+A decoder does the reverse and drops the columns and rows that were added.
+Data that ends early, has a code of no table, more than 64 coefficients in
+a block, or bytes after the last block is a protocol error. Decoders need
+not give the same pixels bit for bit, because a lossy part never stays:
+**every tile that got a lossy part is sent again whole in a lossless
+encoding** once it has not changed for a short time. The FoddiOS server
+looks every 400 ms and sends again the tiles whose lossy part is at least
+one such turn old, so a picture at rest is exact within 0.8 s; a client
+may show lossy tiles as they come and needs no state for them.
+
+Which rectangles go lossy is the server's choice. The FoddiOS server
+decides by size alone, never by looking at what a picture shows: a
+rectangle of at least 256 pixels goes lossy (at `scale` 50) only when the
+client takes lossy and compressed parts, the rectangle is neither one
+colour nor a palette, and its compressed form would be larger than a
+quarter of its pixels' bytes. Text and flat drawings compress far below
+that and always travel exact; photographs and video frames do not. A
+client that wants every pixel exact at every moment does not announce the
+feature. When a copy part moves an area with lossy tiles, the tiles it
+lands on are sent again without loss too.
 
 Copy parts come before every other part of their frame, and all of them
 take their pixels from the screen as it was before the frame, so a client
@@ -357,7 +406,7 @@ plainest form meanwhile.
 | A new monitor list during a session: the previous screens stay the desktop until the new ones are committed, then one swap; programs are told the screens changed | MONITORS, display server | ordinary engineering (replace only when the new state is complete); screens resized while programs run, with clients notified, in the X Resize and Rotate Extension (Gettys, Packard, USENIX 2001). lawyer: to confirm (LEG7) |
 | Windows left on a screen that went moved to the primary screen; maximized windows refitted to their screen | display server | ordinary engineering of window systems with several monitors (multi-monitor support of Windows 98, 1998; RandR 2001) |
 | Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the server remembers the sequence number of the clipboard it set; the Windows client the text it put); text from a client leaves the desktop's clipboard with its session | clipboard | the selection model of X11: content converted on request, the INCR mechanism for large content, timestamps naming a selection's ownership (ICCCM, 1988–1989); clipboard text passed between viewer and server in RFB (ClientCutText and ServerCutText, about 1998); delayed rendering of clipboard content in the Windows API (about 1990–1992); a clipboard change counter (GetClipboardSequenceNumber, Windows 2000); not echoing the text just received, and clearing what a session brought, are ordinary engineering. lawyer: first pass only (LEG7) |
-| Lossy DCT tiles later replaced by lossless ones | reserved | ITU-T T.81 (1992) for the coding only; lawyer: before use (LEG7), for anything beyond the reduced form of ADR-0063 |
+| A lossy DCT tile, later replaced whole by a lossless one; lossy chosen by the size of the lossless form, not by classifying content; all tables fixed | lossy parts | the baseline DCT process and example tables of ITU-T T.81 (1992), the colour conversion of JFIF (1992); JPEG-compressed rectangles chosen by a quality setting next to palette and zlib ones in the Tight encoding of TightVNC (Kaplinsky, 2000–2001); sending a lossless copy of the screen after a lossy one when it rests ("lossless refresh") in VirtualGL and TurboVNC (2004–2008); picking the smaller of two codings is ordinary engineering. Reduced form of ADR-0063: no progressive refinement, no detection of text or pictures, no per-region quality. lawyer: first pass only, and before anything beyond this form (LEG7) |
 | Password-authenticated key exchange | reserved | SPAKE2 (RFC 9382) or OPAQUE; IETF patent disclosures to be recorded here before use |
 
 Windows is a trademark of the Microsoft group of companies; VNC and RFB

@@ -30,6 +30,7 @@ use foddi_frd::control::{self, Control, Monitor, bye, result};
 use foddi_frd::flate::Deflater;
 use foddi_frd::input::{self, Input};
 use foddi_frd::layout::{self, Layout};
+use foddi_frd::lossy;
 use foddi_frd::screen::{self, Message as Picture, TILE, encoding};
 use foddi_frd::{HEADER, Header, MAX_MONITORS, channel, feature, tile};
 use foddi_keymap::{Layout as Keyboard, code, mods, translate};
@@ -85,10 +86,22 @@ const GRID: usize = 128;
 const WORDS: usize = GRID * GRID / 64;
 const TILE_AREA: usize = TILE as usize * TILE as usize;
 /// The optional features this server has.
-const FEATURES: u32 =
-    feature::PALETTE | feature::COMPRESSED | feature::COPY | feature::CLIPBOARD_TEXT;
+const FEATURES: u32 = feature::PALETTE
+    | feature::COMPRESSED
+    | feature::COPY
+    | feature::LOSSY
+    | feature::CLIPBOARD_TEXT;
 /// How often the desktop's clipboard is looked at for a change.
 const CLIP_MS: u64 = 250;
+/// How often tiles that were sent lossy are looked at: one that has not
+/// changed for a whole turn is sent again without loss.
+const REFINE_MS: u64 = 400;
+/// A tile is sent lossy only if its lossless form would be larger than
+/// this share of its pixels' bytes: a quarter. Flat drawings and text
+/// compress far below it and never travel lossy.
+const LOSSY_ABOVE: usize = 4;
+/// Rectangles smaller than this many pixels are not worth a lossy part.
+const LOSSY_MIN: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -127,6 +140,27 @@ impl Tiles {
                 let bit = ty as usize * GRID + tx as usize;
                 self.0[bit / 64] |= 1 << (bit % 64);
             }
+        }
+    }
+
+    fn has(&self, tx: usize, ty: usize) -> bool {
+        let bit = ty * GRID + tx;
+        self.0[bit / 64] & 1 << (bit % 64) != 0
+    }
+
+    fn set(&mut self, tx: usize, ty: usize, on: bool) {
+        let bit = ty * GRID + tx;
+        if on {
+            self.0[bit / 64] |= 1 << (bit % 64);
+        } else {
+            self.0[bit / 64] &= !(1 << (bit % 64));
+        }
+    }
+
+    /// Adds the tiles marked in `other`.
+    fn add(&mut self, other: &Tiles) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a |= b;
         }
     }
 
@@ -237,6 +271,20 @@ struct Session {
     acked: [u32; MAX_OUTPUTS],
     /// Per screen: the client has not been sent the whole picture yet.
     whole: [bool; MAX_OUTPUTS],
+    /// Per screen: tiles the client shows from a lossy part sent since
+    /// the last turn of [`REFINE_MS`], and those from the turn before,
+    /// which are sent again without loss at the next turn unless they
+    /// changed in between.
+    lossy_new: [Tiles; MAX_OUTPUTS],
+    lossy_old: [Tiles; MAX_OUTPUTS],
+    /// Per screen: tiles whose turn it is to be sent without loss.
+    refine: [Tiles; MAX_OUTPUTS],
+    /// The same for the frame being sent.
+    refining: Tiles,
+    lossy_turn: u64,
+    /// Lossy parts sent, and tiles sent again without loss after one.
+    lossy_parts: u64,
+    refined: u64,
     /// What both sides can do (`foddi_frd::feature` bits).
     features: u32,
     /// Where the search for a screen with changes starts, so every screen
@@ -299,6 +347,13 @@ impl Session {
             sent: [0; MAX_OUTPUTS],
             acked: [0; MAX_OUTPUTS],
             whole: [true; MAX_OUTPUTS],
+            lossy_new: [Tiles::new(); MAX_OUTPUTS],
+            lossy_old: [Tiles::new(); MAX_OUTPUTS],
+            refine: [Tiles::new(); MAX_OUTPUTS],
+            refining: Tiles::new(),
+            lossy_turn: 0,
+            lossy_parts: 0,
+            refined: 0,
             features: 0,
             turn: 0,
             mods: 0,
@@ -340,6 +395,8 @@ impl Session {
         self.sent = [0; MAX_OUTPUTS];
         self.acked = [0; MAX_OUTPUTS];
         self.whole = [true; MAX_OUTPUTS];
+        self.forget_lossy();
+        (self.lossy_parts, self.refined) = (0, 0);
         self.features = 0;
         self.turn = 0;
         self.mods = 0;
@@ -415,6 +472,32 @@ impl Session {
             self.pic_pos = 0;
         }
         &mut self.pic[self.pic_len..]
+    }
+
+    fn forget_lossy(&mut self) {
+        for i in 0..MAX_OUTPUTS {
+            self.lossy_new[i].clear();
+            self.lossy_old[i].clear();
+            self.refine[i].clear();
+        }
+        self.refining.clear();
+    }
+
+    /// Once every [`REFINE_MS`]: the tiles that were sent lossy a turn ago
+    /// and have not changed since are due without loss, so nothing stays
+    /// blurred for longer than two turns after it stopped changing.
+    fn turn_lossy(&mut self, now: u64) {
+        if now.saturating_sub(self.lossy_turn) < REFINE_MS {
+            return;
+        }
+        self.lossy_turn = now;
+        for i in 0..MAX_OUTPUTS {
+            let due = self.lossy_old[i];
+            self.refine[i].add(&due);
+            self.dirty[i].add(&due);
+            self.lossy_old[i] = self.lossy_new[i];
+            self.lossy_new[i].clear();
+        }
     }
 
     fn all_dirty(&mut self, screens: &Screens) {
@@ -546,6 +629,12 @@ impl Server {
         self.screens.end();
         if self.status.client.take().is_some() {
             self.publish();
+        }
+        if s.lossy_parts > 0 {
+            println!(
+                "remoted: {}: {} lossy part(s), {} tile(s) sent again without loss",
+                s.peer, s.lossy_parts, s.refined
+            );
         }
         println!("remoted: {}: disconnected ({} frames, {} bytes sent)", s.peer, s.frames, s.bytes);
         false
@@ -790,7 +879,11 @@ impl Server {
                 if self.accounts.has_test_account() && s.phase == Phase::Active {
                     // For the boot tests, as in `layout`. Parts not yet
                     // sent are in the record but not at the client.
-                    if s.sending.is_none() && s.pic_pos == s.pic_len {
+                    // The same holds for tiles the client still shows
+                    // from a lossy part.
+                    let owed = (0..self.screens.count())
+                        .any(|i| s.lossy_new[i].any() || s.lossy_old[i].any() || s.refine[i].any());
+                    if s.sending.is_none() && s.pic_pos == s.pic_len && !owed {
                         for i in 0..self.screens.count() {
                             let sum = self.screens.shadow_sum(i);
                             println!("remoted: test: screen {i} ended as {sum:08x}");
@@ -912,6 +1005,9 @@ impl Server {
         // Frame numbers go on; nothing of the old layout is still owed.
         s.acked = s.sent;
         s.whole = [true; MAX_OUTPUTS];
+        // Every tile travels again: what was lossy on the old screens
+        // does not matter any more.
+        s.forget_lossy();
         // SAFETY: single-threaded; no other reference to the streams
         // exists while this one does.
         for stream in unsafe { (*core::ptr::addr_of_mut!(STREAMS)).iter_mut() } {
@@ -1022,6 +1118,7 @@ impl Server {
         if self.screens.take_lost() {
             s.all_dirty(&self.screens);
         }
+        s.turn_lossy(uptime_ms());
         while let Some(d) = self.screens.next_dirty() {
             let i = d.output() as usize;
             if i >= self.screens.count() {
@@ -1067,6 +1164,11 @@ impl Server {
                         s.pic_len += head + 4;
                         z.parts += 1;
                         self.screens.shadow_move(z.screen, to, from);
+                        // The client copied what it shows: if any of it
+                        // was lossy, where it went is too.
+                        if s.lossy_new[z.screen].any() || s.lossy_old[z.screen].any() {
+                            s.lossy_new[z.screen].mark(to.0, to.1, to.2, to.3);
+                        }
                     }
                 }
                 s.sending = Some(z);
@@ -1123,7 +1225,10 @@ impl Server {
                     shadow.copy_from_slice(row);
                 }
             }
-            if z.whole {
+            // A tile whose turn it is to be sent without loss travels
+            // whole, whether it differs from the record or not.
+            let refine = s.refining.has(tx, ty);
+            if z.whole || refine {
                 (x0, y0, x1, y1) = (0, 0, w, h);
             }
             if x0 >= x1 || y0 >= y1 {
@@ -1154,6 +1259,17 @@ impl Server {
                 {
                     (kind, size) = (encoding::PALETTE, n);
                 }
+                // Lossy only by size, never by looking at what the
+                // picture shows: when the client takes lossy parts and no
+                // lossless form of this rectangle gets below a quarter of
+                // its pixels. The tile then follows without loss once it
+                // has stopped changing.
+                let lossy = s.features & feature::LOSSY != 0
+                    && !refine
+                    && kind == encoding::RAW
+                    && count >= LOSSY_MIN;
+                let limit = if lossy { count * 4 / LOSSY_ABOVE } else { size - 1 };
+                let mut fits = false;
                 // Worth a try when the palette form is not already tiny.
                 if s.features & feature::COMPRESSED != 0 && size > 256 {
                     for (b, p) in bytes.chunks_exact_mut(4).zip(tile.iter()) {
@@ -1165,11 +1281,35 @@ impl Server {
                     // otherwise the stream is as if this was not tried.
                     // SAFETY: as above.
                     let attempt = unsafe { &mut *core::ptr::addr_of_mut!(TILE_TRY) };
-                    if let Some(n) = stream.compress(bytes, &mut attempt[..size - 1]) {
+                    if let Some(n) = stream.compress(bytes, &mut attempt[..limit]) {
                         packed[..n].copy_from_slice(&attempt[..n]);
                         (kind, size) = (encoding::COMPRESSED, n);
+                        fits = true;
+                    }
+                    if lossy && !fits {
+                        match lossy::encode(tile, bw, bh, lossy::SCALE, &mut packed[..limit]) {
+                            Some(n) => (kind, size) = (encoding::LOSSY, n),
+                            // Not smaller either: without loss after all.
+                            None => {
+                                if let Some(n) = stream.compress(bytes, &mut attempt[..size - 1]) {
+                                    packed[..n].copy_from_slice(&attempt[..n]);
+                                    (kind, size) = (encoding::COMPRESSED, n);
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if kind == encoding::LOSSY {
+                s.lossy_new[z.screen].set(tx, ty, true);
+                s.lossy_old[z.screen].set(tx, ty, false);
+                s.lossy_parts += 1;
+            } else if refine {
+                s.refined += 1;
+            } else if bw * bh == full {
+                // The whole tile without loss: nothing of it is owed.
+                s.lossy_new[z.screen].set(tx, ty, false);
+                s.lossy_old[z.screen].set(tx, ty, false);
             }
             if !z.started {
                 let layout_id = s.layout_id;
@@ -1222,6 +1362,8 @@ impl Server {
             let frame = s.sent[i].wrapping_add(1);
             s.job = s.dirty[i];
             s.dirty[i].clear();
+            s.refining = s.refine[i];
+            s.refine[i].clear();
             let moved =
                 s.moves[i].take().filter(|_| !s.whole[i] && s.features & feature::COPY != 0);
             s.sending = Some(Sending {

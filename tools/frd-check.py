@@ -33,6 +33,10 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   keyboard) to the client and from the client to FoddiOS, where it does
   not stay after the session;
 - a second sign-in with another layout;
+- a client that takes lossy parts gets the wallpaper's tiles lossy first
+  (decoded here from the protocol document, in floating point), far
+  smaller and close to the exact picture, then each once more without
+  loss, and its screen ends equal to the server's record;
 - with the web panel's port in FRD_PANEL_PORT: the panel shows the
   address, the fingerprint and who is connected, its Disconnect button
   ends the session, and its switch turns the server off (the port is
@@ -48,6 +52,7 @@ Usage: frd-check.py <serial-log> <port> <switch-file> <out-prefix> [<line to wai
 """
 import hashlib
 import http.client
+import math
 import os
 import re
 import socket
@@ -66,7 +71,8 @@ HELLO, WELCOME, SIGN_IN, SIGNED_IN, MONITORS, SCREENS, PING, PONG, BYE = range(1
 KEY, TEXT, POINTER, WHEEL, RELEASE_ALL = range(1, 6)
 KEYBOARD = 10
 FRAME, PART, DONE, ACK = range(1, 5)
-RAW, FILL, PALETTE, COMPRESSED, COPY = 0, 1, 2, 3, 4
+RAW, FILL, PALETTE, COMPRESSED, COPY, LOSSY = 0, 1, 2, 3, 4, 5
+LOSSY_TILES = 16  # the feature bit
 FEATURES = 7 | 32  # palette tiles, compressed tiles, copies, clipboard text
 TILE = 64
 
@@ -153,8 +159,8 @@ class Client:
             pass
 
 
-def hello(name=b"frd-check"):
-    return b"FRD0" + struct.pack("<HIB", 0, FEATURES, len(name)) + name
+def hello(name=b"frd-check", features=FEATURES):
+    return b"FRD0" + struct.pack("<HIB", 0, features, len(name)) + name
 
 
 def sign_in(user, password):
@@ -197,8 +203,143 @@ def unpalette(data):
     return bytes(out)
 
 
+# ITU-T T.81 annex K: the example quantization tables (K.1, K.2) in row
+# order, and the example Huffman tables (K.3 to K.6) as the number of codes
+# of each length followed by the values in code order.
+K1 = [16, 11, 10, 16, 24, 40, 51, 61, 12, 12, 14, 19, 26, 58, 60, 55, 14, 13, 16, 24, 40, 57, 69, 56,
+      14, 17, 22, 29, 51, 87, 80, 62, 18, 22, 37, 56, 68, 109, 103, 77, 24, 35, 55, 64, 81, 104, 113, 92,
+      49, 64, 78, 87, 103, 121, 120, 101, 72, 92, 95, 98, 112, 100, 103, 99]
+K2 = [17, 18, 24, 47, 18, 21, 26, 66, 24, 26, 56, 99, 47, 66, 99, 99]
+K2 = [K2[(i // 8) * 4 + i % 8] if i % 8 < 4 and i < 32 else 99 for i in range(64)]
+K3 = ([0, 1, 5, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0], list(range(12)))
+K4 = ([0, 3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0], list(range(12)))
+K5 = ([0, 2, 1, 3, 3, 2, 4, 3, 5, 5, 4, 4, 0, 0, 1, 125], list(bytes.fromhex(
+    "01020300041105122131410613516107227114328191a1082342b1c11552d1f02433627282090a161718191a25262728292a3435363738393a"
+    "434445464748494a535455565758595a636465666768696a737475767778797a838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aa"
+    "b2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae1e2e3e4e5e6e7e8e9eaf1f2f3f4f5f6f7f8f9fa")))
+K6 = ([0, 2, 1, 2, 4, 4, 3, 4, 7, 5, 4, 4, 0, 1, 2, 119], list(bytes.fromhex(
+    "0001020311040521310612415107617113223281081442 91a1b1c109233352f0156272d10a162434e125f11718191a262728292a35363738393a"
+    "434445464748494a535455565758595a636465666768696a737475767778797a82838485868788898a92939495969798999aa2a3a4a5a6a7a8a9aa"
+    "b2b3b4b5b6b7b8b9bac2c3c4c5c6c7c8c9cad2d3d4d5d6d7d8d9dae2e3e4e5e6e7e8e9eaf2f3f4f5f6f7f8f9fa".replace(" ", ""))))
+
+
+def zigzag():
+    """The order of T.81 figure A.6, walked along the diagonals."""
+    order = []
+    for d in range(15):
+        cells = [(d - x, x) for x in range(8) if 0 <= d - x < 8]
+        if d % 2:
+            cells.reverse()
+        order += [y * 8 + x for y, x in cells]
+    return order
+
+
+ZIGZAG = zigzag()
+
+
+def unlossy(data, w, h):
+    """Decodes a lossy part (docs/abi/frd.md) to rows of B, G, R, 0 bytes."""
+    check(len(data) > 2 and data[0] > 0 and data[1] == 0, "a lossy part without its two first bytes")
+    scale = data[0]
+    bits = "".join(f"{b:08b}" for b in data[2:])
+    pos = 0
+
+    def take(n):
+        nonlocal pos
+        check(pos + n <= len(bits), "a lossy part ends early")
+        v = int(bits[pos : pos + n], 2) if n else 0
+        pos += n
+        return v
+
+    def value(table):
+        counts, values = table
+        code = first = index = 0
+        for count in counts:
+            code = code << 1 | take(1)
+            if code - first < count:
+                return values[index + code - first]
+            index += count
+            first = (first + count) << 1
+        raise Failed("a code no table of a lossy part has")
+
+    def extend(size):
+        v = take(size)
+        return v - (1 << size) + 1 if size and v < 1 << (size - 1) else v
+
+    def block(dc, ac, quant, last):
+        f = [0] * 64
+        last[0] += extend(value(dc))
+        f[0] = last[0] * quant[0]
+        k = 1
+        while k < 64:
+            symbol = value(ac)
+            run, size = symbol >> 4, symbol & 15
+            if size == 0:
+                if run != 15:
+                    check(run == 0, "a run without a value in a lossy part")
+                    break
+                k += 16
+                continue
+            k += run
+            check(k < 64, "a lossy block with more than 64 values")
+            f[ZIGZAG[k]] = extend(size) * quant[ZIGZAG[k]]
+            k += 1
+        out = [0.0] * 64
+        for y in range(8):
+            for x in range(8):
+                total = 0.0
+                for v in range(8):
+                    for u in range(8):
+                        if f[v * 8 + u]:
+                            total += C[u] * C[v] * f[v * 8 + u] * COSINE[x][u] * COSINE[y][v]
+                out[y * 8 + x] = min(255, max(0, round(total / 4 + 128)))
+        return out
+
+    qy = [min(255, max(1, (q * scale + 50) // 100)) for q in K1]
+    qc = [min(255, max(1, (q * scale + 50) // 100)) for q in K2]
+    pw, ph = (w + 15) // 16 * 16, (h + 15) // 16 * 16
+    luma = [0] * (pw * ph)
+    cb = [0] * (pw * ph // 4)
+    cr = [0] * (pw * ph // 4)
+    last = [[0], [0], [0]]
+
+    def put(plane, stride, x, y, samples):
+        for r in range(8):
+            plane[(y + r) * stride + x : (y + r) * stride + x + 8] = samples[r * 8 : r * 8 + 8]
+
+    for my in range(0, ph, 16):
+        for mx in range(0, pw, 16):
+            for dx, dy in ((0, 0), (8, 0), (0, 8), (8, 8)):
+                put(luma, pw, mx + dx, my + dy, block(K3, K5, qy, last[0]))
+            put(cb, pw // 2, mx // 2, my // 2, block(K4, K6, qc, last[1]))
+            put(cr, pw // 2, mx // 2, my // 2, block(K4, K6, qc, last[2]))
+    check(len(bits) - pos < 8 and "0" not in bits[pos:], "a lossy part does not end with its fill")
+    out = bytearray(w * h * 4)
+    clamp = lambda v: min(255, max(0, round(v)))
+    for y in range(h):
+        for x in range(w):
+            l = luma[y * pw + x]
+            b, r = cb[y // 2 * (pw // 2) + x // 2] - 128, cr[y // 2 * (pw // 2) + x // 2] - 128
+            at = (y * w + x) * 4
+            out[at] = clamp(l + 1.772 * b)
+            out[at + 1] = clamp(l - 0.344136 * b - 0.714136 * r)
+            out[at + 2] = clamp(l + 1.402 * r)
+    return bytes(out)
+
+
+C = [1 / math.sqrt(2)] + [1.0] * 7
+COSINE = [[math.cos((2 * x + 1) * u * math.pi / 16) for u in range(8)] for x in range(8)]
+
+
 class Screen:
     def __init__(self, w, h):
+        # Tiles shown from a lossy part and not yet sent again whole
+        # without loss; bytes of the lossy parts and of what replaced them.
+        self.lossy = set()
+        self.lossy_bytes = 0
+        self.exact_bytes = 0
+        self.lossy_px = {}
+        self.lossy_errors = []
         self.w, self.h = w, h
         self.pixels = bytearray(w * h * 4)
         self.covered = set()
@@ -256,6 +397,15 @@ class Screen:
             for r in range(h):
                 at = ((y + r) * self.w + x) * 4
                 self.pixels[at : at + w * 4] = pixels[r * w * 4 : (r + 1) * w * 4]
+        elif enc == LOSSY:
+            check(x // TILE == (x + w - 1) // TILE and y // TILE == (y + h - 1) // TILE, "lossy part crosses tiles")
+            pixels = unlossy(data, w, h)
+            for r in range(h):
+                at = ((y + r) * self.w + x) * 4
+                self.pixels[at : at + w * 4] = pixels[r * w * 4 : (r + 1) * w * 4]
+            self.lossy.add((x - x % TILE, y - y % TILE))
+            self.lossy_px[(x - x % TILE, y - y % TILE)] = (x, y, w, h, pixels)
+            self.lossy_bytes += len(data)
         elif enc == COPY:
             check(len(data) == 4, "copy part without a place")
             fx, fy = struct.unpack("<HH", data)
@@ -273,6 +423,19 @@ class Screen:
             self.inside.append(0)
         else:
             raise Failed(f"encoding {enc} is not known")
+        tile = (x - x % TILE, y - y % TILE)
+        whole = (w, h) == (min(TILE, self.w - tile[0]), min(TILE, self.h - tile[1]))
+        if enc in (RAW, FILL, PALETTE, COMPRESSED) and tile in self.lossy and whole:
+            self.lossy.discard(tile)
+            # How far the lossy picture was from the exact one that
+            # replaces it (levels per colour value, on average).
+            lx, ly, lw, lh, was = self.lossy_px.pop(tile)
+            total = 0
+            for r in range(lh):
+                at = ((ly + r) * self.w + lx) * 4
+                total += sum(abs(p - q) for p, q in zip(was[r * lw * 4 : (r + 1) * lw * 4], self.pixels[at : at + lw * 4]))
+            self.lossy_errors.append(total / (lw * lh * 3))
+            self.exact_bytes += len(data)
         self.kinds[enc] = self.kinds.get(enc, 0) + 1
         self.bytes += len(body) + 6
         if self.before is not None:
@@ -436,6 +599,50 @@ def connect_when_free(port, tries=10):
             if k == tries - 1:
                 raise
             time.sleep(3)
+
+
+def lossy_tiles(log, port, password):
+    """A client that takes lossy parts: the wallpaper arrives lossy and
+    small, then again without loss, and ends equal to the server's record."""
+    c = connect_when_free(port)
+    c.send(CONTROL, HELLO, hello(features=FEATURES | LOSSY_TILES))
+    features = struct.unpack_from("<HIBB", c.expect(CONTROL, WELCOME))[1]
+    check(features == FEATURES | LOSSY_TILES, f"the server did not agree to lossy parts (features {features})")
+    check(signed_in(c, b"test", password)[0] == 0, "could not sign in for the lossy check")
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 800, 600, True)]))
+    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+    s = Session(c, layout_id, screens)
+    x = s.screens[0]
+    s.until(lambda: x.covered == x.tiles() and x.frame is None, "the screen whole, partly lossy", 120)
+    check(x.kinds.get(LOSSY, 0) > 0, "no tile of the wallpaper came lossy")
+    # The desktop may still be arranging itself on the new screen. Once
+    # nothing moves, every lossy tile has followed without loss and no
+    # more parts come.
+    end = time.time() + 90
+    while True:
+        parts = sum(x.kinds.values())
+        s.quiet(2)
+        if not x.lossy and x.frame is None and parts == sum(x.kinds.values()):
+            break
+        check(time.time() < end, f"{len(x.lossy)} tiles stayed lossy, or parts kept coming for a desktop at rest")
+    lossy_parts, exact = x.kinds[LOSSY], len(x.lossy_errors)
+    check(exact >= 8, f"only {exact} tiles went from lossy to exact")
+    # A tile may have changed between its lossy and its exact form, so
+    # the middle one counts: close to the exact picture, and far smaller.
+    error = sorted(x.lossy_errors)[exact // 2]
+    check(error < 4, f"the lossy tiles were {error:.1f} levels from the exact ones")
+    lossy_bytes, exact_bytes = x.lossy_bytes // lossy_parts, x.exact_bytes // exact
+    check(lossy_bytes * 3 < exact_bytes, f"a lossy part has {lossy_bytes} bytes on average, an exact tile {exact_bytes}")
+    c.send(CONTROL, BYE, bytes([0, 0]))
+    gone(c)
+    with open(log, "rb") as f:
+        text = f.read()
+    theirs = re.findall(rb"remoted: test: screen 0 ended as ([0-9a-f]{8})", text)
+    check(theirs and int(theirs[-1], 16) == zlib.adler32(bytes(x.pixels)), "after the lossy tiles the screen is not the server's record")
+    print(
+        f"frd-check: {lossy_parts} lossy parts of {lossy_bytes} bytes on average (error {error:.1f}), "
+        f"{exact} tiles then without loss in {exact_bytes} bytes on average; the screen ended exact"
+    )
 
 
 class Panel:
@@ -937,6 +1144,8 @@ def run(log, port, switch, prefix, first):
     print("frd-check: the client's clipboard text did not stay after its session")
     print("frd-check: signed in again with another layout")
     leave(c)
+
+    lossy_tiles(log, port, password)
 
     headless = os.environ.get("FRD_HEADLESS")
     if headless:

@@ -9,6 +9,16 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, lossy tiles (ADR-0063, day 15): parts of the
+  screen that do not compress (photographs, video) first travel as small
+  DCT pictures and are sent again exact as soon as they rest, within
+  0.8 s; text and flat drawings always travel exact. In the boot test a
+  lossy part of the wallpaper has 167 bytes against 4.5 KiB for the exact
+  tile, about one level of error per colour value. The encoder and the
+  decoder are FoddiOS's own (`libc/frd/src/lossy.rs`, from the text of
+  ITU-T T.81), in the reduced form of the ADR: which tiles go lossy is
+  decided by size alone, and a client that does not announce the feature
+  gets none.
 - FoddiOS Remote Desktop, the switch (ADR-0063, day 14): Settings >
   Network > Remote desktop turns the server on and off without a restart
   and shows where to connect, the fingerprint to compare the first time,
