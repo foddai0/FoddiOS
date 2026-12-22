@@ -2280,7 +2280,7 @@ test-r710: $(DISK)
 	mkdir -p build/test
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-r710.img; \
-	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 \
+	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_SETTLE=5 \
 	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
 	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
 	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \

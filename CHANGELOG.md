@@ -117,7 +117,9 @@ release moves it under its version when `develop` is merged into `main`.
 - The boot tests wait for the Start menu to open before they type an app's
   name, instead of a fixed half second: on a busy machine the first letters
   went to the window in use. They also wait up to three minutes, not one,
-  for the boot to reach the point where their keys start.
+  for the boot to reach the point where their keys start, and for lines
+  from programs that run beside them. The R710 test lets the disk settle
+  five seconds before it checks it.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
