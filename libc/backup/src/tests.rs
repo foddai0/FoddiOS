@@ -1045,9 +1045,8 @@ fn the_keys_of_the_computer_are_never_in_a_backup() {
         new_repo(&mut store, &mut rng);
         let mut fs = sample();
         for k in crate::repo::KEYS {
-            // "secrets" and "tls" are folders.
-            let name =
-                if matches!(k, "secrets" | "tls") { format!("{k}/one.bin") } else { k.into() };
+            // "secrets" is a folder.
+            let name = if k == "secrets" { format!("{k}/one.bin") } else { k.into() };
             fs.add(&format!("/disk/FoddiOS/{name}"), b"key".to_vec(), 3000);
         }
         fs.add("/disk/FoddiOS/lock", b"after=10".to_vec(), 3000);

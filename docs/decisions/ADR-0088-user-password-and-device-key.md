@@ -90,8 +90,9 @@ adds the backup credentials; the rest is documented here.
   that are readable on the disk anyway.
 - **Backups made before this version** can contain the device key and the
   sealed keys. After setting a password, replace the API keys at the
-  provider or delete those backups. From this version no backup contains
-  them, whatever its plan says (`foddi_backup::repo::KEYS`).
+  provider or delete those backups. From this version a backup of the
+  disk or of the `FoddiOS` folder leaves them out, even if the plan does
+  not say so (`foddi_backup::repo::KEYS`).
 - **Changing the password does not change the device key.** An old copy of
   `user-keys` still opens with the old password or the old code.
 - **Overwriting is not erasing** on flash disks, which write new data
