@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-audio test-sound
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-audio test-sound test-vmx
 
 all: iso
 
@@ -432,23 +432,25 @@ run-uefi: iso $(DISK)
 # the screen of 'Test VM', which started with FoddiOS and printed its
 # progress on it.
 VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,184 press release until:vms:_created wait:1 \
-  move:-2000,-2000 move:722,347 press release until:internal_switch,_64 wait:0.5 \
-  move:-2000,-2000 move:740,399 press release until:128_MiB,_autostart_off wait:0.5 \
-  move:-2000,-2000 move:604,452 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
-  move:-2000,-2000 move:300,242 press release wait:1 \
-  move:-2000,-2000 move:478,559 press release until:Linux_6.8.1_is_up wait:1 \
-  move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:1 \
+  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,132 press release until:vms:_created wait:1 \
+  move:-2000,-2000 move:722,295 press release until:internal_switch,_64 wait:0.5 \
+  move:-2000,-2000 move:726,347 press release until:128_MiB,_1_processor wait:0.5 \
+  move:-2000,-2000 move:726,399 press release until:128_MiB,_2_processor wait:0.5 \
+  move:-2000,-2000 move:590,452 press release until:autostart_on wait:0.5 \
+  move:-2000,-2000 move:610,504 press release until:took_a_snapshot wait:1 dump:build/screen-vms-$$fw.ppm \
+  move:-2000,-2000 move:300,190 press release wait:1 \
+  move:-2000,-2000 move:478,611 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:1 \
   e c h o spc t y p e d spc shift-dot spc slash d e v slash t t y shift-s 0 ret until:typed \
   r e b o o t spc minus f ret until:guest_asked_for_a_restart until:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
   move:-2000,-2000 move:939,81 press release until:vms:_closed_the_screen wait:1 \
-  move:-2000,-2000 move:478,559 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
+  move:-2000,-2000 move:478,611 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
   f2 minus 2 ret until:vms:_renamed_to wait:1 \
-  move:-2000,-2000 move:478,559 press release until:Linux_6.8.1_is_up wait:1 \
-  move:-2000,-2000 move:595,559 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
+  move:-2000,-2000 move:478,611 press release until:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:595,611 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
   move:-2000,-2000 move:661,434 press release until:vms:_stopped wait:1 \
-  move:-2000,-2000 move:300,338 press release wait:1 \
-  move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
+  move:-2000,-2000 move:300,286 press release wait:1 \
+  move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
@@ -929,6 +931,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
+	@$(MAKE) --no-print-directory test-vmx
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
@@ -1814,7 +1817,7 @@ test-boot: test-deps
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
-	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
+	    "vm-check: ok: a debug exception goes to the guest's handler" "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
 	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
@@ -1849,29 +1852,39 @@ test-boot: test-deps
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=240 \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
+	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS)" \
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
-	    "vm32: guest: ping 192.168.137.1: reply" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
+	    "vm32: guest: ping 192.168.137.1: reply" "vm32: processor 1 started" \
+	    "vm32: guest: 2 processors, this one is number 0" "vm32: guest: counted to 40000 together: right" \
+	    "vm32: guest: 1 processor(s) answered an interrupt" "vm32: guest: 10 timer interrupts" "vmmd: 'Test VM' ended (exit code 0)" "vmmd: took a snapshot of 'Test VM'" "vmmd: 'Test VM' is back at its snapshot" \
+	    "vms-check: 'Test VM' went back to its snapshot, disk and settings" "vms-check: all checks passed" || exit 1; \
 	  tools/mkvm-machine.sh build/test/disk-vmmd-$$fw.img build/linux-guest Linux || exit 1; \
+	  : "Two snapshot copies FoddiOS did not finish: a partial one, and a complete one not in its place yet."; \
+	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
+	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
+	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
 	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
+	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
+	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS" \
 	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
 	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
-	    "vms: ready, 2 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" \
-	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, autostart on" \
+	    "vms: ready, 2 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB, 1 processor(s))" \
+	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, 2 processor(s), autostart on" \
 	    "vms: started 'Linux'" "vm32: linux# typed" "vm32: guest asked for a restart" "vm32: power button" \
 	    "vm32: guest powered off" "vmmd: 'Linux' ended (exit code 0)" "vmmd: 'Linux' is now 'Linux-2'" \
-	    "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
+	    "vmmd: took a snapshot of 'Macchina 1'" "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Linux-2/vm.cfg" | grep -q "^guest=linux$$" \
 	    || { echo "FAIL: the machine's folder was not renamed"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/disk.img" | grep -q "^copied$$" \
+	    || { echo "FAIL: an interrupted snapshot copy was not put in place"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
 	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
-	    | grep -q "guest=test switch=internal memory=128 autostart=1" \
+	    | grep -q "guest=test switch=internal memory=128 cpus=2 autostart=1" \
 	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
@@ -2012,6 +2025,17 @@ test-winapps: $(WIN_APPS) $(DISK)
 # MSI); last an IPv6-only network (tools/net6peer.py, since the build
 # machine may have no IPv6): SLAAC, RDNSS and DHCPv6 DNS, ping6, an AAAA
 # lookup and HTTP over TCP/IPv6.
+# Virtual machines on an emulated Intel PC (V2, ADR-0015), in Bochs: QEMU
+# has no VT-x without hardware. Skipped, with a message, without Bochs.
+test-vmx:
+	@tools/bochs-test.sh build/test/vmtest.iso 60 \
+	  "Virtualization: Intel VT-x with extended page tables" "vm-check: 32-bit guest says: Hello from a virtual machine" \
+	  "vm-check: ok: a real-mode guest changes CR0 and reads it back" "vm-check: all virtualization checks passed" "vm test done"
+	@tools/bochs-test.sh build/test/vmnettest.iso 180 \
+	  "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
+	  "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
+	  "vm1: guest: ping 10.0.2.15: reply" "vm5: guest: ping 10.0.2.2: no ARP reply"
+
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \

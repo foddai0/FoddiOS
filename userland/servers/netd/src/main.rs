@@ -1267,6 +1267,12 @@ impl Stack {
                 {
                     return reply_err(pending, EINVAL);
                 }
+                if kind == switch::Kind::External {
+                    // The wire has to deliver this machine's frames too.
+                    let mut all = Message::new(proto::NIC_ALL_FRAMES);
+                    all.data[0] = 1;
+                    let _ = ipc::call(NIC, &mut all);
+                }
                 println!(
                     "netd: {} switch port for {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
                     kind.name(),

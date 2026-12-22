@@ -9,7 +9,7 @@
 //! opens): unicast to the port that owns the address, broadcast and
 //! multicast to every port; frames for unknown addresses go to the wire.
 //! The physical card must therefore receive frames for every address
-//! (promiscuous mode; QEMU's virtio-net does by default).
+//! (`NIC_ALL_FRAMES`).
 //!
 //! A port joins one of three switches, as in Hyper-V (ADR-0015):
 //! - external: the network above, bridged to the physical card;

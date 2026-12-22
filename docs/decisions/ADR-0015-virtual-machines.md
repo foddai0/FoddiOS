@@ -25,7 +25,7 @@ New capability types: `Hypervisor` (root right to create VMs, held by init and h
 
 ### Hardware backends
 - **AMD-V (SVM) first.** It is the backend QEMU can emulate without hardware support (TCG implements SVM with nested paging), so `make test` can check it in CI on every push, where no KVM is available. Requirements: SVM with nested paging (NPT), enabled by the firmware. Every port and MSR access is intercepted (all-ones permission maps); the monitor decides. One ASID for all guests with a TLB flush on each entry for now (correct and simple; per-VM ASIDs come with SMP).
-- **Intel VT-x (VMX) with EPT next (V2)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on real hardware or under KVM with nested virtualization (`kvm_intel nested=1`, e.g. a GitHub runner with `/dev/kvm`, or VirtualBox/Hyper-V with nested virtualization turned on).
+- **Intel VT-x (VMX) with EPT second (V2, done)**, behind the same interface. QEMU's TCG does not emulate VMX, so it is tested on an Intel PC emulated by Bochs (see Progress). Requirements: EPT with write-back 4-level tables and "unrestricted guest" (many Intel processors since Westmere, 2010), not turned off by the firmware.
 - Guest memory is made of ordinary memory objects mapped with `vm_map`: the monitor maps the same objects into its own address space to load the guest and to reach virtio queues. Guest RAM is limited to the first 512 GiB of guest-physical space.
 
 ### Virtual devices (V3)
@@ -33,7 +33,7 @@ virtio over PCI (modern interface) for disks (`virtio-blk`, backed by an image f
 
 ### Network: a virtual switch in `netd` (V4)
 Hyper-V's three switch types, implemented in `netd`:
-- **External**: VM ports are bridged to a physical network card. Each VM has its own MAC address (locally administered, `02:fd:...`), the card is put in promiscuous mode, and frames are switched by MAC (learning table, broadcast flooding). Each VM gets its own IP from the real network's DHCP server, like another computer on the LAN. FoddiOS's own IP stack becomes one more port on that switch.
+- **External**: VM ports are bridged to a physical network card. Each VM has its own MAC address (locally administered, `02:fd:...`), the card is put in promiscuous mode, and frames are switched by MAC (learning table, broadcast flooding). Each VM gets its own IP from the real network's DHCP server, like another computer on the LAN. FoddiOS's own IP stack becomes one more port on that switch. The card stays in promiscuous mode until FoddiOS restarts; frames for addresses that are neither FoddiOS's nor a machine's are dropped at once, never stored or logged.
 - **Internal**: VMs and FoddiOS only, no physical card.
 - **NAT** (the "Default switch"): a private subnet (192.168.137.0/24 by default) with a DHCP server and port translation in `netd`; VMs reach the network through FoddiOS's own address. Port forwarding rules make services in a VM reachable from outside.
 Several IP addresses on one card is therefore real bridging, not aliasing: each VM is a separate Ethernet station. This needs drivers that can receive in promiscuous mode (virtio-net `VIRTIO_NET_F_CTRL_RX`; the Intel cards of the NIC-drivers work set `RCTL.UPE`); Wi-Fi cards cannot bridge (802.11 allows one MAC per station), so on Wi-Fi the switch falls back to NAT, as Hyper-V does.
@@ -41,19 +41,31 @@ Several IP addresses on one card is therefore real bridging, not aliasing: each 
 ### VM manager (V5)
 An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in the style of Hyper-V Manager: list of VMs with state, new VM wizard (name, memory, processors, disk size or image, switch), start/stop/pause, the guest's screen in a window, settings. A `vmmd` server owns the configurations (`/disk/FoddiOS/vms/<name>/vm.cfg`) and starts one monitor per running VM; on a server without a desktop it runs VMs at boot. Claude gets tools to list, start and stop VMs (ADR-0012 rules: stopping asks unless full control is on).
 
+### Guests must not harm the host
+- What a guest writes to a control register can never leave the host without what it relies on. With VT-x, CR0.CD and CR0.NW are shared with the host, so the guest only has its own copy of them (read shadows).
+- Debug and alignment check exceptions of a guest exit to the kernel, which gives them back to the guest. A guest can make their delivery raise them again without end inside the processor, which would keep the host's interrupts out for good (CVE-2015-5307, CVE-2015-8104). Both backends do this since V2.
+- On Intel processors that say they need it, the kernel flushes the L1 data cache and clears the processor's buffers before each entry (L1 terminal fault, microarchitectural data sampling).
+- Not done yet: DR0–DR3 and DR6 are not switched, so guests share them (the host uses no breakpoints), and branch predictors are not flushed between guests (`docs/BACKLOG.md`).
+
 ## Milestones (the "V" track, independent of M18–M30)
 | # | What | Done when |
 |---|------|-----------|
 | V1 | Hypervisor core on AMD-V: VM and vCPU objects, nested paging, world switch, exits to user space, guest FPU state, interrupt injection | `vmtest`: a 32-bit and a 64-bit guest run in QEMU (BIOS and UEFI), with port I/O, MMIO, CPUID, host interrupts during the guest, a stop notification and a refused invalid state |
-| V2 | Intel VT-x with EPT behind the same interface | the same `vm-check` passes on an Intel machine (KVM nested or real hardware) |
+| V2 | Intel VT-x with EPT behind the same interface | the same `vm-check` passes on an Intel machine (emulated by Bochs) |
 | V3 | User-space monitor `vmm`: serial port, interrupt controllers, timer, virtio-blk, virtio-net, framebuffer, Linux direct boot | a small Linux guest boots to a shell on its serial console in QEMU |
 | V4 | Virtual switch in `netd`: external (bridge), internal, NAT with DHCP | two guests and FoddiOS each have their own IP (in QEMU, from slirp's DHCP on the external switch, from netd's on the NAT switch) and ping each other |
 | V5 | `vmmd` and the Virtual machines app | a VM is created from the app, started, shown in a window, and keeps its settings after a reboot |
-| V6 | Multiprocessor guests (with SMP in the kernel), per-VM ASIDs/VPIDs, memory ballooning, snapshots | a 2-vCPU guest runs |
+| V6 | Multiprocessor guests, an address space ID for each virtual processor, snapshots (memory ballooning moved out of V6) | a 2-vCPU guest runs; a machine goes back to a snapshot |
 
 ## Progress
 - V1 merged (PR 31).
 - First monitor and switch: `userland/vm/vmm` (ELF direct boot, serial port, PCI, legacy virtio-net), netd's external switch (`PORT_*` calls), and the `vmnettest` boot image in which two VMs get their own addresses. Legacy virtio was chosen first because it needs no PCI capability lists or MSI-X; Linux drives it too. The modern interface comes with guest interrupts.
+- V2 done: `kernel/src/hv/vmx.rs`, behind the interface of the AMD-V backend. The monitor and its programs did not change.
+  - **Tested in Bochs 3.0**, the one free emulator we found that has VT-x without hardware support: `make test-vmx` runs `vmtest` and `vmnettest` (five guests, three switches) on it. `tools/docker/build-bochs.sh` builds it, with a one-line correction: 3.0 keeps host interrupts out of a guest that runs with interrupts off. Bochs is only a test tool and is not part of FoddiOS. By hand on 2026-12-21: Linux with 2 processors (real-mode start of the second one, disk, network, power off), and `vm-check` on the Sandy Bridge, Haswell, Tiger Lake and Arrow Lake models; a Penryn (no EPT) is reported as unusable.
+  - Not tried on a real Intel PC yet: we have none.
+  - **The VMCS is reached with interrupts off.** VMREAD and VMWRITE work on the one VMCS that is current, and any thread switch may load another, so each use loads it first and keeps interrupts off.
+  - **Bits the guest only has a copy of** (CR0.NE, CD and NW, CR4.VMXE): a guest's move that changes one exits; the kernel changes the copy and runs the same instruction again, which then does not exit. No register write is emulated.
+  - One TLB tag per virtual CPU (VPID), handed out by the code that hands out ASIDs.
 - V3 done: the monitor boots Linux. Choices made on the way:
   - **Linux direct boot** with the 64-bit entry of the x86 boot protocol (2.12+): the monitor loads the bzImage's protected-mode part at its preferred address, the initramfs at the top of RAM, fills the zero page (setup header, command line, E820 map, a VESA framebuffer in `screen_info`) and a GDT with the boot selectors 0x10/0x18. No firmware is needed, which also avoids the real-mode limitation of QEMU 8.2 below.
   - **Interrupts through two emulated 8259 PICs, no local APIC** (CPUID hides it): one vCPU needs nothing more, the PIC is a small device, and Linux supports it fully ("XT-PIC"). An emulated LAPIC and I/O APIC come with multiprocessor guests (V6). The PIT runs from the TSC the guest shares with the host; the monitor arms a kernel timer (`notify_timer`) on the notification `vcpu_run` watches, so a guest that computes is interrupted on time, and sleeps in `notify_wait` while the guest halts. The guest is told the TSC frequency FoddiOS measured (`tsc_early_khz=`).
@@ -76,6 +88,20 @@ An app ("Virtual machines" / "Macchine virtuali", EN/IT through `locale/`) in th
   - **The Virtual machines app** (`userland/apps/vms`, EN/IT): the list with each machine's state, and the selected machine's guest, network switch, memory and "start with FoddiOS", changed in place, with Start, Shut down, Force stop (after a confirmation) and Rename. A new machine gets a free name ("Machine 1") and the defaults (test guest, NAT, 64 MiB). It is the first row of the Start menu, which grows upwards, so the other rows keep their places.
   - **The guest's screen in a window.** Each machine gets a 2 MiB memory object from `vmmd` at its first start, cleared and used again at the next ones (capability 4 of the monitor), mapped as the guest's 800x600, 32-bit framebuffer at 0xe000_0000, above any RAM (machines get at most 3 GiB). `VM_SCREEN` hands the app a read-only copy of it; "Show screen" opens a second window that copies it ten times a second. The screen stays after the machine ends, with its last picture. The test guest now gets the address in `rdx` (and a second page directory for that GiB) and prints every serial line on it too, under an orange title band, with 5x7 letters of our own.
   - Tests: `vmmdtest` boots twice on one disk (a machine created through vmmd runs, survives the restart, starts by itself, takes new settings). Its second boot also drives the app: a Linux machine (started, typed on, restarted, shut down, renamed, stopped by force) and a new machine, moved to the internal switch, given 128 MiB and set to start with FoddiOS (its `vm.cfg` is checked), then the screen of the running machine, whose colours are checked in a screenshot. The app's test moved out of the desktop test because every new window shifts where the next ones open.
+- V6, first part: machines with up to 4 processors.
+  - **One thread per virtual processor** in the machine's `vmm`, sharing the devices behind one lock that is never held while the guest runs. Each has its own notification, which the others signal when an interrupt is for it (`WAKE_KICK`). FoddiOS itself still runs on one processor, so the virtual ones take turns: a guest sees several processors, but gets no more speed until the kernel has SMP.
+  - **Local APICs and an I/O APIC only with more than one processor** (`vmm/src/apic.rs`, xAPIC, MADT table, CPUID and the APIC base MSR). A machine with one keeps the PICs alone, which cost fewer exits and are what the earlier tests check. The PICs stay connected to the first processor's LINT0 until the guest masks them. x2APIC and the TSC-deadline timer are not offered.
+  - **APIC registers are emulated from the page fault**: the monitor walks the guest's page tables and decodes the moves and exchanges that systems use on them (`mmio.rs`); it stops the machine on any other instruction. Without hardware help (AVIC) each access costs an exit.
+  - **An ASID for each virtual processor**, not each VM: two processors of one VM may have the same page tables loaded in different states. They are handed out in order; when the CPU has no more, its whole TLB is flushed and the numbers start again. The TLB is no longer flushed at every entry.
+  - **PAUSE exits to the kernel when the VM has several processors**, which lets another thread run: the lock or answer the guest spins for comes from a processor that needs the same CPU.
+  - A processor halted with interrupts off is stopped; the machine ends when all are.
+  - **Tests.** Linux starts its other processors in real mode, which the gate's QEMU 8.2 cannot do in a nested guest (see below). FoddiOS's test guest therefore starts them in 64-bit mode with the first one's page tables, which the monitor does only for that guest. Linux with 2 and with 4 processors was checked by hand with QEMU 10.2.
+- V6, second part: snapshots.
+  - **Of machines that are off, one per machine**: a full copy of the disk image and of `vm.cfg` in the machine's folder. A snapshot of a running machine would also need the state of its memory, processors, devices and network connections; that waits until someone needs it.
+  - A full copy, not a chain of differences: FAT has no shared blocks, and a chain makes every read slower and one damaged file break them all. The price is space, so a copy starts only if the volume keeps at least 64 MiB (or a sixteenth of a small volume) free.
+  - `vmmd` copies 1 MiB at a time between other requests. The copy grows in a file of its own and replaces the old one when complete; at start `vmmd` finishes or drops what was interrupted. The machine cannot start or change meanwhile.
+  - A snapshot is not a backup: it is on the same disk as the machine. It is a full copy of the user's data, including files deleted in the machine since. Deleting it frees the space but does not overwrite it, and copies already in a backup (which covers `FoddiOS/vms`) stay there until the backup's retention removes them.
+  - The app asks before it replaces a snapshot, goes back to one (what the machine did since is lost) or deletes it.
 
 ## Consequences
 - The kernel grows by one module (`hv`), about 600 lines for SVM; device emulation never runs in ring 0.

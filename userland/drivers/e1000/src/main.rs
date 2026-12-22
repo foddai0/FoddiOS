@@ -76,6 +76,8 @@ const CTRL_SLU: u32 = 1 << 6;
 const CTRL_RST: u32 = 1 << 26;
 const STATUS_LU: u32 = 1 << 1;
 const RCTL_EN: u32 = 1 << 1;
+/// Unicast promiscuous: frames for every address.
+const RCTL_UPE: u32 = 1 << 3;
 /// Multicast promiscuous: IPv6 neighbour discovery needs the all-nodes and
 /// solicited-node groups, and a filter table is not worth it for them.
 const RCTL_MPE: u32 = 1 << 4;
@@ -466,6 +468,11 @@ fn main() -> i32 {
                 Some(buf) => Ok(nic.take_frame(buf) as u64),
                 None => Err(EINVAL),
             },
+            net::NIC_ALL_FRAMES => {
+                let own = nic.read(RCTL) & !RCTL_UPE;
+                nic.write(RCTL, if msg.data[0] != 0 { own | RCTL_UPE } else { own });
+                Ok(0)
+            }
             _ => Err(EINVAL),
         };
         let mut reply = Message::new(0);

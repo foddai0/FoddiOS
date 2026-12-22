@@ -31,6 +31,12 @@ The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the
 | [zlib](https://github.com/madler/zlib) 1.3.1 (commit 51b7f2ab): `example` and `minigzip` | The same test, the same way | zlib licence (`LICENSE`) |
 | [bzip2](https://gitlab.com/bzip2/bzip2) 1.0.8 (commit 6a8690fc), with its sample files | The same test, the same way | bzip2's BSD-style licence (`LICENSE`) |
 
+### Test tools built from source at build time (not stored in the repository or the images)
+
+| Component | Used for | License |
+|-----------|----------|---------|
+| [Bochs](https://bochs.sourceforge.io) 3.0, with its BIOS and LGPL VGA BIOS | The emulated Intel PC of `make test-vmx` (ADR-0015). `tools/docker/build-bochs.sh` downloads the source (checked by SHA-256), inserts one line in `cpu/vmx.cc` and builds it, on the build machine or in the local Docker build image. Never part of an ISO, update package or release; no FoddiOS code is derived from it. Anyone who passes on the binary or that Docker image must also offer the corresponding source: the Bochs 3.0 source archive plus `tools/docker/build-bochs.sh`, which holds the change | LGPL-2.1 (`COPYING` and `LICENSE`, kept next to the binary) |
+
 ### Data fetched at run time (not stored in the repository or the images)
 
 | Source | Used for | Terms |

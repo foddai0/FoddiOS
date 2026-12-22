@@ -25,6 +25,14 @@ release moves it under its version when `develop` is merged into `main`.
 - Sound devices (ADR-0090): the HD Audio driver works with interrupts,
   follows what is plugged in and can use HDMI and DisplayPort outputs
   (these two not tried on real boards yet).
+- Virtual machines on Intel processors (V2): VT-x with extended page tables,
+  besides AMD-V. So far tried only on an emulated Intel PC.
+- Virtual machines with up to four processors (V6): a Processors setting in
+  the app. FoddiOS still runs on one processor core, so this lets a guest
+  use several, but does not make it faster yet.
+- Snapshots of virtual machines (V6): a machine that is off can keep one
+  copy of its disk and settings and go back to it. It is on the same disk,
+  so it does not replace a backup.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
@@ -91,11 +99,18 @@ release moves it under its version when `develop` is merged into `main`.
 ### Fixed
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
+- Virtual machines on the external switch get answers with Intel and Realtek
+  network cards too: the drivers only received frames for FoddiOS's own
+  address.
 - A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
 - The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security
+- A virtual machine's guest can no longer hang the computer with debug or
+  alignment check exceptions that raise each other without end
+  (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are
+  affected on AMD processors: run only guests you trust there.
 - The HTTP request parser (`libc/http`, used by the web admin panel)
   refuses a request with several Content-Length headers that differ
   (RFC 9112 section 6.3), found by the security watch of 2026-12-21.

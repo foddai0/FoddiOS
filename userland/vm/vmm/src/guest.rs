@@ -17,8 +17,9 @@ pub struct Memory {
 impl Memory {
     /// # Safety
     /// `base` must point to `len` bytes of writable memory that stay mapped
-    /// and are only touched through this object (and by the guest while its
-    /// virtual CPU runs, never at the same time).
+    /// and are only touched through this object and by the guest. The
+    /// guest's other processors may run while this program reads or writes,
+    /// so nothing read may be trusted to stay the same.
     pub unsafe fn new(base: *mut u8, len: usize) -> Memory {
         Memory { base, len }
     }

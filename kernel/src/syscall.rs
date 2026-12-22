@@ -619,7 +619,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         HV_INFO => Ok(hv::info() as i64),
         VM_CREATE => {
             root_cap(a0, |o| matches!(o, Object::Hypervisor))?;
-            if hv::backend() != hv::Backend::Svm {
+            if !hv::usable() {
                 return Err(ENODEV);
             }
             let vm = hv::Vm::new().ok_or(ENOMEM)?;

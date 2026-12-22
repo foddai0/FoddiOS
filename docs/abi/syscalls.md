@@ -238,8 +238,12 @@ Calls 64–69 drive the hypervisor (ADR-0015). All need hardware support
 | 66 | `vm_map` | VM, memory object, guest-physical address \| flags | 0. The address is page-aligned; flag bit 0 maps read-only (needs READ; otherwise READ and WRITE). The whole object is mapped; the VM keeps it alive |
 | 67 | `vcpu_create` | VM | vCPU handle; the vCPU starts in the reset state (real mode, CS base FFFF0000, IP FFF0) |
 | 68 | `vcpu_run` | vCPU, run record pointer, notification or -1 | 0, with the record updated; `EBUSY` (-16) if the vCPU is already running |
-| 69 | `vcpu_state` | vCPU, state record pointer, 0 get / 1 set | 0; `EINVAL` for EFER bits other than SCE, LME, LMA, NXE |
+| 69 | `vcpu_state` | vCPU, state record pointer, 0 get / 1 set | 0; `EINVAL` for EFER bits other than SCE, LME, LMA, NXE and, on Intel, for a state with 32-bit PAE paging already on |
 | 70 | `set_fs_base` | `addr` (a user address) | 0; loads the user data selector into FS and sets the running thread's FS base, both kept across thread switches (the Windows subsystem points it at the TEB of a 32-bit program). `EINVAL` for kernel addresses |
+
+Each vCPU may be run by its own thread. While a VM has several, a vCPU that
+executes PAUSE (it waits for another one) gives its CPU time to other
+ready threads; this is not an exit.
 
 The **run record** is 32 words: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
 R8–R15 (0–15), RIP (16), RFLAGS (17), exit reason (18), three details
@@ -256,7 +260,7 @@ Exit reasons: 1 port I/O (detail 0: port, size << 16, in << 24, string
 (guest-physical address, fault code with bit 1 = write, instruction byte
 count), 3 HLT, 4 shutdown (triple fault), 5 CPUID, 6 MSR read, 7 MSR
 write (register in RCX), 8 notified (detail 0: the notification bits,
-which are taken), 9 VMMCALL, 10 interrupt window, 254 the processor
+which are taken), 9 VMMCALL (VMCALL on Intel), 10 interrupt window, 254 the processor
 refused the guest state, 255 other (details: raw exit information). The
 monitor advances RIP itself.
 
@@ -264,7 +268,10 @@ The **state record** is 32 words: CR0, CR2, CR3, CR4, EFER, then eight
 segment registers (ES, CS, SS, DS, FS, GS, LDTR, TR) of two words each
 (selector \| attributes << 16 \| limit << 32, then the base; attributes
 in the packed VMCB format: descriptor bits 40–47 in bits 0–7, bits 52–55
-in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT.
+in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT. Intel VT-x is
+stricter about attributes than AMD-V, so there the kernel puts the
+accessed, busy and granularity bits right; reading the state back shows
+them.
 
 ## Program layout
 

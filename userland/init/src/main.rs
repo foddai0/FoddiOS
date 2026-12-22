@@ -1395,7 +1395,8 @@ fn main() -> i32 {
         );
     }
     if vmmd_test {
-        match process::spawn("vms-check", &[Grant::only(vmmd_ep, rights::SEND)], [0; 4]) {
+        let grants = [Grant::only(vmmd_ep, rights::SEND), Grant::only(vfs_ep, rights::SEND)];
+        match process::spawn("vms-check", &grants, [0; 4]) {
             Ok(_) => println!("init: started vms-check"),
             Err(e) => println!("init: cannot start vms-check: error {e}"),
         }

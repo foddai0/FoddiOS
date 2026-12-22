@@ -10,6 +10,7 @@ Linux (or WSL2 on Windows) with:
 - `git` and access to github.com and gitlab.com the first time `make test` runs: `tools/win-apps.sh` fetches the open-source programs of the real-programs test (ADR-0086)
 - `qemu-system-x86_64` and `ovmf` (to run and test), `openssl` (its test server, for the AES-GCM TLS test)
 - `flex`, `bison`, `bc`, `libelf-dev`, `libssl-dev`, `cpio` (to build the small Linux kernel the virtual machine test runs as a guest; `tools/mklinux-guest.sh` downloads its source from the Ubuntu archive once and caches it in `~/.cache/foddios`)
+- optional: the Bochs emulator for `make test-vmx` (virtual machines on an emulated Intel PC): `tools/docker/build-bochs.sh build/bochs` downloads and builds it; without it that test is skipped
 
 On Ubuntu/Debian:
 

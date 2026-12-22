@@ -285,14 +285,15 @@ fn previous_boot(disk: &mut Mount, f: &FileInfo) -> Option<[u32; 5]> {
         let i = buf[..n].iter().position(|&b| b == b'\n')? + 1;
         core::str::from_utf8(&buf[i..n]).ok()
     })?;
-    let start = text.rfind(" notice eventd: boot")?;
-    let mut counts = [0u32; 5];
-    for line in text[start..].lines().skip(1) {
-        if let Some(s) = foddi_events::journal_severity(line) {
-            counts[s as usize] += 1;
+    let mut counts = None;
+    for line in text.lines() {
+        if foddi_events::is_boot_mark(line) {
+            counts = Some([0u32; 5]);
+        } else if let (Some(c), Some(s)) = (&mut counts, foddi_events::journal_severity(line)) {
+            c[s as usize] += 1;
         }
     }
-    Some(counts)
+    counts
 }
 
 /// Removes day files older than [`KEEP_DAYS`].

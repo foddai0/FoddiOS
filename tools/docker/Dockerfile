@@ -17,6 +17,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Newer than the Ubuntu packages: the TLS tests need cryptography >= 42.
 RUN pip3 install --no-cache-dir --break-system-packages cryptography==44.0.3 pillow==11.2.1
 
+# The Intel PC of `make test-vmx`.
+COPY build-bochs.sh /tmp/
+RUN bash /tmp/build-bochs.sh /opt/bochs && rm /tmp/build-bochs.sh
+
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo PATH=/opt/cargo/bin:$PATH
 RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none \
     && chmod -R a+w /opt/rustup /opt/cargo
