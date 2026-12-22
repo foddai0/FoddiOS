@@ -2230,7 +2230,7 @@ CLOUD_AGAIN_SCRIPT = until:shell:_locked v a l e r i o ret until:shell:_signed_i
 test-backup-cloud:
 	@cp $(ISO) build/test/cloudtest.iso; cp $(ISO) build/test/cloudagain.iso; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
-	  python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	  ( python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	  img=build/disk-cloud-$$fw.img; cp $(DISK) $$img; $(call classic-bar,$$img); \
 	  echo stand-in | mcopy -i $$img - ::/backup-test-server; \
 	  QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=3 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CLOUD_SCRIPT)" \
@@ -2245,8 +2245,7 @@ test-backup-cloud:
 	      "backupd: destination 1 (gdrive) cannot be reached: SignIn" "settings: backup: run failed" "backupd: signed in to gdrive" \
 	      "settings: backup: done" "settings: backup: 1 destination(s), 2 snapshot(s)" "backupd: plan forgotten" "backupd: access to gdrive closed" "settings: backup: forget done" || exit 1; \
 	  mtype -i $$img ::/FoddiOS/backup/state | grep -q "result=0 .*signin=0" || exit 1; \
-	  for f in plan passphrase secrets device-key; do ! mdir -i $$img ::/FoddiOS/backup/$$f >/dev/null 2>&1 || { echo "FAIL: $$f is still there after Forget"; exit 1; }; done; \
-	  kill $$HELPER; wait $$HELPER 2>/dev/null; trap - EXIT; \
+	  for f in plan passphrase secrets device-key; do ! mdir -i $$img ::/FoddiOS/backup/$$f >/dev/null 2>&1 || { echo "FAIL: $$f is still there after Forget"; exit 1; }; done ) || exit 1; \
 	done
 
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
