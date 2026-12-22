@@ -51,6 +51,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
+- HTTPS on TCP 127.0.0.1:8455: stand-ins for Dropbox, Google Drive and
+  OneDrive (ADR-0058), one path each (/dropbox, /gdrive, /onedrive): the
+  sign-in, the access tokens (random, each good for 40 requests) and the
+  few calls that backupd makes.
 - HTTPS on TCP 127.0.0.1:8453 and 8454: stand-in backup destinations for
   the network boot test (ADR-0058): a WebDAV server (Basic auth) and an
   S3-compatible bucket (path-style, every request's AWS Signature Version
@@ -1282,6 +1286,221 @@ class S3Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_PUT = do_DELETE = handle_any
 
 
+class CloudHandler(http.server.BaseHTTPRequestHandler):
+    """Dropbox, Google Drive and OneDrive in memory. Files are kept as
+    provider -> {id or path: (name, folder, data)}."""
+    lock = threading.RLock()
+    files = {"dropbox": {}, "gdrive": {}, "onedrive": {}}
+    folders = {}      # Google Drive: folder name -> id
+    uploads = {}      # Google Drive: session -> (file id or None, name, folder)
+    downloads = {}    # OneDrive: one-time address -> data
+    devices = {}      # device code -> [provider, polls]
+    refresh = {}      # refresh token -> provider
+    access = {}       # access token -> [provider, requests left]
+    slowed = set()    # providers that have answered 429 once
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body=b"", headers=()):
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def content(self, data):
+        rng = self.headers.get("Range")
+        if rng:
+            a, b = rng.removeprefix("bytes=").split("-")
+            if int(a) >= len(data):
+                return self.reply(416)
+            return self.reply(206, data[int(a):int(b) + 1])
+        self.reply(200, data)
+
+    def handle_any(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        data = self.rfile.read(n) if n else b""
+        path, _, query = self.path.partition("?")
+        provider, _, path = urllib.parse.unquote(path).lstrip("/").partition("/")
+        query = dict(urllib.parse.parse_qsl(query))
+        if any(m in data for m in PLAIN_MARKERS):
+            return self.reply(400, {"error": "plain text in an upload"})
+        with self.lock:
+            if path in ("start", "token"):
+                form = dict(urllib.parse.parse_qsl(data.decode()))
+                if form.get("client_id") != "stand-in":
+                    return self.reply(401, {"error": "invalid_client"})
+                return self.start(provider) if path == "start" else self.token(provider, form)
+            if path == "revoke" and provider == "gdrive":
+                token = dict(urllib.parse.parse_qsl(data.decode())).get("token")
+                if self.refresh.pop(token, None) != provider:
+                    return self.reply(400, {"error": "invalid_token"})
+                return self.reply(200, {})
+            if path.startswith(("up/", "dl/")):
+                # These addresses stand for the sign-in: no token may come.
+                if "Authorization" in self.headers:
+                    return self.reply(400, {"error": "a token was sent to a one-time address"})
+                if path.startswith("dl/"):
+                    found = self.downloads.pop(path[3:], None)
+                    return self.reply(401) if found is None else self.content(found)
+                return self.google_upload(path[3:], data)
+            grant = self.access.get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+            if grant is None or grant[0] != provider or grant[1] == 0:
+                return self.reply(401, {"error": {"code": "InvalidAuthenticationToken"}})
+            grant[1] -= 1
+            if path == "revoke" and provider == "dropbox":
+                # An access token takes its refresh token with it; the
+                # stand-in has one Dropbox account.
+                del self.access[self.headers["Authorization"].removeprefix("Bearer ")]
+                for t in [t for t, p in self.refresh.items() if p == provider]:
+                    del self.refresh[t]
+                return self.reply(200, {})
+            if provider not in self.slowed and self.command in ("PUT", "POST"):
+                self.slowed.add(provider)
+                return self.reply(429, {}, [("Retry-After", "1")])
+            getattr(self, provider)(path, query, data)
+
+    def start(self, provider):
+        code = secrets.token_urlsafe(32)
+        self.devices[code] = [provider, 0]
+        uri = "verification_url" if provider == "gdrive" else "verification_uri"
+        self.reply(200, {"device_code": code, "user_code": "WXYZ-1234", "expires_in": 900,
+                         "interval": 1, uri: f"https://foddios.test/{provider}/device"})
+
+    def token(self, provider, form):
+        grant = form.get("grant_type")
+        if grant == "refresh_token":
+            if self.refresh.get(form.get("refresh_token")) != provider:
+                return self.reply(400, {"error": "invalid_grant"})
+        elif grant == "authorization_code":
+            # The code is "ok-" and the start of the PKCE challenge, which
+            # the user would get from the page.
+            digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
+            challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+            if form.get("code") != "ok-" + challenge[:12]:
+                return self.reply(400, {"error": "invalid_grant"})
+        else:
+            device = self.devices.get(form.get("device_code"))
+            if device is None or device[0] != provider:
+                return self.reply(400, {"error": "expired_token"})
+            device[1] += 1
+            if device[1] < 3:
+                # The user "approves" between the second and the third poll.
+                return self.reply(428 if provider == "gdrive" else 400, {"error": "authorization_pending"})
+        access = secrets.token_urlsafe(1500 if provider == "onedrive" else 60)
+        self.access[access] = [provider, 40]
+        body = {"access_token": access, "token_type": "Bearer", "expires_in": 3600}
+        if grant != "refresh_token" or provider == "onedrive":
+            refresh = secrets.token_urlsafe(48)
+            self.refresh[refresh] = provider
+            body["refresh_token"] = refresh
+        if provider == "gdrive":
+            body["scope"] = "https://www.googleapis.com/auth/drive.file"
+        self.reply(200, body)
+
+    def dropbox(self, path, query, data):
+        files = self.files["dropbox"]
+        missing = {"error_summary": "path/not_found/..", "error": {".tag": "path"}}
+        arg = json.loads(self.headers.get("Dropbox-API-Arg") or data or b"{}")
+        where = arg.get("path", "").lower()
+        if path == "content/files/upload":
+            files[where] = data
+            return self.reply(200, {"path_lower": where})
+        if path == "content/files/download":
+            return self.content(files[where]) if where in files else self.reply(409, missing)
+        if path == "api/files/delete_v2":
+            return self.reply(200, {}) if files.pop(where, None) is not None else self.reply(409, missing)
+        if path in ("api/files/list_folder", "api/files/list_folder/continue"):
+            if path.endswith("continue"):
+                where, _, at = arg["cursor"].rpartition("#")
+            else:
+                at = 0
+            found = sorted(f for f in files if f.startswith(where + "/"))
+            if not found:
+                return self.reply(409, missing)
+            end = int(at) + 5
+            return self.reply(200, {
+                "entries": [{".tag": "folder", "path_lower": where}]
+                + [{".tag": "file", "path_lower": f} for f in found[int(at):end]],
+                "cursor": f"{where}#{end}", "has_more": end < len(found)})
+        self.reply(400, {"error": "unknown call"})
+
+    def gdrive(self, path, query, data):
+        files = self.files["gdrive"]
+        if path == "api/files" and self.command == "GET":
+            m = re.fullmatch(r"name='([^']+)' and mimeType='application/vnd.google-apps.folder' and trashed=false", query["q"])
+            if m:
+                return self.reply(200, {"files": [{"id": i} for n, i in self.folders.items() if n == m.group(1)]})
+            m = re.fullmatch(r"'([^']+)' in parents and trashed=false", query["q"])
+            found = sorted(i for i, f in files.items() if m and f[1] == m.group(1))
+            at = int(query.get("pageToken", "0"))
+            body = {"files": [{"id": i, "name": files[i][0]} for i in found[at:at + 5]]}
+            if at + 5 < len(found):
+                body["nextPageToken"] = str(at + 5)
+            return self.reply(200, body)
+        if path == "api/files" and self.command == "POST":
+            folder = secrets.token_urlsafe(20)
+            self.folders[json.loads(data)["name"]] = folder
+            return self.reply(200, {"id": folder})
+        if path.startswith("content/files") and query.get("uploadType") == "resumable":
+            up, meta = secrets.token_urlsafe(20), json.loads(data)
+            if self.command == "PATCH":
+                self.uploads[up] = (path.rsplit("/", 1)[1], None, None)
+            else:
+                self.uploads[up] = (None, meta["name"], meta["parents"][0])
+            return self.reply(200, b"", [("Location", f"https://foddios.test:8455/gdrive/up/{up}")])
+        file = path.removeprefix("api/files/")
+        if file not in files:
+            return self.reply(404, {"error": {"errors": [{"reason": "notFound"}]}})
+        if self.command == "DELETE":
+            del files[file]
+            return self.reply(204)
+        self.content(files[file][2])
+
+    def google_upload(self, up, data):
+        file, name, folder = self.uploads.pop(up)
+        if file is None:
+            file = secrets.token_urlsafe(20)
+        else:
+            name, folder, _ = self.files["gdrive"][file]
+        self.files["gdrive"][file] = (name, folder, data)
+        self.reply(200, {"id": file})
+
+    def onedrive(self, path, query, data):
+        files = self.files["onedrive"]
+        missing = {"error": {"code": "itemNotFound"}}
+        m = re.fullmatch(r"api:/([^/:]+)(?:/([^/:]+))?(:/children|:/content)?", path)
+        if not m:
+            return self.reply(400, {"error": {"code": "invalidRequest"}})
+        folder, name, what = m.groups()
+        if what == ":/children":
+            found = sorted(n for f, n in files if f == folder)
+            if not found:
+                return self.reply(404, missing)
+            at = int(query.get("$skiptoken", "0"))
+            body = {"value": [{"name": n} for n in found[at:at + 5]]}
+            if at + 5 < len(found):
+                body["@odata.nextLink"] = f"https://foddios.test:8455{self.path.partition('?')[0]}?$skiptoken={at + 5}"
+            return self.reply(200, body)
+        if self.command == "PUT":
+            files[folder, name] = data
+            return self.reply(201, {"name": name})
+        if (folder, name) not in files:
+            return self.reply(404, missing)
+        if self.command == "DELETE":
+            del files[folder, name]
+            return self.reply(204)
+        once = secrets.token_urlsafe(20)
+        self.downloads[once] = files[folder, name]
+        self.reply(302, b"", [("Location", f"https://files.foddios.test:8455/onedrive/dl/{once}")])
+
+    do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = handle_any
+
+
 threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
 threading.Thread(target=ssdp_server, daemon=True).start()
@@ -1507,4 +1726,5 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
 threading.Thread(target=https_server, args=(8456, "ec", RegistryHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
+threading.Thread(target=https_server, args=(8455, "ec", CloudHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

@@ -33,6 +33,7 @@ use alloc::string::String;
 pub mod blob;
 pub mod check;
 pub mod chunker;
+pub mod cloud;
 pub mod codec;
 pub mod http;
 pub mod keys;
@@ -42,11 +43,14 @@ pub mod replicate;
 pub mod repo;
 pub mod retention;
 pub mod s3;
+pub mod sealed;
 pub mod smb;
 pub mod store;
 pub mod tree;
 pub mod webdav;
 
+#[cfg(test)]
+mod cloud_tests;
 #[cfg(test)]
 mod smb_tests;
 #[cfg(test)]
@@ -67,6 +71,8 @@ pub enum Error {
     WrongKey,
     /// An object is damaged, has been changed or is not in our format.
     Corrupt(&'static str),
+    /// The cloud account has to be signed in to again.
+    SignIn,
     /// `init` found a repository already there.
     Exists,
     /// The repository needs a newer FoddiOS, or a request is not possible.

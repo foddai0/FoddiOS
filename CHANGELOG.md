@@ -33,6 +33,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Snapshots of virtual machines (V6): a machine that is off can keep one
   copy of its disk and settings and go back to it. It is on the same disk,
   so it does not replace a backup.
+- Backups to Dropbox, Google Drive and OneDrive (ADR-0058): sign in from
+  Settings > Backup with a QR code or a short code on any device; FoddiOS
+  sees only the files it makes there. Only in builds registered with the
+  provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
+  not yet against the real services.
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
@@ -87,6 +92,13 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- Notification cards no longer take the keyboard: what is being typed keeps
+  going to the window it was in.
+- Backups: the passphrase and the destinations' passwords, keys and tokens are
+  saved encrypted, with a key kept on the same disk; backups no longer hold
+  the AI agents' saved keys or the remote desktop's key. Backups made before
+  may still hold them until they are removed; whoever has the passphrase or
+  the recovery code can read them.
 - The taskbar floats by default, at the bottom, with soft icons
   (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
   a taskbar style keeps it; one saved before the taskbar settings
@@ -102,6 +114,8 @@ release moves it under its version when `develop` is merged into `main`.
 - Virtual machines on the external switch get answers with Intel and Realtek
   network cards too: the drivers only received frames for FoddiOS's own
   address.
+- Files: a name typed quickly is no longer split in two when the machine is
+  slow to redraw between letters.
 - A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
 - The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.

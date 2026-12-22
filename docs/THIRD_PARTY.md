@@ -65,5 +65,8 @@ and/or other countries. GitHub is a trademark of GitHub, Inc. GitLab is a
 trademark of GitLab Inc. Qwen is a trademark of Alibaba Cloud. Hugging Face
 and SmolLM are trademarks of Hugging Face, Inc. OpenAI is a trademark of
 OpenAI; Kimi and Moonshot AI are trademarks of their owners. FoddiOS is not
-affiliated with or endorsed by them. Other names are trademarks of their
+affiliated with or endorsed by them. Dropbox is a trademark of Dropbox, Inc.
+Google Drive is a trademark of Google LLC. OneDrive is a trademark of the
+Microsoft group of companies; FoddiOS is not affiliated with or endorsed by
+them either. Other names are trademarks of their
 owners and are used only to describe compatibility.
