@@ -8,12 +8,6 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
-### Changed
-- Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
-  installing next to another system, M37 disks from other computers, M38
-  Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
-  approach chosen for later: Windows programs through winget's manifests.
-
 ### Added
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
@@ -92,6 +86,13 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
+  installing next to another system, M37 disks from other computers, M38
+  Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
+  approach chosen for later: Windows programs through winget's manifests.
+- The Task Manager's network capability is look-only (SEC8): netd answers
+  it only for the traffic counters and the status, and refuses every other
+  request, so the Task Manager cannot open connections.
 - Notification cards no longer take the keyboard: what is being typed keeps
   going to the window it was in.
 - Backups: the passphrase and the destinations' passwords, keys and tokens are
@@ -224,7 +225,7 @@ Settings. Experimental: try it in a virtual machine.
   cannot answer, the incident goes to the next agent of the task, which may
   be a service, under that agent's notice. A report too long for the model's
   context is cut at its end.
-- Virtual machines app and manager (V5, ADR-0015): `vmmd`
+- Virtual machines app and manager (V5, in progress, ADR-0015): `vmmd`
   keeps each virtual machine's settings in its own folder on the disk,
   runs one monitor per running machine and starts the machines marked
   "start with FoddiOS" at boot. The Virtual machines app (English and
@@ -453,9 +454,6 @@ Settings. Experimental: try it in a virtual machine.
   Security > Security log.
 
 ### Changed
-- The Task Manager's network capability is look-only (SEC8): netd answers
-  it only for the traffic counters and the status, and refuses every other
-  request, so the Task Manager cannot open connections.
 - Buttons and segmented controls drawn by the shared toolkit
   (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window

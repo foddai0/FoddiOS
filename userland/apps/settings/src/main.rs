@@ -1028,9 +1028,12 @@ impl Settings<'_> {
         let current = match self.page {
             Page::Section(i) => i,
             Page::Firewall | Page::Connection | Page::Devices | Page::Device => NAV_NETWORK,
-            Page::Displays | Page::Sound | Page::Storage | Page::Health | Page::History | Page::Events => {
-                NAV_SYSTEM
-            }
+            Page::Displays
+            | Page::Sound
+            | Page::Storage
+            | Page::Health
+            | Page::History
+            | Page::Events => NAV_SYSTEM,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
