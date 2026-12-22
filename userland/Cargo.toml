@@ -25,6 +25,7 @@ members = [
     "drivers/ahci",
     "drivers/nvme",
     "drivers/megaraid",
+    "drivers/bnx2",
     "drivers/r8169",
     "drivers/xhci",
     "drivers/virtio-net",

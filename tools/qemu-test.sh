@@ -6,7 +6,7 @@
 #   "off" (the system turned the machine off or restarted it: QEMU ended
 #   by itself, as it does for a restart with -no-reboot).
 # Environment: QEMU_CPU picks the CPU model (default qemu64), QEMU_MEM the memory (default 512M: every boot starts dozens of Windows test programs at once);
-#   QEMU_COM2=1 adds COM2, logged to <log>.com2; QEMU_R710=1 emulates a Dell PowerEdge R710 (see below) and QEMU_RAID puts the disks on a MegaRAID controller; QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb|virtio-intx another model; QEMU_NET=v6peer an IPv6-only link, see below); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
+#   QEMU_COM2=1 adds COM2, logged to <log>.com2; QEMU_ISO_USB=1 boots the ISO from a USB stick on EHCI instead of a CD; QEMU_R710=1 emulates a Dell PowerEdge R710 (see below) and QEMU_RAID puts the disks on a MegaRAID controller; QEMU_BOOT_DISK=1 boots from QEMU_DISK without the ISO (2: from QEMU_DISK2, a second SATA disk, or NVMe with QEMU_DISK2_NVME=1); QEMU_NET=1 adds a virtio network card (QEMU_NIC=e1000|e1000e|igb|virtio-intx another model; QEMU_NET=v6peer an IPv6-only link, see below); QEMU_DISK attaches a raw disk image as virtio-blk (QEMU_DISK3: a third SATA disk), or as a SATA disk with QEMU_SATA=1 (QEMU_DISK_RW=1 keeps its changes); QEMU_GPU=n uses a virtio GPU with n screens; QEMU_KEYS
 #   drives keys, mouse and screenshots (see tools/qemu-keys.py) after QEMU_KEYS_AFTER appears on the serial port.
 #   QEMU_HOSTFWD adds port forwards to the network card (QEMU syntax, comma separated, e.g.
 #   "tcp:127.0.0.1:17007-:7"); QEMU_HOST_CHECK is a host command run during the boot (it gets the serial
@@ -69,6 +69,13 @@ elif [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
     # An installed system: no CD, boot from the disk (the ISO path still
     # names the log).
     QEMU_ARGS+=(-boot c)
+elif [[ -n "${QEMU_ISO_USB:-}" ]]; then
+    # The ISO written to a USB stick (as Rufus in DD mode or dd do), on a
+    # USB 2 (EHCI) controller like an older server's, and booted by the
+    # BIOS from there.
+    QEMU_ARGS+=(-device usb-ehci,id=ehci
+        -drive "if=none,id=isostick,format=raw,readonly=on,file=$ISO"
+        -device usb-storage,bus=ehci.0,drive=isostick,bootindex=0)
 else
     QEMU_ARGS+=(-cdrom "$ISO" -boot d)
 fi

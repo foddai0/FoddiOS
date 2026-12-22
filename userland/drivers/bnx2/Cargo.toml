@@ -1,0 +1,10 @@
+[package]
+name = "bnx2"
+version = "0.1.0"
+edition = "2024"
+description = "Broadcom NetXtreme II BCM5709 gigabit Ethernet driver (ADR-0102)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-bnx2 = { path = "../../../libc/bnx2" }

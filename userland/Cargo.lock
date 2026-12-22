@@ -37,6 +37,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bnx2"
+version = "0.1.0"
+dependencies = [
+ "foddi-bnx2",
+ "libfoddi",
+]
+
+[[package]]
 name = "browser"
 version = "0.1.0"
 dependencies = [
@@ -171,6 +179,10 @@ dependencies = [
  "foddi-json",
  "foddi-smb",
 ]
+
+[[package]]
+name = "foddi-bnx2"
+version = "0.1.0"
 
 [[package]]
 name = "foddi-calc"
