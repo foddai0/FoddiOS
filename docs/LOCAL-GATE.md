@@ -23,8 +23,8 @@ Run it from Git Bash in the repository. It needs only Docker Desktop (WSL 2 back
 3. Runs `tools/check-private.sh` on the host (ADR-0043), then in the container `make lint`,
    `make test-deps` (everything the tests boot) and `make test-host`.
 4. Runs the parts of `make test` side by side, each in its own container with its own copy of
-   the tree and its own network ports: `test-boot` with BIOS, `test-boot` with UEFI, and every
-   other target the commit's `make test` recipe runs after `test-host` (today `test-install`,
+   the tree and its own network ports: each `test-boot-*` part (desktop, devices, online, health,
+   virtual machines) with BIOS and with UEFI, and every other target the commit's `make test` recipe runs after `test-host` (today `test-install`,
    `test-install-disks`, `test-nics`, `test-r710`, `test-vmx`...). The list is read from that recipe, so a
    part added there is gated too, with the same commands `make test` runs one after the other.
 5. The last line names the commit and the minutes taken: paste it into the pull request. When a
