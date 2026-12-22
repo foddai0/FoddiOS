@@ -1465,7 +1465,10 @@ impl<'a> Desktop<'a> {
     fn arm_clock(&mut self, d: &Display) {
         let now = syscall::time_now_ms();
         self.shown_minute = (now / 60_000) as i64;
-        let _ = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50);
+        if let Err(e) = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50) {
+            // Without it the clock, and the backup and update cards, stop.
+            println!("shell: cannot arm the clock: error {e}");
+        }
     }
 
     // ---- windows and apps ---------------------------------------------
