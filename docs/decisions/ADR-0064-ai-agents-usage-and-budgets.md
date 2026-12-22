@@ -1,6 +1,7 @@
 # ADR-0064: AI agents: providers, tasks, token usage and budgets
 
-- Status: accepted (step 1 implemented; steps 2 to 4 planned)
+- Status: accepted (step 1 implemented; steps 2 to 4 planned); the device key of the key store
+  is kept by `authd` since ADR-0096 and encrypted with the user's password when there is one
 - Date: 2026-12-18
 
 ## Context

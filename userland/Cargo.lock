@@ -27,6 +27,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "authd"
+version = "0.1.0"
+dependencies = [
+ "foddi-backup",
+ "foddi-crypto",
+ "foddi-vault",
+ "libfoddi",
+]
+
+[[package]]
 name = "backupd"
 version = "0.1.0"
 dependencies = [
@@ -369,6 +379,13 @@ version = "0.1.0"
 dependencies = [
  "foddi-crypto",
  "foddi-slots",
+]
+
+[[package]]
+name = "foddi-vault"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
 ]
 
 [[package]]

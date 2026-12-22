@@ -114,6 +114,8 @@ const LOG_PATH: &str = "FoddiOS/claude-activity.log";
 const MAX_ROUNDS: u32 = 20;
 /// The notification bit healthd signals when an incident waits.
 const DIAGNOSIS: u64 = 1;
+/// The notification bit that `authd` signals when the user has signed in.
+const SIGNED_IN: u64 = 1 << 1;
 
 /// For the questions of the Mail app.
 const MAIL_SYSTEM: &str = "You read one e-mail for the Mail app of FoddiOS and answer in exactly the form asked for, with nothing \
@@ -525,8 +527,13 @@ fn main() -> i32 {
     };
     let ep = if disk.open(TEST_MARK).map(|f| disk.close(f)).is_ok() { &TEST } else { &REAL };
     let mut key = [0u8; 512];
+    // Before the keys are loaded, so that no sign-in is missed.
+    let events = ipc::notify_create();
+    if let Err(e) = events.and_then(|n| libfoddi::auth::watch(keys::AUTHD, n, SIGNED_IN)) {
+        println!("claude-d: no word of the sign-in: error {e}");
+    }
     keys::load(&mut disk);
-    let mut key_len = keys::get(&mut disk, keys::CLAUDE, &mut key);
+    let mut key_len = keys::get(keys::CLAUDE, &mut key);
     let mut full_control = match disk.open(SETTINGS_PATH) {
         Ok(f) => {
             let mut s = [0u8; 64];
@@ -546,7 +553,7 @@ fn main() -> i32 {
     );
 
     // Incidents to diagnose arrive as a notification on the endpoint.
-    match ipc::notify_create().and_then(|n| {
+    match events.and_then(|n| {
         ipc::notify_bind(ENDPOINT, n)?;
         tools::health_buffer()?;
         libfoddi::health::watch_diagnosis(tools::HEALTHD, n, DIAGNOSIS)
@@ -567,6 +574,14 @@ fn main() -> i32 {
     loop {
         if msg.label == ipc::NOTIFICATION {
             diagnoses_waiting |= msg.data[0] & DIAGNOSIS != 0;
+            if msg.data[0] & SIGNED_IN != 0 && key_len == 0 {
+                keys::load(&mut disk);
+                key_len = keys::get(keys::CLAUDE, &mut key);
+                println!(
+                    "claude-d: the user signed in, {}",
+                    if key_len > 0 { "key opened" } else { "no key yet" }
+                );
+            }
         } else {
             let mut reply = Message::new(0);
             let result: Result<(), i64> = (|| {
@@ -939,7 +954,11 @@ fn main() -> i32 {
         }
         // With no Claude key, another agent of the user's may still do
         // the analysis (ADR-0064).
-        if diagnoses_waiting && session.is_none() && (key_len > 0 || account::has_other_agents()) {
+        if diagnoses_waiting
+            && keys::open()
+            && session.is_none()
+            && (key_len > 0 || account::has_other_agents())
+        {
             diagnoses_waiting = false;
             if let Ok(k) = core::str::from_utf8(&key[..key_len]) {
                 diagnose::run(&mut disk, ep, ep.host == TEST.host, k, &mut budget);

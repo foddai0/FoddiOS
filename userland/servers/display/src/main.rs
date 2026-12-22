@@ -290,6 +290,9 @@ struct Server {
     remote_pending: [Option<Output>; MAX_OUTPUTS],
     remote_pending_ring: u64,
     /// The machine's own screens while the desktop is on remote ones.
+    /// Places of screens kept by [`OUTPUT_CONFIGURE`] calls that said more
+    /// would follow.
+    staged: Option<[Option<Output>; MAX_OUTPUTS]>,
     local_outputs: Option<[Option<Output>; MAX_OUTPUTS]>,
     /// Eased pointer movement between screens.
     ease: bool,
@@ -321,6 +324,11 @@ struct Server {
     /// When the input driver read the mouse event being handled
     /// (milliseconds since boot).
     input_time: u64,
+    /// When the user last touched the keyboard or the mouse.
+    last_input: u64,
+    /// The screens are locked: the only surface that is shown and gets
+    /// input (its id; ADR-0096).
+    lock: Option<u32>,
     hover: Hit,
     placed: i32,
     /// The system clipboard: the server's own copy of the text (memory,
@@ -500,10 +508,26 @@ impl Server {
 
     /// Moves the `n`-th output to (x, y) and optionally makes it primary.
     /// Screens may not overlap and must all be connected by touching edges.
-    fn configure(&mut self, n: usize, x: i32, y: i32, primary: bool) -> Result<(), i64> {
+    /// With `more` the place is only kept, until the call without it.
+    fn configure(
+        &mut self,
+        n: usize,
+        x: i32,
+        y: i32,
+        primary: bool,
+        more: bool,
+    ) -> Result<(), i64> {
         let slot =
             self.outputs.iter().enumerate().filter(|(_, o)| o.is_some()).nth(n).ok_or(EINVAL)?.0;
+        // What was kept for later calls is for the screens there were then.
+        let sizes = |o: &[Option<Output>; MAX_OUTPUTS]| o.map(|o| o.map(|o| (o.rect.w, o.rect.h)));
+        let staged = self.staged.take().filter(|s| sizes(s) == sizes(&self.outputs));
         let mut new = self.outputs;
+        for (new, staged) in new.iter_mut().zip(staged.iter().flatten()) {
+            if let (Some(new), Some(staged)) = (new, staged) {
+                (new.rect, new.primary) = (staged.rect, staged.primary);
+            }
+        }
         let o = new[slot].as_mut().unwrap();
         o.rect = Rect::new(x, y, o.rect.w, o.rect.h);
         if primary {
@@ -511,6 +535,10 @@ impl Server {
                 o.primary = false;
             }
             new[slot].as_mut().unwrap().primary = true;
+        }
+        if more {
+            self.staged = Some(new);
+            return Ok(());
         }
         if !valid_layout(&new) {
             return Err(EINVAL);
@@ -705,6 +733,45 @@ impl Server {
         }
     }
 
+    // ---- locked screens -----------------------------------------------
+
+    /// Whether `s` is shown: visible, and not hidden by the lock.
+    fn shown(&self, s: &Surface) -> bool {
+        s.visible && self.lock.is_none_or(|id| id == s.id)
+    }
+
+    /// Who gets the keys: the locked screen's surface, else the focus.
+    fn key_target(&self) -> Option<usize> {
+        match self.lock {
+            Some(id) => {
+                self.surfaces.iter().position(|s| s.is_some_and(|s| s.id == id && s.visible))
+            }
+            None => self.focus,
+        }
+    }
+
+    /// Locks every screen to the shell's surface `id`; 0 unlocks.
+    fn set_lock(&mut self, id: u64) -> Result<(), i64> {
+        let lock = match id {
+            0 => None,
+            id => Some(self.surfaces[self.find(BADGE_SHELL, id).ok_or(EINVAL)?].unwrap().id),
+        };
+        if lock.is_some() != self.lock.is_some() {
+            println!("display: screens {}", if lock.is_some() { "locked" } else { "unlocked" });
+        }
+        self.lock = lock;
+        // Nothing half done with the pointer goes on under the lock.
+        self.capture = None;
+        self.drag = None;
+        self.sizing = None;
+        self.pressed = None;
+        self.title_click = None;
+        self.hover = Hit::None;
+        self.cursor = self.cursor_now();
+        self.compose(self.bounds());
+        Ok(())
+    }
+
     // ---- composition --------------------------------------------------
 
     /// Surface indices from bottom to top.
@@ -754,7 +821,7 @@ impl Server {
         let mut r = r;
         for _ in 0..MAX_SURFACES {
             let mut grown = r;
-            for s in self.surfaces.iter().flatten().filter(|s| s.visible) {
+            for s in self.surfaces.iter().flatten().filter(|s| self.shown(s)) {
                 if let Some(g) = s.glass_rect().filter(|g| !g.intersect(&grown).is_empty()) {
                     grown = grown.union(&g);
                 }
@@ -773,10 +840,11 @@ impl Server {
             let local = Rect::new(area.x - ox, area.y - oy, area.w, area.h);
             let mut c = Canvas::new(o.back(), o.rect.w, o.rect.h, o.rect.w as usize);
             c.set_clip(local);
-            c.fill_rect(local, color::desktop());
+            let ground = if self.lock.is_some() { Color::hex(0) } else { color::desktop() };
+            c.fill_rect(local, ground);
             for &i in &order[..n] {
                 let s = self.surfaces[i].as_ref().unwrap();
-                if !s.visible || s.footprint().intersect(&area).is_empty() {
+                if !self.shown(s) || s.footprint().intersect(&area).is_empty() {
                     continue;
                 }
                 // Draw in this screen's coordinates.
@@ -1158,7 +1226,7 @@ impl Server {
         let (order, n) = self.order();
         for &i in order[..n].iter().rev() {
             let s = self.surfaces[i].as_ref().unwrap();
-            if !s.visible {
+            if !self.shown(s) {
                 continue;
             }
             if s.layer == LAYER_NORMAL {
@@ -1252,7 +1320,7 @@ impl Server {
             for i in 0..MAX_SURFACES {
                 if let Some(s) = self.surfaces[i]
                     && s.popup
-                    && s.visible
+                    && self.shown(&s)
                     && !s.rect.contains(self.x, self.y)
                 {
                     self.show(i, false);
@@ -1435,6 +1503,12 @@ impl Server {
 
     /// A key press: its code, and which key it was (`Event::position`).
     fn key(&mut self, code: u32, position: u32) {
+        if self.lock.is_some() {
+            if let Some(i) = self.key_target() {
+                self.send_key(i, EventKind::Key, code, position);
+            }
+            return;
+        }
         if code == key::ASK_CLAUDE || code == key::OPEN_START {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
@@ -1455,7 +1529,7 @@ impl Server {
     /// held keys). System shortcuts and the shell's popups only act on
     /// presses.
     fn key_up(&mut self, code: u32, position: u32) {
-        if let Some(i) = self.focus {
+        if let Some(i) = self.key_target() {
             self.send_key(i, EventKind::KeyUp, code, position);
         }
     }
@@ -1463,7 +1537,7 @@ impl Server {
     /// A key without a key code, for a focused window that asked for all
     /// keys (`FLAG_ALL_KEYS`).
     fn unnamed_key(&mut self, position: u32, released: bool) {
-        if let Some(i) = self.focus
+        if let Some(i) = self.key_target()
             && self.surfaces[i].is_some_and(|s| s.all_keys)
         {
             let kind = if released { EventKind::KeyUp } else { EventKind::Key };
@@ -1590,6 +1664,11 @@ impl Server {
         let shell = badge == BADGE_SHELL;
         let system = shell || badge & BADGE_SYSTEM != 0;
         let surface = |s: &Server| s.find(badge, msg.data[0]).ok_or(EINVAL);
+        if matches!(msg.label, INPUT_KEY | INPUT_MOUSE | INPUT_POINTER | INPUT_CODE)
+            && matches!(badge, BADGE_INPUT | BADGE_REMOTE)
+        {
+            self.last_input = syscall::uptime_ms();
+        }
         match msg.label {
             DISPLAY_HELLO if msg.cap != ipc::NO_CAP && badge != BADGE_INPUT => {
                 let mem = msg.cap as Handle;
@@ -1616,6 +1695,15 @@ impl Server {
                     self.slots.unmap(old.ring, old.ring_size);
                     if let Some((n, _)) = old.notify {
                         let _ = ipc::cap_close(n);
+                    }
+                    if shell {
+                        // The shell was restarted: what the old one drew
+                        // (a lock screen, perhaps) goes; a lock stays.
+                        for i in 0..MAX_SURFACES {
+                            if self.surfaces[i].is_some_and(|s| s.owner == badge) {
+                                self.destroy(i);
+                            }
+                        }
                     }
                 }
                 let p = self.primary();
@@ -1808,7 +1896,8 @@ impl Server {
             }
             OUTPUT_CONFIGURE if system => {
                 let (x, y) = unpack(msg.data[1]);
-                self.configure(msg.data[0] as usize, x, y, msg.data[2] & 1 != 0)?;
+                let (primary, more) = (msg.data[2] & 1 != 0, msg.data[2] & 2 != 0);
+                self.configure(msg.data[0] as usize, x, y, primary, more)?;
             }
             POINTER_EASE if system => {
                 self.ease = msg.data[0] & 1 != 0;
@@ -1817,6 +1906,10 @@ impl Server {
                     if self.ease { "on" } else { "off" }
                 );
                 self.outputs_changed();
+            }
+            SCREEN_LOCK if shell => self.set_lock(msg.data[0])?,
+            INPUT_IDLE if shell => {
+                reply.data[0] = syscall::uptime_ms().saturating_sub(self.last_input);
             }
             APPEARANCE_SET if system => self.set_appearance(msg.data[0] as u32),
             GPU_REGISTER if badge == BADGE_GPU && msg.cap != ipc::NO_CAP && self.gpu.is_none() => {
@@ -1912,8 +2005,9 @@ impl Server {
                 reply.data[1] = self.clip_seq;
             }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
-            | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE | REMOTE_BEGIN
-            | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER | INPUT_CODE => {
+            | POINTER_EASE | SCREEN_LOCK | INPUT_IDLE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE
+            | REMOTE_BEGIN | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER
+            | INPUT_CODE => {
                 return Err(EPERM);
             }
             _ => return Err(EINVAL),
@@ -2097,6 +2191,7 @@ fn main() -> i32 {
         gpu: None,
         remote_pending: [None; MAX_OUTPUTS],
         remote_pending_ring: 0,
+        staged: None,
         local_outputs: None,
         ease: true,
         fonts: Fonts::load(),
@@ -2117,6 +2212,8 @@ fn main() -> i32 {
         pressed: None,
         title_click: None,
         input_time: 0,
+        last_input: 0,
+        lock: None,
         hover: Hit::None,
         placed: 0,
         clip: None,
