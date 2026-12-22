@@ -9,14 +9,33 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, measurements (ADR-0063, day 19):
+  `tools/frd-bench.py` measures a session (sign-in, the first picture, a
+  letter typed to its picture, a pointer step, a dragged window, a desktop
+  at rest) directly or through a link of a given rate and delay, and
+  `docs/REMOTE-DESKTOP.md` has the numbers of one run per link in a
+  virtual machine (not real hardware, not a real network). Found and fixed
+  by measuring: the network server answered a short wait only at its
+  100 ms tick, so a key's picture came about 100 ms late (a wait that ends
+  before the next tick now has a timer of its own; a letter typed over a
+  direct link went from 106 ms to 39 ms under the same conditions); the
+  welcome and lock screens kept the moving wallpaper going during a
+  remote session, a megabyte for each of its frames on a screen of 1920 x 1080
+  (they keep it still now, like the desktop). The hour-long fuzz run of
+  day 18 found that a name of 201 to 245 bytes or a password of more than
+  256 bytes was understood but could not be written back: both are refused
+  now (`MAX_NAME`, `MAX_PASSWORD` in `foddi-frd`), and `FRD_FUZZ_STATE`
+  replays a failed round.
 - FoddiOS Remote Desktop, hardening (ADR-0063, day 18): fuzz tests for
   every parser and decoder of the protocol (`libc/frd/tests/fuzz.rs`; not
   the TLS layer below) and
   for the picture a client builds (`clients/core/src/fuzz.rs`), a moment
   each in `make test-host` and as long as wanted with `make fuzz-frd`
   (overflow checks on); the boot test sends 20 seconds of random and
-  damaged messages to the running server, before and after sign-in. No
-  panic in the fuzz runs so far; this is testing, not a security audit.
+  damaged messages to the running server, before and after sign-in. An
+  hour a target with overflow checks found one fault, in no decoder (a
+  length that was read but could not be written, see day 19) and no
+  panic; this is testing, not a security audit.
   Fixed on the way: a client no longer
   lets a server make its pictures larger than the monitors it sent (a
   server could ask for gigabytes); a connection that does not sign in

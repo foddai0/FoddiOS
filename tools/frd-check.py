@@ -117,6 +117,8 @@ class Client:
         ctx.verify_mode = ssl.CERT_NONE
         ctx.minimum_version = ssl.TLSVersion.TLSv1_3
         raw = socket.create_connection(("127.0.0.1", port), timeout=60)
+        # As the real clients do: a key or a pointer step leaves at once.
+        raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.tls = ctx.wrap_socket(raw)
         self.fingerprint = hashlib.sha256(self.tls.getpeercert(binary_form=True)).hexdigest()
         self.buf = b""

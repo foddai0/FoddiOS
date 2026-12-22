@@ -12,6 +12,9 @@ desktop protocol; the design is our own. Where a technique was published
 by others, the table at the end names the publication. This lowers the
 risk; it is not a statement that no patent of anyone applies (ADR-0063).
 
+How to turn it on and connect, what was measured and what is still open:
+`docs/REMOTE-DESKTOP.md`.
+
 ## Conventions
 
 - Integers are little endian. `u8`, `u16`, `u32`, `i32` as usual.
@@ -84,15 +87,15 @@ from waiting behind pictures.
 
 | Kind | Name | From | Cap | Body |
 |---|---|---|---|---|
-| 1 | `HELLO` | client | 256 | `magic: [u8; 4]` = "FRD0", `version: u16` (this draft: 0), `features: u32`, `name_len: u8`, client name (shown on the server) |
-| 2 | `WELCOME` | server | 256 | `version: u16` (the lower of the two), `features: u32` (those both sides have), `auth: u8` (1 = password), `name_len: u8`, server name |
-| 3 | `SIGN_IN` | client | 600 | `user_len: u8`, user name, `password_len: u16`, password |
+| 1 | `HELLO` | client | 256 | `magic: [u8; 4]` = "FRD0", `version: u16` (this draft: 0), `features: u32`, `name_len: u8` (at most 200), client name (shown on the server) |
+| 2 | `WELCOME` | server | 256 | `version: u16` (the lower of the two), `features: u32` (those both sides have), `auth: u8` (1 = password), `name_len: u8` (at most 200), server name |
+| 3 | `SIGN_IN` | client | 600 | `user_len: u8` (at most 200), user name, `password_len: u16` (at most 256), password |
 | 4 | `SIGNED_IN` | server | 8 | `result: u8` (0 welcome, 1 wrong name or password, 2 too many attempts: wait, 3 remote desktop is in use, 4 off), `wait_seconds: u16`, `max_screens: u8` |
 | 5 | `MONITORS` | client | 16 + 24 × 16 | `count: u8`, 3 reserved bytes, then per monitor: `x, y: i32` (client's own coordinates), `w, h: u16`, `scale: u16` (percent, 100 = one to one), `flags: u16` (bit 0 primary), 8 reserved bytes |
 | 6 | `SCREENS` | server | 16 + 16 × 16 | `count: u8`, `layout_id: u8`, 2 reserved bytes, then per screen: `monitor: u8` (index in the client's list), 3 reserved, `x, y: i32` on the desktop, `w, h: u16` |
 | 7 | `PING` | both | 8 | `token: u64`; answered by `PONG` with the same token |
 | 8 | `PONG` | both | 8 | `token: u64` |
-| 9 | `BYE` | both | 64 | `reason: u8` (0 user asked, 1 protocol error, 2 signed in elsewhere, 3 switched off, 4 idle), `text_len: u8`, text for the log |
+| 9 | `BYE` | both | 64 | `reason: u8` (0 user asked, 1 protocol error, 2 signed in elsewhere, 3 switched off, 4 idle), `text_len: u8` (at most 60), text for the log |
 | 10 | `KEYBOARD` | client | 8 | `layout: [u8; 4]` (a layout code such as "it" or "us", zero padded), sent after sign-in if the client knows it, and again when it changes |
 
 Order: `HELLO`, `WELCOME`, `SIGN_IN`, `SIGNED_IN` (the last two repeat
@@ -425,7 +428,7 @@ plainest form meanwhile.
 | Per-monitor scale taken from the operating system and sent with the monitor list | Windows client, MONITORS | ordinary engineering; use of a platform API; X11 reports each screen's physical size (1987) |
 | The machine's own screens show a fixed picture and its keyboard and mouse are ignored while the desktop is on remote screens. Plainest form: no key sequence is let through and nothing at the machine ends the session. An administrator can end it from Settings inside the session or from the web panel on another computer; the machine's own keyboard and mouse cannot | display server | ordinary engineering; the behaviour of Windows XP Remote Desktop (2001), whose documentation says the console "locks down" (no display on the machine's monitor, no input from its keyboard and mouse). lawyer: to confirm, and before any way to take the desktop back at the machine (LEG7) |
 | On a server (the `server` boot entry, or a machine with no screen) the desktop exists only for remote sessions: between them it is drawn into memory that nobody sees, and the machine's screen shows a status console that takes no input | display server, init | ordinary engineering; a desktop with no physical screen: the X virtual framebuffer server (Xvfb, new in X11R6, May 1994); a desktop kept in the server's memory that outlasts its viewers: the X-based VNC server (Xvnc; Richardson, Stafford-Fraser, Wood, Hopper, "Virtual Network Computing", IEEE Internet Computing 2(1), 1998); local screen and input: see the row above. lawyer: first pass only (LEG7) |
-| A moving wallpaper held still while the desktop is on remote screens or parked | shell, `OUTPUT_LIST` bit 2 | ordinary engineering; sources to be recorded (LEG7) |
+| A moving wallpaper held still (desktop, welcome screen and lock screen) while the desktop is on remote screens or parked | shell, `OUTPUT_LIST` bit 2 | ordinary engineering; sources to be recorded (LEG7) |
 | A new monitor list during a session: the previous screens stay the desktop until the new ones are committed, then one swap; programs are told the screens changed | MONITORS, display server | ordinary engineering (replace only when the new state is complete); screens resized while programs run, with clients notified, in the X Resize and Rotate Extension (Gettys, Packard, USENIX 2001). lawyer: to confirm (LEG7) |
 | Windows left on a screen that went moved to the primary screen; maximized windows refitted to their screen | display server | ordinary engineering of window systems with several monitors (multi-monitor support of Windows 98, 1998; RandR 2001) |
 | Clipboard content sent on request, in numbered pieces; a side's own change is not offered back to it (the server remembers the sequence number of the clipboard it set; the Windows client the text it put); text from a client leaves the desktop's clipboard with its session | clipboard | the selection model of X11: content converted on request, the INCR mechanism for large content, timestamps naming a selection's ownership (ICCCM, 1988–1989); clipboard text passed between viewer and server in RFB (ClientCutText and ServerCutText, about 1998); delayed rendering of clipboard content in the Windows API (about 1990–1992); a clipboard change counter (GetClipboardSequenceNumber, Windows 2000); not echoing the text just received, and clearing what a session brought, are ordinary engineering. lawyer: first pass only (LEG7) |

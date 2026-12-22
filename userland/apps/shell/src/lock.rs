@@ -208,12 +208,20 @@ pub fn run(d: &mut Display, fonts: &Fonts, lang: Lang, name: Name) -> Option<()>
     arm_clock(d);
     let mut motion = WallClock::new();
     motion.arm(d, aurora::FRAME_MS);
+    let mut away = crate::setup::away(d);
     println!("shell: locked");
     loop {
         let bits = d.wait().ok()?;
         let mut done = false;
         let mut dirty = false;
         while let Some(e) = d.next_event() {
+            if e.is(EventKind::OutputsChanged) {
+                let was = core::mem::replace(&mut away, crate::setup::away(d));
+                if was && !away {
+                    motion.arm(d, aurora::FRAME_MS);
+                }
+                continue;
+            }
             if e.surface != s.surface.id || done {
                 continue;
             }
@@ -257,12 +265,16 @@ pub fn run(d: &mut Display, fonts: &Fonts, lang: Lang, name: Name) -> Option<()>
         }
         if bits & TIMER_WALL != 0 {
             // The next frame of a moving wallpaper, paced like the desktop's.
+            // Like the desktop's, it stays still while a remote session
+            // has the screen.
             motion.fired();
-            let start = syscall::uptime_ms();
-            s.draw(d);
-            dirty = false;
-            let took = syscall::uptime_ms().saturating_sub(start);
-            motion.arm(d, frame_wait(took));
+            if !away {
+                let start = syscall::uptime_ms();
+                s.draw(d);
+                dirty = false;
+                let took = syscall::uptime_ms().saturating_sub(start);
+                motion.arm(d, frame_wait(took));
+            }
         }
         if dirty {
             s.draw(d);

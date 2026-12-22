@@ -94,7 +94,11 @@ fn budget() -> Duration {
 /// panic inside names the target, the seed and the round.
 fn fuzz(name: &str, mut round: impl FnMut(&mut Rng)) {
     let seed = seed() ^ name.bytes().fold(0u64, |h, b| h.wrapping_mul(131) ^ b as u64);
-    let mut rng = Rng(seed | 1);
+    // `FRD_FUZZ_STATE` replays from the state a failed run printed.
+    let state = std::env::var("FRD_FUZZ_STATE")
+        .ok()
+        .and_then(|s| u64::from_str_radix(s.trim_start_matches("0x"), 16).ok());
+    let mut rng = Rng(state.unwrap_or(seed | 1));
     let end = Instant::now() + budget();
     let mut rounds = 0u64;
     while Instant::now() < end {
