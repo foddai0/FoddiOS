@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
 
 all: iso
 
@@ -938,7 +938,10 @@ $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.tx
 # in its own container (its own copy of build/ and its own network ports).
 test: test-deps
 	@$(MAKE) --no-print-directory test-host
-	@$(MAKE) --no-print-directory test-boot
+	@$(MAKE) --no-print-directory test-boot-desktop
+	@$(MAKE) --no-print-directory test-boot-devices
+	@$(MAKE) --no-print-directory test-boot-health
+	@$(MAKE) --no-print-directory test-boot-vms
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-accounts
@@ -991,9 +994,18 @@ CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
 	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
 	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
 
+# The boot tests, in parts so that no recipe nears the shell's limit of
+# 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
+# part they belong to; tools/docker-gate.sh runs each part on its own,
+# once for each firmware.
+TEST_BOOT_PARTS := test-boot-desktop test-boot-devices test-boot-health test-boot-vms
+
 test-boot: test-deps
-	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
-	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	@for t in $(TEST_BOOT_PARTS); do $(MAKE) --no-print-directory -j1 $$t || exit 1; done
+
+# The desktop: first boot, apps, Claude, files, settings.
+test-boot-desktop: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
@@ -1424,6 +1436,12 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
+	done
+
+# Windows programs, SATA and remote desktop, USB and backup.
+test-boot-devices: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
 	  echo keep | mcopy -i build/disk-apps-$$fw.img - ::/fnotes-keep.txt; \
@@ -1583,6 +1601,13 @@ test-boot: test-deps
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
 	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,469=232a3b || exit 1; \
 	  fi; \
+	done
+
+# Network, crash recovery and health.
+test-boot-health: test-deps
+	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
+	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  mmd -i build/disk-net-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-net-$$fw.img - ::/FoddiOS/sharing; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17017-:7007,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
@@ -1764,6 +1789,12 @@ test-boot: test-deps
 	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
+	done
+
+# Security, virtual machines and IPC.
+test-boot-vms: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
