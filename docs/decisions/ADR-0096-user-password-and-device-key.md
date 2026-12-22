@@ -1,4 +1,4 @@
-# ADR-0088: The user's account: setup, password and the key of the secrets
+# ADR-0096: The user's account: setup, password and the key of the secrets
 
 - Status: accepted (2026-12-21)
 - Milestone M28, backlog SEC5 and WF1. Changes the key store of ADR-0064.

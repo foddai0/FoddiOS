@@ -9,7 +9,7 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- User password (ADR-0088): asked for at the sign-in screen, set in the
+- User password (ADR-0096): asked for at the sign-in screen, set in the
   setup or in Settings > Accounts, always optional. The screen locks by
   itself after some minutes without input or from the padlock in the Start
   menu; the display server shows nothing else on any screen meanwhile.

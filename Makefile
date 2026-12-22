@@ -414,7 +414,7 @@ run: iso $(DISK)
 run-uefi: iso $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
-# The first-boot setup (M28, ADR-0088), as most tests go through it: Italian,
+# The first-boot setup (M28, ADR-0096), as most tests go through it: Italian,
 # which picks the Italian keyboard too, then the US one again (the scripts
 # type with it) and the name. With a disk the next page asks for a password:
 # Escape goes on without. Escape on the last page leaves Claude for later.
@@ -1968,7 +1968,7 @@ test-nics:
 	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
 	done
 
-# The user's account (M28, SEC5, ADR-0088), on a machine with two screens.
+# The user's account (M28, SEC5, ADR-0096), on a machine with two screens.
 # First boot: the setup sets a password made for this run and connects
 # Claude (with the test key, against the stand-in API); Settings moves the
 # second screen below the first and locks after a minute without input. The

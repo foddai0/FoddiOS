@@ -1,4 +1,4 @@
-//! `authd`: keeps the user's password and what it protects (ADR-0088).
+//! `authd`: keeps the user's password and what it protects (ADR-0096).
 //!
 //! Every secret FoddiOS saves is sealed under the device key. `authd` is
 //! the only program that reads or writes that key (`FoddiOS/device-key`
@@ -93,7 +93,7 @@ impl Disk {
     fn erase_path(&mut self, path: &str) -> Result<(), i64> {
         let mut f = self.mount.open(path)?;
         // Zeroes over the old bytes first: removing only frees them. Not a
-        // secure erase: flash disks may keep old blocks (ADR-0088).
+        // secure erase: flash disks may keep old blocks (ADR-0096).
         let zeros = alloc::vec![0u8; (f.size as usize).min(secrets::FILE_MAX)];
         let written = self.mount.write_all(&mut f, 0, &zeros);
         self.mount.close(f);

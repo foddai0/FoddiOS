@@ -1,4 +1,4 @@
-//! The first-boot setup (M28, ADR-0088): full-screen steps with one main
+//! The first-boot setup (M28, ADR-0096): full-screen steps with one main
 //! action each, over the moving wallpaper. Language, keyboard and name come
 //! first; then, with a disk to keep it on, an optional password and its
 //! recovery code; last, whether to connect Claude now. Nothing needs the

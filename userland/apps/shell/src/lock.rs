@@ -1,7 +1,7 @@
 //! The lock and sign-in screens. The lock screen shows a large clock and
 //! the date over the wallpaper; a click or a key brings up the sign-in
 //! screen with the user's picture and name and, when there is a password
-//! (ADR-0088), a field for it. Without one, signing in just opens the
+//! (ADR-0096), a field for it. Without one, signing in just opens the
 //! desktop. "Forgot your password?" leads to a page that takes the recovery
 //! code and a new password, and then shows the new code.
 //!

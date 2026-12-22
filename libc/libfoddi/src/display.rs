@@ -104,7 +104,7 @@ pub const GPU_REGISTER: u64 = 24;
 /// `data[4]` the number of screens.
 pub const DISPLAY_STATS: u64 = 29;
 
-/// Shell only: locks every screen to surface `data[0]` (ADR-0088). Until it
+/// Shell only: locks every screen to surface `data[0]` (ADR-0096). Until it
 /// is called again, with 0, only that surface is shown, on any screen, and
 /// only it gets keys and the pointer; the rest is black, also when the
 /// surface or the shell goes away.

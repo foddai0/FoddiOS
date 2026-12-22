@@ -116,7 +116,7 @@ enum Service {
     NetFiles,
     /// As `NetFiles`, plus `authd` with the app's own badge (`service
     /// accounts`): for apps that sign in to the user's accounts and keep
-    /// their passwords and tokens there (ADR-0088).
+    /// their passwords and tokens there (ADR-0096).
     #[allow(dead_code)] // until the first app asks for it
     Accounts,
     /// The vfs, system control, claude-d and a netd badge of its own (the
@@ -2062,7 +2062,7 @@ impl<'a> Desktop<'a> {
 
     // ---- locking ----------------------------------------------------------
 
-    /// Locks the screens (ADR-0088).
+    /// Locks the screens (ADR-0096).
     fn lock(&mut self, d: &mut Display) {
         self.lock_wanted = false;
         if self.lock.is_some() {

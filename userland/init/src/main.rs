@@ -265,7 +265,7 @@ fn main() -> i32 {
     // backupd's endpoint (ADR-0058): Settings (through the shell) and
     // the boot test call it.
     let backupd_ep = ipc::endpoint_create().expect("init: endpoint");
-    // authd's endpoint (ADR-0088): the shell signs the user in, claude-d
+    // authd's endpoint (ADR-0096): the shell signs the user in, claude-d
     // gets the key that seals the saved API keys.
     let authd_ep = ipc::endpoint_create().expect("init: endpoint");
     let authd_claude =
@@ -591,7 +591,7 @@ fn main() -> i32 {
             [u64::from(net_test), 0, 0, 0],
             false,
         ),
-        // The user's password and the key it protects (ADR-0088).
+        // The user's password and the key it protects (ADR-0096).
         Service::new(
             "authd",
             &[Grant::only(authd_ep, rights::RECV), Grant::only(vfs_ep, rights::SEND)],
@@ -777,7 +777,7 @@ fn main() -> i32 {
                 // The sound server, unbadged: the shell mints a badge for
                 // each Windows program it starts (ADR-0083).
                 Grant::only(audiod_ep, rights::SEND | rights::GRANT),
-                // The user's password (ADR-0088), unbadged: the shell signs
+                // The user's password (ADR-0096), unbadged: the shell signs
                 // the user in and mints a badge for Settings and for each
                 // app that keeps secrets.
                 Grant::only(authd_ep, rights::SEND | rights::GRANT),

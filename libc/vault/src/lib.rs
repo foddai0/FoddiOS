@@ -1,4 +1,4 @@
-//! foddi-vault: the user's password and what it protects (ADR-0088).
+//! foddi-vault: the user's password and what it protects (ADR-0096).
 //!
 //! One random 32-byte **device key** seals every secret that FoddiOS keeps
 //! on the disk. Without a password it is saved as it is (`device-key`), so

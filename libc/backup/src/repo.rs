@@ -24,7 +24,7 @@ pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
 pub const STATE_DIR: &str = "FoddiOS/backup";
 /// The keys that open this computer's secrets, and the secrets themselves:
 /// left out of a backup of the disk or of the `FoddiOS` folder, even if the
-/// plan does not say so (ADR-0088).
+/// plan does not say so (ADR-0096).
 pub const KEYS: [&str; 9] = [
     "claude-key",
     "agent-keys",

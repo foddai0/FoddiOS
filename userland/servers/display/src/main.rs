@@ -325,7 +325,7 @@ struct Server {
     /// When the user last touched the keyboard or the mouse.
     last_input: u64,
     /// The screens are locked: the only surface that is shown and gets
-    /// input (its id; ADR-0088).
+    /// input (its id; ADR-0096).
     lock: Option<u32>,
     hover: Hit,
     placed: i32,

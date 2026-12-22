@@ -1,4 +1,4 @@
-//! The Accounts page (sidebar > Accounts, M28 and SEC5, ADR-0088): the
+//! The Accounts page (sidebar > Accounts, M28 and SEC5, ADR-0096): the
 //! user, their password (set, change, remove) with the recovery code shown
 //! once, and after how long without input the screen locks. The password
 //! goes to `authd` (`libfoddi::auth`) and is kept nowhere here; the lock

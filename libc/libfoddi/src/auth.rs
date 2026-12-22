@@ -1,5 +1,5 @@
 //! The protocol of `authd`, which keeps the user's password and the key
-//! that seals every secret on the disk (ADR-0088). init gives `authd` an
+//! that seals every secret on the disk (ADR-0096). init gives `authd` an
 //! endpoint to receive on; who may ask what depends on the caller's badge.
 //! Each reply's label is 0 or a negative error code.
 //!

@@ -1,6 +1,6 @@
 # `authd`: the user's password and the key of the secrets
 
-Design in ADR-0088. The client side is `libfoddi::auth`. A caller's badge
+Design in ADR-0096. The client side is `libfoddi::auth`. A caller's badge
 says what it may ask; everything else is refused with `EPERM` and logged.
 
 | Badge | Who | May ask |

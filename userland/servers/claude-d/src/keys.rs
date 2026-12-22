@@ -1,7 +1,7 @@
 //! The agents' keys on the disk: the encrypted store of ADR-0064.
 //!
 //! `FoddiOS/agent-keys.bin` holds every key sealed under the device key
-//! that `authd` keeps (ADR-0088): when the user has a password, it can be
+//! that `authd` keeps (ADR-0096): when the user has a password, it can be
 //! had only after the first sign-in. Slot 0 is Claude's. A key found as plain text (`FoddiOS/claude-key` from
 //! before the store, or `FoddiOS/agent-keys/N` put there by hand) is
 //! taken into the store at start and its file removed. Keys are never

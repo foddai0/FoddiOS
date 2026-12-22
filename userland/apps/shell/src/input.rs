@@ -1,6 +1,6 @@
 //! Typed text for the sign-in screen and the setup: a line of text with
 //! its editing keys, drawn as dots when it is a password, and the calls to
-//! `authd` (ADR-0088).
+//! `authd` (ADR-0096).
 
 use foddi_gfx::font::Font;
 use foddi_gfx::ui;

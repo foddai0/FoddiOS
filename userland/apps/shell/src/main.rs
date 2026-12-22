@@ -21,7 +21,7 @@
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
 //! Settings only, ADR-0049), 19 = `audiod`, 20 = `authd` (the password,
-//! ADR-0088). Start argument 0: the system slot (0
+//! ADR-0096). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -91,7 +91,7 @@ pub const NVGPU: ipc::Handle = 18;
 /// The sound server (`audiod`), unbadged: the shell mints a badge for each
 /// Windows program.
 pub const AUDIO: ipc::Handle = 19;
-/// The user's password (`authd`, ADR-0088), unbadged: the shell signs the
+/// The user's password (`authd`, ADR-0096), unbadged: the shell signs the
 /// user in and mints a badge for Settings and for apps that keep secrets.
 pub const AUTHD: ipc::Handle = 20;
 

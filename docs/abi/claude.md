@@ -77,7 +77,7 @@ with `EAGAIN`. `claude-d` blocks while it waits for the network.
 The key is kept sealed in the key store `/disk/FoddiOS/agent-keys.bin` (slot 0, ADR-0064) under the device key, which `claude-d` asks `authd` for (`docs/abi/auth.md`).
 With a user password that key is encrypted with it, and `claude-d` has no key until the user
 signs in; without one it is on the same disk, so this is not protection against someone who
-holds the disk (ADR-0088);
+holds the disk (ADR-0096);
 a key found as text in `/disk/FoddiOS/claude-key` is taken into the store at start. When
 `/disk/claude-test-server` exists, `claude-d` talks to the stand-in
 API of `tools/nethelper.py` (`foddios.test`, port 8445, DNS on the QEMU
