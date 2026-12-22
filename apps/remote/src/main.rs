@@ -98,6 +98,12 @@ fn random(out: &mut [u8]) {
     syscall::random(out);
 }
 
+/// Empties `text`, its bytes overwritten first.
+fn wipe(text: &mut String) {
+    let mut bytes = core::mem::take(text).into_bytes();
+    bytes.fill(0);
+}
+
 /// A fingerprint as 64 hex digits.
 fn hex(f: &[u8; 32]) -> String {
     let mut s = String::new();
@@ -684,7 +690,7 @@ fn main() -> i32 {
                     s.client.leave();
                     println!("remote: session ended ({} frames)", s.frames);
                 }
-                app.password.clear();
+                wipe(&mut app.password);
                 println!("remote: closed");
                 return 0;
             }
@@ -758,8 +764,9 @@ fn main() -> i32 {
             app.message = None;
             match connect(&app, &mut disk) {
                 Ok(s) => {
-                    // The password is not kept once it has been used.
-                    app.password.clear();
+                    // The password is not kept once it has been used. After a
+                    // refusal it stays in the form, to be corrected.
+                    wipe(&mut app.password);
                     app.page = Page::Session;
                     session = Some(s);
                     // The other computer draws its pointer in the picture.
