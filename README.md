@@ -36,8 +36,8 @@ directed and tested by me.
 | **Signed automatic updates** | |
 | ![Updates](docs/screenshots/updates.png) | |
 
-The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
-theme in dark mode.
+The screenshots show FoddiOS 1.0.0 and 1.1.0 with the default look, the
+Maestrale theme in dark mode.
 
 ### Themes
 
