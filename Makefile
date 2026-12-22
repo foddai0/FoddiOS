@@ -421,7 +421,9 @@ run-uefi: iso $(DISK)
 SETUP_NAME = move:-2000,-2000 move:616,370 press release until:shell:_language_it wait:0.3 \
   move:-2000,-2000 move:500,454 press release until:shell:_keyboard_layout_us shift-v a l e r i o ret
 SETUP_KEYS = $(SETUP_NAME) until:shell:_setup_page_Claude esc
-SETUP_DISK_KEYS = $(SETUP_NAME) until:shell:_setup_page_Password esc until:shell:_setup_page_Claude esc
+# The steps after the name, skipped (on a disk).
+SETUP_SKIP = until:shell:_setup_page_Password esc until:shell:_setup_page_Claude esc
+SETUP_DISK_KEYS = $(SETUP_NAME) $(SETUP_SKIP)
 
 # The boot test drives the desktop through the QEMU monitor (tools/qemu-keys.py):
 # pick Italian, type a name, open About from the taskbar, drag it by its title
@@ -1630,7 +1632,7 @@ test-boot: test-deps
 	    "2026-12-17 21:06:41 sign-in webadmin: wrong user name or password" "2026-12-17 22:30:00 update updated: manifest refused: Signature" \
 	    "2026-12-17 22:30:05 update updated: package refused: 100 bytes, checksum wrong" | mcopy -i build/disk-health-$$fw.img - ::/FoddiOS/security.log; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
-	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	    QEMU_KEYS="until:shell:_ready h i ret $(SETUP_SKIP) until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
 	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm \
 	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
@@ -1736,7 +1738,7 @@ test-boot: test-deps
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
 	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
-	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
+	    QEMU_KEYS="until:shell:_ready h i ret $(SETUP_SKIP) until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
