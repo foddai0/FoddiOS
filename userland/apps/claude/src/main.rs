@@ -222,6 +222,7 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_BACKUP_STATUS, _) => "claude.action.backup_status",
         (ACTION_NETWORK_DEVICES, _) => "claude.action.network_devices",
         (ACTION_NAME_DEVICE, _) => "claude.action.name_device",
+        (ACTION_MISSING_FUNCTIONS, _) => "claude.action.missing_functions",
         _ => "claude.action.other",
     }
 }

@@ -423,7 +423,7 @@ fn put_paths(buf: &mut [u8], plan: &Plan) -> usize {
     n
 }
 
-const ACTION_NAMES: [&str; 17] = [
+const ACTION_NAMES: [&str; 18] = [
     "?",
     "list",
     "read",
@@ -441,6 +441,7 @@ const ACTION_NAMES: [&str; 17] = [
     "network devices",
     "name device",
     "backup status",
+    "missing functions",
 ];
 
 /// Appends a line to the activity log on the disk.
@@ -1128,6 +1129,7 @@ fn next_piece(
                         | ACTION_READ
                         | ACTION_LIST_WINDOWS
                         | ACTION_SYSTEM_EVENTS
+                        | ACTION_MISSING_FUNCTIONS
                         | ACTION_SYSTEM_HEALTH
                         | ACTION_SECURITY_STATUS
                         | ACTION_BACKUP_STATUS

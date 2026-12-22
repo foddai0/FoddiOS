@@ -1110,7 +1110,7 @@ test-boot-desktop: test-deps
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
 	      "shell: Claude opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: Claude brings window" \
-	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool backup status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: answer finished (0, 9 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
+	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool backup status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: tool missing functions MISSING.EXE (ok)" "claude-d: answer finished (0, 10 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
@@ -1134,7 +1134,7 @@ test-boot-desktop: test-deps
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
 	      "winrun: missing.exe: missing USER32.dll!LockWorkStation" "missing.exe: Before the missing function" \
 	      "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
-	      "winrun: missing.exe: missing function written to C:\\FoddiOS\\winrun-missing.log" \
+	      "winrun: missing.exe: missing function written to C:\\FoddiOS\\winrun-missing.log" "winrun: missing.exe: missing imports written to C:\\FoddiOS\\winrun-missing.log" \
 	      "winrun: missing.exe exited with code 3221225785" \
 	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
@@ -1515,9 +1515,10 @@ test-boot-desktop: test-deps
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" \
 	      "files: running 'missing.exe'" "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
-	      "winrun: missing.exe: showing the missing-function dialog" "display: window 'Funzione non disponibile'" "winrun: missing.exe: missing-function dialog closed" || exit 1; \
+	      "winrun: missing.exe: missing imports already in C:\\FoddiOS\\winrun-missing.log" "winrun: missing.exe: showing the missing-function dialog" "display: window 'Funzione non disponibile'" "winrun: missing.exe: missing-function dialog closed" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
 	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/winrun-missing.log | grep -c ' missing.exe called USER32.dll!LockWorkStation')" -ge 3 || { echo "FAIL: the missing-function report was not kept"; exit 1; }; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/winrun-missing.log | grep -c ' missing.exe lacks 1 import: USER32.dll!LockWorkStation')" -eq 1 || { echo "FAIL: the imports missing.exe lacks are not in the report once"; exit 1; }; \
 	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \

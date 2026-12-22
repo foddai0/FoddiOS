@@ -6,7 +6,9 @@
 //! leaves the machine by itself. The program then ends, as it cannot go on.
 //!
 //! The log holds the time, the program's file name and the functions; no
-//! paths, arguments or contents.
+//! paths, arguments or contents. Besides the call that ended a program,
+//! it lists, once, the imports each loaded program or DLL file lacks
+//! (ADR-0097), which Claude can read through a tool when the user asks.
 
 use crate::{api, files, process, user};
 use alloc::format;
@@ -71,6 +73,62 @@ pub fn report(function: &str) {
         }
         println!("winrun: {name}: missing-function dialog closed");
     }
+}
+
+/// The most missing imports named on a load line.
+const LACKS_MAX: usize = 48;
+
+/// Notes in the log, when a program or DLL file is loaded, the imports
+/// `missing` ("DLL!name") that FoddiOS does not provide (ADR-0097), so the
+/// report lists what a program lacks even if it never calls them. A line
+/// already in the log for the same file and imports is not written again.
+pub fn note_load(name: &str, missing: &[String]) {
+    if missing.is_empty() {
+        return;
+    }
+    let mut list = String::new();
+    for (i, f) in missing.iter().take(LACKS_MAX).enumerate() {
+        if i > 0 {
+            list.push_str(", ");
+        }
+        list.push_str(f);
+    }
+    if missing.len() > LACKS_MAX {
+        list.push_str(&format!(" and {} more", missing.len() - LACKS_MAX));
+    }
+    let n = missing.len();
+    let what = format!(" {name} lacks {n} import{}: {list}\r\n", if n == 1 { "" } else { "s" });
+    // A program that never uses the disk should not keep a client slot of
+    // its server for the whole run.
+    let had_disk = files::is_mounted("disk");
+    if logged(what.as_bytes()) {
+        println!("winrun: {name}: missing imports already in {LOG}");
+    } else {
+        let line = format!("{}{what}", timestamp());
+        match append(line.as_bytes()) {
+            Ok(()) => println!("winrun: {name}: missing imports written to {LOG}"),
+            Err(e) => println!("winrun: {name}: cannot write {LOG}: error {e}"),
+        }
+    }
+    if !had_disk {
+        files::unmount_last("disk");
+    }
+}
+
+/// Whether a line of the log ends with `tail` (time stamps aside).
+fn logged(tail: &[u8]) -> bool {
+    let Ok(m) = files::mount("disk") else { return false };
+    let Ok(f) = m.open(LOG_FILE) else { return false };
+    let mut text = alloc::vec![0u8; f.size.min(LOG_MAX + 4096) as usize];
+    let mut n = 0;
+    while n < text.len() {
+        match m.read(&f, n as u64, &mut text[n..]) {
+            Ok(0) | Err(_) => break,
+            Ok(got) => n += got,
+        }
+    }
+    m.close(f);
+    text[..n].windows(tail.len()).any(|w| w == tail)
 }
 
 /// Local time as "YYYY-MM-DD HH:MM:SS".

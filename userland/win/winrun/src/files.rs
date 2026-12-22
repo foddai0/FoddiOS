@@ -167,6 +167,24 @@ pub fn detach_all() {
     }
 }
 
+/// Whether the filesystem `name` is mounted already.
+pub fn is_mounted(name: &str) -> bool {
+    process::get().mounts.iter().any(|(n, _)| n == name)
+}
+
+/// Lets go of the filesystem `name` if it was the last one mounted, so its
+/// server's client slot is free for others; a later `mount` connects
+/// again. Only the last: each mount's buffer follows from its place in
+/// the list.
+pub fn unmount_last(name: &str) {
+    let p = process::get();
+    if p.mounts.last().is_some_and(|(n, _)| n == name)
+        && let Some((_, m)) = p.mounts.pop()
+    {
+        m.detach();
+    }
+}
+
 pub fn mount(name: &str) -> Result<&'static mut Mount, u32> {
     let p = process::get();
     if let Some(i) = p.mounts.iter().position(|(n, _)| n == name) {

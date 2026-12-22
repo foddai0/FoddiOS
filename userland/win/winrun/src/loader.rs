@@ -403,9 +403,12 @@ fn resolve_imports(image: &mut [u8], img: &Image, name: &str) -> Result<(), Load
     }
     let missing = &process::get().missing[missing_before..];
     println!("winrun: {name}: {provided} imported functions provided, {} missing", missing.len());
+    let mut names = alloc::vec::Vec::new();
     for (dll, function) in missing {
         println!("winrun: {name}: missing {dll}!{function}");
+        names.push(alloc::format!("{dll}!{function}"));
     }
+    crate::missing::note_load(name, &names);
     Ok(())
 }
 
@@ -439,9 +442,10 @@ fn resolve_imports32(image: &mut [u8], img: &Image, name: &str) -> Result<(), Lo
     }
     let provided = slots.len() - missing.len();
     println!("winrun: {name}: {provided} imported functions provided, {} missing", missing.len());
-    for m in missing {
+    for m in &missing {
         println!("winrun: {name}: missing {m}");
     }
+    crate::missing::note_load(name, &missing);
     Ok(())
 }
 

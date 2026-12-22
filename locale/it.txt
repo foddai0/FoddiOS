@@ -390,7 +390,7 @@ claude.key.malformed = Questa non sembra una chiave API.
 claude.key.unreachable = Anthropic non è raggiungibile. Controlla la connessione di rete.
 claude.key.no_network = Nessuna scheda di rete. In VirtualBox usa la scheda virtio-net.
 claude.key.unsaved = Non c'è un disco dove salvare la chiave: funziona fino al riavvio.
-claude.key.note = Ciò che scrivi e i file, le cartelle, le finestre e le informazioni di sistema (eventi, salute, sicurezza, dispositivi della rete, backup) che Claude consulta, e i rapporti dei dischi che scegli di inviare, vanno ad Anthropic (USA), secondo i suoi termini e la sua informativa privacy. La chiave resta su questo disco. Claude può sbagliare: verifica ciò che conta. L'uso è addebitato al tuo account Anthropic.
+claude.key.note = Ciò che scrivi e i file, le cartelle, le finestre e le informazioni di sistema (eventi, salute, sicurezza, dispositivi della rete, backup, il rapporto delle funzioni che mancano ai programmi Windows) che Claude consulta, e i rapporti dei dischi che scegli di inviare, vanno ad Anthropic (USA), secondo i suoi termini e la sua informativa privacy. La chiave resta su questo disco. Claude può sbagliare: verifica ciò che conta. L'uso è addebitato al tuo account Anthropic.
 claude.connect = Collega
 claude.new = Nuova chat
 claude.disconnect = Scollega
@@ -515,6 +515,7 @@ claude.action.security_status = Ha controllato il Centro sicurezza
 claude.action.backup_status = Ha controllato i backup
 claude.action.network_devices = Ha guardato i dispositivi della rete
 claude.action.name_device = Ha dato un nome a un dispositivo della rete
+claude.action.missing_functions = Ha letto il rapporto delle funzioni che mancano ai programmi Windows
 
 installer.window = Installa FoddiOS
 installer.title = Installa FoddiOS su questo computer

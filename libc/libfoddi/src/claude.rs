@@ -110,6 +110,9 @@ pub const ACTION_NETWORK_DEVICES: u64 = 14;
 pub const ACTION_NAME_DEVICE: u64 = 15;
 /// Read the state of the backups (S7, ADR-0058).
 pub const ACTION_BACKUP_STATUS: u64 = 16;
+/// Read winrun's missing-function report (first path: the program asked
+/// about, or empty; ADR-0097).
+pub const ACTION_MISSING_FUNCTIONS: u64 = 17;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;
