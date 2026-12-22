@@ -439,7 +439,8 @@ impl Center {
     }
 
     /// Turns Do not disturb on or off, until the next restart: while it is
-    /// on, notifications only go to the list, except a failing disk.
+    /// on, notifications only go to the list, except a failing disk. The
+    /// repair card (`health_card`) is not a notification and still asks.
     pub fn set_quiet(&mut self, d: &Display, on: bool) {
         self.quiet = on;
         if on && self.showing.is_some_and(|k| !k.is_alarm()) {

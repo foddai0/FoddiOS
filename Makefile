@@ -1914,7 +1914,7 @@ test-audio:
 # floating bar and with the stand-in Claude: the tiles switch Do not
 # disturb and the dark mode, the slider moves the volume, a click on the field turns the panel into the
 # chat, which grows to almost the whole screen and goes back step by step
-# with Escape. Then the Claude icon brings the same conversation back, a
+# with Escape, and asks before a folder is deleted. Then the Claude icon brings the same conversation back, a
 # click outside puts it away, and typing in the quick panel opens it with
 # what was typed.
 QUICK_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:3 \
@@ -1926,7 +1926,8 @@ QUICK_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1
   move:-2000,-2000 move:700,692 press release until:claude:_ready wait:1 dump:build/screen-panel-empty-$$fw.ppm \
   c i a o ret until:claude:_answer_done wait:1 dump:build/screen-panel-chat-$$fw.ppm \
   ctrl-up until:claude:_panel_Full wait:2 dump:build/screen-panel-full-$$fw.ppm \
-  esc until:claude:_panel_Chat wait:1 esc until:claude:_panel_hidden wait:1 \
+  esc until:claude:_panel_Chat wait:1 c a r t e l l a ret until:claude:_asking_to_confirm wait:1 dump:build/screen-panel-confirm-$$fw.ppm \
+  move:-2000,-2000 move:905,682 press release until:claude:_answer_done wait:1 esc until:claude:_panel_hidden wait:1 \
   move:-2000,-2000 move:786,764 press release until:claude:_panel_Chat wait:2 dump:build/screen-panel-again-$$fw.ppm \
   move:-2000,-2000 move:60,400 press release until:claude:_panel_hidden wait:1 \
   move:-2000,-2000 move:667,764 press release until:shell:_quick_panel_open wait:1 \
@@ -1946,8 +1947,8 @@ test-quick: $(DISK) $(TEST_KEYS)
 	    "shell: quick panel Ask" "shell: opening the assistant's panel" "claude: panel Chat 430x590 at 532,128" \
 	    "claude: ready, connected" "claude: asked (1 turns)" "claude: panel Full 1232x694 at 24,24" "claude: panel hidden" \
 	    "shell: quick panel open, Look { online: Some(true), quiet: true, dark: true, motion: true, volume: Some(Sound { volume: 40, muted: false, " \
-	    "claude: asked (3 turns)" || exit 1; \
-	  grep -a -A999 "claude: asked (3 turns)" build/foddios-$$fw.log | grep -aq "claude: answer done" \
+	    "claude: asking to confirm Claude" "claude: the user allowed it" "claude: asked (10 turns)" || exit 1; \
+	  grep -a -A999 "claude: asked (10 turns)" build/foddios-$$fw.log | grep -aq "claude: answer done" \
 	    || { echo "FAIL: the question typed in the quick panel got no answer"; exit 1; }; \
 	done
 

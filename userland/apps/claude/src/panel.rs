@@ -7,7 +7,8 @@
 //!
 //! The surface always has the panel's largest size; the panel is a
 //! rectangle inside it that moves, so nothing is allocated while it grows.
-//! Pixels outside the panel are transparent and let clicks through.
+//! Pixels outside the panel are transparent: a click there hides the panel
+//! and goes to what is below.
 
 use foddi_gfx::anim::{self, Ease, Timeline};
 use foddi_gfx::fonts::Fonts;

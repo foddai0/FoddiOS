@@ -27,7 +27,9 @@ of the shapes and of the motion on 2026-12-21.
   from there. The quick panel stays below it until the window list says
   that the other one has the focus, so nothing flashes in between.
 - **Three steps.** Quick panel, chat (430 x 590), almost the whole screen
-  (24 px from the edges, at most 1600 x 1100, the text in a middle column).
+  (24 px from the screen's edges and 10 px from the taskbar, at most 1600 x 1100, the text in a middle column).
+  When the assistant asks before deleting or replacing something, the
+  question has the panel's full width and as many lines as it needs.
   The arrow and Ctrl+Up / Ctrl+Down change the size; Escape goes back one
   step; a click outside hides the panel. The program keeps running while
   hidden: the shell brings the same conversation back with
@@ -39,7 +41,8 @@ of the shapes and of the motion on 2026-12-21.
 - **The blur's working memory grows** from 320 KiB to 880 KiB, enough for a
   pane of 1600 x 1100 pixels (see ADR-0070).
 - **Do not disturb** keeps notifications in the list without showing their
-  card; the card of a failing disk still shows. It ends at a restart, so
+  card; the card of a failing disk and the one that asks about a repair
+  still show. It ends at a restart, so
   nobody misses notices for weeks because of a forgotten switch.
 
 ## Alternatives

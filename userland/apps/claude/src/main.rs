@@ -251,15 +251,17 @@ mod connect_layout {
     }
     pub const QR_BOX: Rect = Rect::new(PAD + 20, 150 + 20, 150, 150);
     pub const LABEL_Y: i32 = 374;
-    pub fn field() -> Rect {
-        Rect::new(PAD, 384, win_w() - 2 * PAD, size::FIELD_HEIGHT)
+    pub fn field(f: &Fonts, lang: Lang) -> Rect {
+        let w = button(f, lang).x - 8 - PAD;
+        Rect::new(PAD, 384, w, size::FIELD_HEIGHT)
     }
     pub const STATUS_Y: i32 = 440;
     pub const NOTE_Y: i32 = 478;
 
+    /// Connect, beside the field: the note below keeps its full width.
     pub fn button(f: &Fonts, lang: Lang) -> Rect {
         let w = ui::button_width(&f.medium14, tr(lang, "claude.connect"));
-        Rect::new(win_w() - PAD - w, win_h() - PAD - size::CONTROL_HEIGHT, w, size::CONTROL_HEIGHT)
+        Rect::new(win_w() - PAD - w, 384, w, size::FIELD_HEIGHT)
     }
 }
 
@@ -278,7 +280,42 @@ mod chat_layout {
     pub const TOP_H: i32 = 56;
     pub const BOTTOM_H: i32 = 76;
     pub fn list() -> Rect {
-        Rect::new(0, TOP_H, win_w(), win_h() - TOP_H - BOTTOM_H)
+        Rect::new(0, TOP_H, win_w(), win_h() - TOP_H - bottom_h())
+    }
+
+    /// The height of the input row, or of the confirmation that takes its
+    /// place: that one is as tall as its question, which must be read
+    /// whole.
+    pub fn bottom_h() -> i32 {
+        BOTTOM.load(Ordering::Relaxed)
+    }
+    static BOTTOM: AtomicI32 = AtomicI32::new(BOTTOM_H);
+    const QUESTION_LINE: i32 = 19;
+
+    /// Sets [`bottom_h`] for what is shown now.
+    pub fn measure(f: &Fonts, lang: Lang, question: Option<&str>) {
+        let h = question.map_or(BOTTOM_H, |q| {
+            let lines = f.medium14.line_count(q, question_place(f, lang).w);
+            let buttons = if in_panel() { size::CONTROL_HEIGHT + 12 } else { 0 };
+            (lines * QUESTION_LINE + 36 + buttons).max(BOTTOM_H)
+        });
+        BOTTOM.store(h, Ordering::Relaxed);
+    }
+
+    /// Where the question goes: above the buttons in the panel, beside
+    /// them in the window.
+    pub fn question_place(f: &Fonts, lang: Lang) -> Rect {
+        let (x, w) = if in_panel() {
+            column()
+        } else {
+            (PAD - 8, confirm_buttons(f, lang).1.x - 16 - (PAD - 8))
+        };
+        Rect::new(x, win_h() - bottom_h() + 18, w, bottom_h() - 36)
+    }
+    pub fn draw_question(c: &mut Canvas, f: &Fonts, lang: Lang, q: &str) {
+        let r = question_place(f, lang);
+        let ink = color::foreground();
+        f.medium14.draw_wrapped(c, r.x, r.y + 14, r.w, QUESTION_LINE, q, ink);
     }
     /// The widest column of text in the panel.
     const COLUMN_W: i32 = 760;
@@ -334,9 +371,10 @@ mod chat_layout {
     /// The Allow and Don't allow buttons of a confirmation.
     pub fn confirm_buttons(f: &Fonts, lang: Lang) -> (Rect, Rect) {
         let y = win_h() - BOTTOM_H + 22;
+        let right = if in_panel() { column().0 + column().1 } else { win_w() - PAD + 8 };
         let aw = ui::button_width(&f.medium14, tr(lang, "claude.confirm.allow"));
         let dw = ui::button_width(&f.medium14, tr(lang, "claude.confirm.deny"));
-        let allow = Rect::new(win_w() - PAD + 8 - aw, y, aw, size::CONTROL_HEIGHT);
+        let allow = Rect::new(right - aw, y, aw, size::CONTROL_HEIGHT);
         let deny = Rect::new(allow.x - 8 - dw, y, dw, size::CONTROL_HEIGHT);
         (allow, deny)
     }
@@ -395,7 +433,7 @@ impl<'f> App<'f> {
             }
         }
         match self.screen {
-            Screen::Connect => hit(connect_layout::field(), Target::Field)
+            Screen::Connect => hit(connect_layout::field(self.f, self.lang), Target::Field)
                 .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
             Screen::Chat if self.confirm.is_some() => {
                 let (allow, deny) = chat_layout::confirm_buttons(self.f, self.lang);
@@ -915,11 +953,11 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
 
     // The key field.
     f.medium14.draw(c, PAD, LABEL_Y, tr(lang, "claude.key.label"), color::foreground());
-    let shown = text::tail_that_fits(&f.regular14, app.key.as_str(), field().w - 24);
+    let shown = text::tail_that_fits(&f.regular14, app.key.as_str(), field(f, lang).w - 24);
     ui::text_field(
         c,
         &f.regular14,
-        field(),
+        field(f, lang),
         shown,
         tr(lang, "claude.key.placeholder"),
         true,
@@ -955,6 +993,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
 fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     use chat_layout::*;
     let lang = app.lang;
+    measure(f, lang, app.confirm.as_ref().map(|q| q.as_str()));
 
     // Messages, bottom-aligned, scrolled.
     let old = c.set_clip(list());
@@ -1018,27 +1057,18 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
 
     // Input row, or the confirmation question.
     if app.panel.is_none() {
-        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), BOTTOM_H), color::canvas());
+        c.fill_rect(Rect::new(0, win_h() - bottom_h(), win_w(), bottom_h()), color::canvas());
     }
-    if app.panel.is_none() {
-        c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::separator());
+    if app.panel.is_none() || app.confirm.is_some() {
+        c.fill_rect(Rect::new(0, win_h() - bottom_h(), win_w(), 1), color::separator());
     }
     if let Some(q) = &app.confirm {
         if app.panel.is_none() {
-            let r = Rect::new(0, win_h() - BOTTOM_H + 1, win_w(), BOTTOM_H - 1);
+            let r = Rect::new(0, win_h() - bottom_h() + 1, win_w(), bottom_h() - 1);
             c.fill_rect(r, color::surface());
         }
         let (allow, deny) = confirm_buttons(f, lang);
-        let text_w = deny.x - 16 - (PAD - 8);
-        f.medium14.draw_wrapped(
-            c,
-            PAD - 8,
-            win_h() - BOTTOM_H + 32,
-            text_w,
-            19,
-            q.as_str(),
-            color::foreground(),
-        );
+        draw_question(c, f, lang, q.as_str());
         let s = app.state(Target::Deny, true);
         ui::button(c, &f.medium14, deny, tr(lang, "claude.confirm.deny"), ButtonKind::Secondary, s);
         let s = app.state(Target::Allow, true);
