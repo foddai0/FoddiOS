@@ -145,7 +145,7 @@ impl Handles {
 }
 
 /// `path` is `base` or inside it.
-fn below(path: &[u8], base: &[u8]) -> bool {
+pub fn below(path: &[u8], base: &[u8]) -> bool {
     path.len() >= base.len()
         && path[..base.len()].eq_ignore_ascii_case(base)
         && (path.len() == base.len() || path[base.len()] == b'/')

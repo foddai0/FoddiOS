@@ -39,7 +39,7 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 8 `TRUNCATE` | `data[0]` file id, `data[1]` new size (at most the size) | – |
 | 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
-| 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
+| 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector; bit 32 of `data[2]` is set by servers that never change their volume (`ntfs`) |
 | 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 64 slots) |
 | 13 `TRIM` | – | `data[0]` sectors of free space passed to the disk's `TRIM` (ADR-0048); `EINVAL` when the disk cannot trim |
 | 14 `FRAGMENTATION` | – | `data[0]` files, `data[1]` files in more than one piece, `data[2]` pieces, `data[3]` clusters in files, `data[4]` clusters of fragmented files, `data[5]` runs of free clusters (`fs::Fragmentation`) |
@@ -57,6 +57,14 @@ a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |
 day), time in bits 0–15 (hour << 11 | minute << 5 | second / 2); 0 when
 unknown. Read-only filesystems (`initfs`) answer requests 6–10 with
 `EROFS`.
+
+### ntfs
+
+Windows volumes, read-only (ADR-0108): requests 6–10 and every other one
+that would change the volume answer `EROFS`; `SYNC` succeeds. `OPEN` and
+`READ` answer `EACCES` for encrypted files and `ENOTSUP` (-95) for links
+and for files stored in a way the reader does not know. Names ignore case
+as the volume's own table says. This server never changes the disk.
 
 ### fat
 

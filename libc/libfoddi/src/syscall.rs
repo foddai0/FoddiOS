@@ -250,6 +250,8 @@ pub const ENOSPC: i64 = -28;
 pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
 pub const EACCES: i64 = -13;
+/// What was asked for exists, but this server cannot do it.
+pub const ENOTSUP: i64 = -95;
 pub const ENAMETOOLONG: i64 = -36;
 /// A budget or quota is used up.
 pub const EDQUOT: i64 = -122;

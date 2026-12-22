@@ -141,6 +141,10 @@ impl<N: OpenNode> OpenFiles<N> {
         })
     }
 
+    pub fn is_open(&self, id: usize) -> bool {
+        self.0.get(id).is_some_and(Option::is_some)
+    }
+
     /// The open file `id` of the client with `badge`.
     pub fn get(&self, badge: u64, id: u64) -> Result<N, i64> {
         match self.0.get(id as usize) {

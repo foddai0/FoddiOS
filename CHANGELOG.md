@@ -19,6 +19,14 @@ release moves it under its version when `develop` is merged into `main`.
   default, no disk is converted, and only FoddiOS reads FoddiFS disks.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
+- Windows disks (M37, ADR-0108): NTFS volumes, on internal disks and USB
+  sticks, open in Files, read-only: their files can be read and copied, and
+  opening a disk changes nothing on it (formatting or deleting the
+  partition in Settings still erases it). Shut Windows down fully first
+  (not with fast startup), or the latest changes may be missing. Encrypted
+  files, links and cloud files that are not on the disk are refused with a
+  reason. New: tested on disk images, not yet on a volume made by Windows
+  itself.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and

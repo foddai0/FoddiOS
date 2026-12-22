@@ -9,10 +9,12 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat foddifs ntfs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
+NTFS_DISK := build/ntfs.img
+NTFS_STICK := build/ntfs-stick.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
@@ -27,7 +29,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/ntfs libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +47,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g test-ntfs disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud
 
 all: iso
 
@@ -901,6 +903,12 @@ SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # (bare, power, screens, installer, updates) run with the default bar.
 classic-bar = mmd -i $(1) ::/FoddiOS 2>/dev/null; printf 'taskbar_style=docked\nicon_style=colour\n' | mcopy -o -i $(1) - ::/FoddiOS/appearance
 
+$(NTFS_DISK): tools/mkntfs.py
+	python3 tools/mkntfs.py disk $@
+
+$(NTFS_STICK): tools/mkntfs.py
+	python3 tools/mkntfs.py disk $@ Chiavetta
+
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
 
@@ -940,6 +948,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
 	@$(MAKE) --no-print-directory test-foddifs
+	@$(MAKE) --no-print-directory test-ntfs
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
@@ -947,7 +956,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-backup-cloud
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
+test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
 
 # The remote desktop client without a window, which the server boot test
 # runs on the host (clients/headless).
@@ -1992,6 +2001,49 @@ test-foddifs-5g:
 	  tools/qemu-test.sh build/test/foddifs-5g.iso bios timeout "disk-check: journal: after the cut: 0 problem(s), 0 block(s) lost" \
 	    "disk-check: journal: after the end of the file: 0 problem(s), 0 block(s) lost" \
 	    "disk-check: journal: 5 GiB file complete and intact" "disk-check: journal: done"
+
+# A Windows disk (ADR-0108), on SATA and as a USB stick: Files opens both,
+# shows them read-only, refuses an encrypted file with its reason, and
+# copies the folder "Documenti" of each to the disk. The copies must be the
+# files tools/mkntfs.py wrote, byte for byte, and the images must not have
+# changed by one byte. Pulling the stick out unmounts its volume. Meanwhile
+# tools/ntfs-nfs-check.py tries to reach both disks over NFS: only the folder
+# shared on purpose answers, until the stick goes.
+# The rows of the sidebar: the disk (225), its folders, the two volumes
+# (385 and 417). The first row of a folder is at 222, then every 28.
+NTFS_SCRIPT = seen:installcheck.exe_exited wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:shell:_desktop_ready wait:2 \
+  app:files until:files:_ready wait:1 move:-2000,-2000 move:135,385 press release until:files:_open_Vol(0):/ wait:1 dump:build/screen-ntfs-$$fw.ppm \
+  move:-2000,-2000 move:330,362 dclick until:files:_file_not_shown_(-13) wait:1 dump:build/screen-ntfs-refused-$$fw.ppm \
+  move:-2000,-2000 move:330,222 press release wait:0.5 ctrl-c until:files:_copied_'...' \
+  move:-2000,-2000 move:135,225 press release until:files:_open_Disk:/ wait:0.5 ctrl-v until:files:_pasted_'...' wait:1 \
+  move:-2000,-2000 move:135,449 press release until:files:_open_Vol(1):/ wait:1 \
+  move:-2000,-2000 move:330,222 press release wait:0.5 ctrl-c until:files:_copied_'...' \
+  move:-2000,-2000 move:135,225 press release until:files:_open_Disk:/ wait:0.5 ctrl-v until:files:_pasted_'...' wait:1 \
+  mon:device_del+usbstick until:storaged:_/vol2_unmounted wait:1
+
+test-ntfs: $(DISK) $(NTFS_DISK) $(NTFS_STICK) $(ISO)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-ntfs-$$fw.img; cp $(NTFS_DISK) build/ntfs-sata-$$fw.img; cp $(NTFS_STICK) build/ntfs-usb-$$fw.img; \
+	  mmd -i build/disk-ntfs-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-ntfs-$$fw.img - ::/FoddiOS/sharing; \
+	  echo allow=10.0.2.0/24 | mcopy -i build/disk-ntfs-$$fw.img - ::/FoddiOS/nfs; \
+	  printf 'foddios-accounts 1\nshare DaWindows on=Chiavetta nfs=1 path=Documenti\nend\n' | mcopy -i build/disk-ntfs-$$fw.img - ::/FoddiOS/accounts; \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:12050-:2049" QEMU_HOST_CHECK='python3 tools/ntfs-nfs-check.py "$$SERIAL_LOG" 12050' \
+	  QEMU_IDLE_TIMEOUT=200 QEMU_SATA=1 QEMU_DISK=build/disk-ntfs-$$fw.img QEMU_DISK_RW=1 QEMU_DISK2=build/ntfs-sata-$$fw.img \
+	  QEMU_USB=1 QEMU_USB_DISK=build/ntfs-usb-$$fw.img QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(NTFS_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "ntfs: volume at sector 2048 mounted read-only, 16 MiB" \
+	      "storaged: volume at sector 2048 of disk 2 mounted as /vol1" "storaged: volume at sector 2048 of disk 3 mounted as /vol2" \
+	      "files: volume /vol1 'Disco Windows' (read-only)" "files: volume /vol2 'Chiavetta' (read-only)" \
+	      "files: open Vol(0):/ (7 items)" "files: file not shown (-13)" \
+	      "files: pasted '...' as 'Documenti'" "files: pasted '...' as 'Documenti (2)'" "storaged: /vol2 unmounted" || exit 1; \
+	  cmp $(NTFS_DISK) build/ntfs-sata-$$fw.img && cmp $(NTFS_STICK) build/ntfs-usb-$$fw.img || { echo "FAIL: a Windows disk was changed"; exit 1; }; \
+	  rm -rf build/ntfs-tree build/ntfs-copy-$$fw; mkdir -p build/ntfs-copy-$$fw; python3 tools/mkntfs.py tree build/ntfs-tree || exit 1; \
+	  LC_ALL=C.UTF-8 mcopy -s -i build/disk-ntfs-$$fw.img ::/Documenti "::/Documenti (2)" build/ntfs-copy-$$fw/ || exit 1; \
+	  for copy in "Documenti" "Documenti (2)"; do \
+	    diff -r build/ntfs-tree/Documenti "build/ntfs-copy-$$fw/$$copy" || { echo "FAIL: '$$copy' differs from the Windows disk"; exit 1; }; \
+	  done; \
+	  python3 tools/check-screen.py build/screen-ntfs-$$fw.ppm has=232a3b || exit 1; \
+	  echo "    $$fw: the copied files are the originals, the Windows disks are unchanged"; \
+	done
 
 # Sound (ADR-0083): the HD Audio driver and audiod on QEMU's ICH6 (BIOS)
 # and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two

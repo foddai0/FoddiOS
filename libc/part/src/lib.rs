@@ -56,6 +56,13 @@ impl Guid {
         0x11d2,
         [0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b],
     );
+    /// Windows' recovery tools (an NTFS volume Windows hides).
+    pub const WINDOWS_RECOVERY: Guid = Guid::from_fields(
+        0xde94_bba4,
+        0x06d1,
+        0x4d40,
+        [0xa1, 0x6a, 0xbf, 0xd5, 0x01, 0x79, 0xd6, 0xac],
+    );
     /// BIOS boot partition (holds a BIOS boot loader's second stage).
     pub const BIOS_BOOT: Guid = Guid::from_fields(
         0x2168_6148,

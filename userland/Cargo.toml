@@ -8,6 +8,7 @@ members = [
     "servers/initfs",
     "servers/fat",
     "servers/foddifs",
+    "servers/ntfs",
     "drivers/ps2",
     "servers/display",
     "apps/shell",

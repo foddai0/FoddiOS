@@ -31,6 +31,7 @@ inside the pinned container defined in `tools/docker/Dockerfile`.
 | `make run-uefi` | Same with UEFI firmware (OVMF) |
 | `make test` | Headless boot test with BIOS and UEFI; fails if the expected serial output is missing |
 | `make disk` | Builds `build/disk.img`, a FAT32 test disk (needs mtools) |
+| `make test-ntfs` | Opens a Windows (NTFS) test disk in Files, copies its files and compares them (ADR-0108) |
 | `make clean` | Removes build outputs (keeps the Limine build) |
 
 ## Cloud drives in Settings > Backup

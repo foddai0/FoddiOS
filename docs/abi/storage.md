@@ -33,9 +33,11 @@ zero padded.
 
 Items are a disk's partitions and free areas (1 MiB or more) in disk
 order. Kinds: 0 free, 1 FAT32 volume, 2 EFI system partition, 3 another
-partition, 4 mirror member, 5 FoddiFS volume (ADR-0091). Flag 1: mounted. A disk without a partition table shows one
-free area (or one FAT32 item when the whole disk holds a volume). The name
-is the volume label for FAT32 and FoddiFS volumes, otherwise the GPT partition name.
+partition, 4 mirror member, 5 FoddiFS volume (ADR-0091), 6 NTFS volume
+(Windows, mounted read-only, ADR-0108). Flag 1: mounted. A disk without a
+partition table shows one free area (or one FAT32 item when the whole disk
+holds a volume). The name is the volume label for FAT32, FoddiFS and NTFS
+volumes, otherwise the GPT partition name.
 
 Rules: the disk FoddiOS runs from (`/disk`, `/system`) answers `EPERM` to
 requests 4–7, so do MBR disks (`EINVAL`) and, for `NEW_TABLE`, disks that
@@ -58,4 +60,5 @@ alerts and shows a notification for each new one.
 USB disks (ADR-0026): while a USB disk is plugged in it is listed after the
 block driver's disks. Its volume is `/usb` (its own `fat` server):
 storaged does not mount it and answers `EPERM` to requests 4–7 while it
-holds a FAT32 volume.
+holds a FAT32 volume. NTFS volumes on it are mounted as `/volN`, and
+unmounted when it is pulled out; so are those on the system disk.

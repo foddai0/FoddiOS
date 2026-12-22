@@ -5,17 +5,24 @@
 //! and mounts the volumes of every disk but the system one: for each it
 //! starts a `fat` or `foddifs` server bound to that partition and registers
 //! it with vfs as `/volN`. A volume never changes filesystem unless a
-//! client asks to format it.
+//! client asks to format it. NTFS volumes (Windows disks, ADR-0108) get an
+//! `ntfs` server, which only reads; they are mounted from the system disk
+//! and the USB disk too, whose other volumes are served as `/disk`,
+//! `/system` and `/usb`.
 //!
 //! The disk FoddiOS runs from (the one holding `/disk` or `/system`) is
 //! never changed, and MBR disks are only listed. Every change is logged.
 //!
 //! Capabilities: 0 = the storaged endpoint (receive), 1 = the block
 //! endpoint (send + grant, unbadged: each volume's fat gets a badge of its
-//! own), 2 = vfs (send, badged as storaged's).
+//! own), 2 = vfs (send, badged as storaged's), 3 = the USB disk's block
+//! endpoint (send, storaged's badge), 4 = the same (send + grant, unbadged,
+//! for the volumes).
 
 #![no_std]
 #![no_main]
+
+extern crate alloc;
 
 mod layout;
 
@@ -36,6 +43,8 @@ const BLOCK: Handle = 1;
 const VFS: Handle = 2;
 /// The USB disk's block endpoint (xhci), under storaged's own badge.
 const USB_BLOCK: Handle = 3;
+/// The same endpoint, to give each volume on it a badge of its own.
+const USB_VOLUMES: Handle = 4;
 
 const MAX_DISKS: usize = 16;
 const MAX_VOLUMES: usize = 15;
@@ -206,6 +215,8 @@ impl Disks {
 enum Filesystem {
     Fat32,
     FoddiFs,
+    /// Read only: it cannot be asked for in a format request.
+    Ntfs,
 }
 
 impl Filesystem {
@@ -222,6 +233,7 @@ impl Filesystem {
         match self {
             Filesystem::Fat32 => "FAT32",
             Filesystem::FoddiFs => "FoddiFS",
+            Filesystem::Ntfs => "NTFS",
         }
     }
 }
@@ -435,21 +447,24 @@ impl State {
             self.layouts[disk] = l;
         }
         for disk in 0..self.count {
-            // Their volumes are served elsewhere (/disk, /system, /usb);
-            // an ejected disk's stay unmounted.
-            if self.layouts[disk].system
-                || self.layouts[disk].removable
-                || self.ejected & 1 << disk != 0
-            {
+            // An ejected disk's volumes stay unmounted.
+            if self.ejected & 1 << disk != 0 {
                 continue;
             }
+            // Their FAT32 volumes are served elsewhere (/disk, /system,
+            // /usb); only Windows volumes are mounted from here.
+            let served = self.layouts[disk].system || self.layouts[disk].removable;
             for i in 0..self.layouts[disk].count {
                 let item = self.layouts[disk].items[i];
                 let kind = match item.kind {
                     stg::KIND_FAT32 => Filesystem::Fat32,
                     stg::KIND_FODDIFS => Filesystem::FoddiFs,
+                    stg::KIND_NTFS => Filesystem::Ntfs,
                     _ => continue,
                 };
+                if served && kind != Filesystem::Ntfs {
+                    continue;
+                }
                 if self.volume_at(disk, item.first).is_none() {
                     let _ = self.mount(disk, item.first, item.sectors, kind);
                 }
@@ -513,10 +528,15 @@ impl State {
         let number = (1..=MAX_VOLUMES as u32)
             .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
             .ok_or(ENOSPC)?;
-        let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_VOLUME + slot as u64)?;
+        // The USB driver has one disk: 0 says so to the server.
+        let (from, number_on_driver) = match self.disks.removable(disk) {
+            true => (USB_VOLUMES, 0),
+            false => (BLOCK, disk as u64 + 1),
+        };
+        let blk = ipc::cap_mint(from, rights::SEND | rights::GRANT, BADGE_VOLUME + slot as u64)?;
         let volume =
             Volume { disk, first, other: None, number, process: 0, endpoint: 0, mirror: None };
-        self.start_volume(slot, volume, blk, kind, [disk as u64 + 1, first, sectors])
+        self.start_volume(slot, volume, blk, kind, [number_on_driver, first, sectors])
     }
 
     /// Starts the server of a `kind` volume on the block device `blk` (the
@@ -543,6 +563,7 @@ impl State {
         let spawned = match kind {
             Filesystem::Fat32 => process::spawn("fat", &grants, [3, at[0], at[1], 0]),
             Filesystem::FoddiFs => process::spawn("foddifs", &grants, [at[0], at[1], at[2], 0]),
+            Filesystem::Ntfs => process::spawn("ntfs", &grants, [at[0], at[1], at[2], 0]),
         };
         let _ = ipc::cap_close(blk);
         match spawned {
@@ -1310,6 +1331,12 @@ impl State {
     fn usb_changed(&mut self) {
         // A disk that went (or came) is no longer ejected.
         self.ejected &= !(1 << self.disks.fixed);
+        // What was mounted from the disk that was there.
+        for slot in 0..MAX_VOLUMES {
+            if self.volumes[slot].is_some_and(|v| v.disk == self.disks.fixed) {
+                self.unmount(slot);
+            }
+        }
         self.count = self.disks.count().min(MAX_DISKS);
         self.log_usb();
         self.scan();
