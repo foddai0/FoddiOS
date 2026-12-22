@@ -494,7 +494,7 @@ def panel_disconnects(log, port, panel, password, fingerprint):
     body = c.expect(CONTROL, BYE, 30)
     check(body[0] == 0, f"the goodbye after Disconnect has reason {body[0]}")
     gone(c)
-    wait_log(log, rb"remoted: 10\.0\.2\.2: disconnected at the machine", 30)
+    wait_log(log, rb"remoted: 10\.0\.2\.2: disconnected by an administrator", 30)
     end = time.time() + 15
     while 'name="disconnect"' in panel.page():
         check(time.time() < end, "the web panel still shows the session that was ended")

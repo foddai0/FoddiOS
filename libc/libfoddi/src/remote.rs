@@ -3,7 +3,7 @@
 //!
 //! `remoted` listens only while the file [`FILE`] exists on the disk. It is
 //! made and removed by the switch on Settings > Network > Remote desktop
-//! (and by the web panel and the server console); the server looks for it
+//! (and by the web panel); the server looks for it
 //! about once a second, so a change takes effect at once. A fresh disk has
 //! no such file: nothing listens on the network until the user asks for it.
 //!

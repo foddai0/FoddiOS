@@ -10,7 +10,7 @@
 //!
 //! It listens only while the file `FoddiOS/remote-desktop` exists on the
 //! disk (`libfoddi::remote`): the switch is looked at once a second, so
-//! Settings, the web panel and the server console turn it on and off
+//! Settings and the web panel turn it on and off
 //! without a restart. While it runs it keeps `FoddiOS/remote-status`
 //! current for them.
 //! People sign in as the machine's administrator (`accounts.rs`). When
@@ -444,7 +444,7 @@ struct Server {
     accounts: Accounts,
     /// The optional features announced: all, or all but the clipboard.
     features: u32,
-    /// What Settings, the web panel and the server console are told.
+    /// What Settings, the web panel and the server console show.
     status: Status,
 }
 
@@ -1339,12 +1339,12 @@ fn serve(server: &mut Server, s: &mut Session, t: &mut Tls) -> Stopped {
         if now.saturating_sub(looked) >= SWITCH_MS {
             looked = now;
             let on = remote::enabled(&mut server.disk);
-            // Asked at the machine, in the web panel or in the console.
+            // Asked in Settings (inside the remote session) or in the web panel.
             let leave = remote::take_disconnect(&mut server.disk);
             if used && (!on || leave) {
                 if on {
-                    println!("remoted: {}: disconnected at the machine", s.peer);
-                    s.bye(bye::USER, "ended at the machine");
+                    println!("remoted: {}: disconnected by an administrator", s.peer);
+                    s.bye(bye::USER, "ended by an administrator");
                 } else {
                     s.bye(bye::SWITCHED_OFF, "remote desktop was switched off");
                 }

@@ -1488,7 +1488,7 @@ test-boot-devices: test-deps
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
 	      "display: remote screens gone" "remote-check: done" \
-	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: disconnected at the machine" \
+	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: disconnected by an administrator" \
 	      "webadmin: remote desktop: asked to disconnect (saved: true)" "webadmin: remote desktop turned off (saved: true)" \
 	      "remoted: switched off, not listening any more" "webadmin: remote desktop turned on (saved: true)" \
 	      "remoted: 10.0.2.2: unexpected message, closing" \
