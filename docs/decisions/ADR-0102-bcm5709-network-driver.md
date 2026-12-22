@@ -38,8 +38,9 @@ recommended an Intel card, for three reasons. This ADR revisits them:
    `firmware/NOTICE`). The Broadcom PHY's auxiliary status encoding was
    checked against FreeBSD's `brgphy` (facts only). The legal review
    pointed out that this follows `bce` more closely than ADR-0037's
-   interface facts did; whether that fits the project's "from scratch"
-   rule is Valerio's call, recorded here when he answers.
+   interface facts did. Valerio accepted this on 2026-12-22: following
+   the BSD-licensed `bce` driver this closely is fine, with its notice
+   shipped.
 2. **What it does**: the bootcode handshake (driver mailbox messages with
    sequence numbers, the reset signature, the driver pulse every second),
    the 5709's software reset, DMA set-up, context memory in two host pages,
