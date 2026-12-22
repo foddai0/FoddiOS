@@ -11,6 +11,7 @@
 //! user anna pbkdf2=... nt=... groups=family
 //! group family
 //! share Photos on=disk nfs=0 read=g:family write=u:anna path=Photos
+//! ids 1003 u:admin=1000 u:anna=1001 g:family=1002
 //! end
 //! ```
 //!
@@ -27,6 +28,13 @@
 //!   read it or also change it. `nfs=1` also exports it over NFS to the
 //!   local network.
 //!
+//! - Every user and group has a **number** (`ids`: the next free one, then
+//!   who has which), which file permissions on a FoddiFS volume refer to
+//!   (ADR-0091). A file never gives a number to somebody else, so permissions
+//!   left behind by a removed user cannot fall to a new one of that name.
+//!   A file without them (from before) gets them in the order of its lines,
+//!   the same ones each time it is read.
+//!
 //! The crate does no I/O and no hashing (the caller hashes), so it is
 //! tested on the host with `cargo test`. Sizes are fixed: no heap.
 
@@ -40,6 +48,10 @@ pub const PATH_MAX: usize = 160;
 /// Room that always holds a whole accounts file.
 pub const FILE_MAX: usize = 32 * 1024;
 const HEADER: &str = "foddios-accounts 1";
+/// The first number given to a user or group; those below are the system's.
+const FIRST_ID: u32 = 1000;
+/// The number of somebody who is not known (an NFS client): never given.
+pub const NOBODY: u32 = u32::MAX;
 
 /// A short name: user, group, share or volume label.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -142,6 +154,8 @@ impl Hash {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct User {
     pub name: Name,
+    /// The user's number in file permissions.
+    pub id: u32,
     pub admin: bool,
     pub password: Option<Hash>,
     pub nt: Option<[u8; 16]>,
@@ -152,6 +166,8 @@ pub struct User {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Group {
     pub name: Name,
+    /// The group's number in file permissions.
+    pub id: u32,
 }
 
 /// Users and groups, a bit per slot.
@@ -219,6 +235,8 @@ pub struct Accounts {
     pub users: [Option<User>; MAX_USERS],
     pub groups: [Option<Group>; MAX_GROUPS],
     pub shares: [Option<Share>; MAX_SHARES],
+    /// The next number for a user or group.
+    next_id: u32,
 }
 
 impl Default for Accounts {
@@ -233,7 +251,72 @@ impl Accounts {
             users: [None; MAX_USERS],
             groups: [None; MAX_GROUPS],
             shares: [None; MAX_SHARES],
+            next_id: FIRST_ID,
         }
+    }
+
+    fn new_id(&mut self) -> u32 {
+        let id = self.next_id;
+        self.next_id = id.saturating_add(1).min(NOBODY - 1);
+        id
+    }
+
+    fn id_taken(&self, id: u32) -> bool {
+        self.users.iter().flatten().any(|u| u.id == id)
+            || self.groups.iter().flatten().any(|g| g.id == id)
+    }
+
+    /// Takes the numbers of the `ids` line; whoever is not in it, or has a
+    /// number that is not valid, gets a new one.
+    fn parse_ids(&mut self, line: &str) {
+        for u in self.users.iter_mut().flatten() {
+            u.id = 0;
+        }
+        for g in self.groups.iter_mut().flatten() {
+            g.id = 0;
+        }
+        let mut words = line.split(' ').filter(|w| !w.is_empty());
+        let next = words.next().and_then(|n| n.parse().ok()).unwrap_or(FIRST_ID);
+        self.next_id = next.clamp(FIRST_ID, NOBODY - 1);
+        for w in words {
+            let Some((who, id)) = w.split_once('=') else { continue };
+            let Some(id) = id.parse().ok().filter(|id| (FIRST_ID..NOBODY - 1).contains(id)) else {
+                continue;
+            };
+            self.next_id = self.next_id.max(id + 1);
+            if self.id_taken(id) {
+                continue;
+            }
+            if let Some(u) = who.strip_prefix("u:").and_then(|u| self.find_user(u)) {
+                self.users[u].as_mut().unwrap().id = id;
+            } else if let Some(g) = who.strip_prefix("g:").and_then(|g| self.find_group(g)) {
+                self.groups[g].as_mut().unwrap().id = id;
+            }
+        }
+        for i in 0..MAX_USERS {
+            if self.users[i].is_some_and(|u| u.id == 0) {
+                self.users[i].as_mut().unwrap().id = self.new_id();
+            }
+        }
+        for i in 0..MAX_GROUPS {
+            if self.groups[i].is_some_and(|g| g.id == 0) {
+                self.groups[i].as_mut().unwrap().id = self.new_id();
+            }
+        }
+    }
+
+    /// The numbers of the groups `user` is in, into `out`.
+    pub fn group_ids<'o>(&self, user: &User, out: &'o mut [u32; MAX_GROUPS]) -> &'o [u32] {
+        let mut n = 0;
+        for (i, g) in self.groups.iter().enumerate() {
+            if let Some(g) = g
+                && user.groups & 1 << i != 0
+            {
+                out[n] = g.id;
+                n += 1;
+            }
+        }
+        &out[..n]
     }
 
     /// Reads an accounts file. Lines it does not understand are skipped,
@@ -265,6 +348,7 @@ impl Accounts {
                 a.parse_share(rest);
             }
         }
+        a.parse_ids(text.lines().find_map(|l| l.strip_prefix("ids ")).unwrap_or(""));
         Some(a)
     }
 
@@ -274,7 +358,7 @@ impl Accounts {
         if self.find_user(name.as_str()).is_some() {
             return;
         }
-        let mut user = User { name, admin: false, password: None, nt: None, groups: 0 };
+        let mut user = User { name, id: 0, admin: false, password: None, nt: None, groups: 0 };
         for w in words {
             if w == "admin" {
                 user.admin = true;
@@ -380,6 +464,21 @@ impl Accounts {
             o.str(s.path());
             o.str("\n");
         }
+        o.str("ids ");
+        o.num(self.next_id);
+        for u in self.users.iter().flatten() {
+            o.str(" u:");
+            o.str(u.name.as_str());
+            o.str("=");
+            o.num(u.id);
+        }
+        for g in self.groups.iter().flatten() {
+            o.str(" g:");
+            o.str(g.name.as_str());
+            o.str("=");
+            o.num(g.id);
+        }
+        o.str("\n");
         o.str("end\n");
         (!o.overflow).then_some(o.len)
     }
@@ -456,7 +555,8 @@ impl Accounts {
             return Err(Error::Exists);
         }
         let slot = self.users.iter().position(|u| u.is_none()).ok_or(Error::Full)?;
-        self.users[slot] = Some(User { name, admin, password: None, nt: None, groups: 0 });
+        let id = self.new_id();
+        self.users[slot] = Some(User { name, id, admin, password: None, nt: None, groups: 0 });
         Ok(slot)
     }
 
@@ -501,7 +601,8 @@ impl Accounts {
             return Err(Error::Exists);
         }
         let slot = self.groups.iter().position(|g| g.is_none()).ok_or(Error::Full)?;
-        self.groups[slot] = Some(Group { name });
+        let id = self.new_id();
+        self.groups[slot] = Some(Group { name, id });
         Ok(slot)
     }
 
@@ -774,6 +875,40 @@ mod tests {
         let c = a.add_user("carla", false).unwrap();
         assert_eq!(c, 1);
         assert_eq!(a.access(c, 0), Access::None);
+    }
+
+    #[test]
+    fn numbers_are_never_reused() {
+        let mut a = sample();
+        let id = |a: &Accounts, name| a.user(a.find_user(name).unwrap()).unwrap().id;
+        assert_eq!((id(&a, "admin"), id(&a, "anna"), id(&a, "bob")), (1000, 1001, 1002));
+        assert_eq!(a.groups[0].unwrap().id, 1003);
+        let mut groups = [0; MAX_GROUPS];
+        assert_eq!(a.group_ids(a.user(2).unwrap(), &mut groups), [1003]);
+        a.remove_user(1).unwrap();
+        a.add_user("anna", false).unwrap();
+        assert_eq!(id(&a, "anna"), 1004);
+        // Also when the last one goes and the file is read again.
+        a.remove_user(1).unwrap();
+        let mut buf = [0u8; FILE_MAX];
+        let n = a.write(&mut buf).unwrap();
+        let mut a = Accounts::parse(core::str::from_utf8(&buf[..n]).unwrap()).unwrap();
+        a.add_user("anna", false).unwrap();
+        assert_eq!((id(&a, "anna"), id(&a, "bob")), (1005, 1002));
+    }
+
+    #[test]
+    fn numbers_of_older_and_damaged_files() {
+        let users = "foddios-accounts 1\ngroup fam\nuser a admin\nuser b\nuser c\n";
+        let ids = |line: &str| {
+            let a = Accounts::parse(&format!("{users}{line}end\n")).unwrap();
+            let u = |i: usize| a.user(i).unwrap().id;
+            (u(0), u(1), u(2), a.groups[0].unwrap().id, a.next_id)
+        };
+        assert_eq!(ids(""), (1000, 1001, 1002, 1003, 1004));
+        // Two with one number, one that is not valid, a next one too low.
+        assert_eq!(ids("ids 7 u:a=1009 u:b=1009 u:c=5 g:x\n"), (1009, 1010, 1011, 1012, 1013));
+        assert_eq!(ids("ids 1050 u:c=4294967295\n"), (1050, 1051, 1052, 1053, 1054));
     }
 
     #[test]

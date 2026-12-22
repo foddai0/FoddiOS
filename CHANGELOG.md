@@ -11,12 +11,20 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - FoddiFS, our own file system (S5, ADR-0091), as a choice when a partition
   is formatted: files larger than 4 GB, snapshots (no interface for them
-  yet), checksums, and owners and permissions stored with each file (stored
-  only: nothing enforces them yet, neither for programs nor for network
-  shares). A power cut in the middle of a write leaves the volume
-  consistent, as of its last commit; a file being written may be only partly
-  written. It is new and experimental: keep backups. FAT32 stays the
+  yet), checksums, and permissions for folders. A power cut in the middle of
+  a write leaves the volume consistent, as of its last commit; a file being
+  written may be only partly written. It is new and experimental: keep backups. FAT32 stays the
   default, no disk is converted, and only FoddiOS reads FoddiFS disks.
+- Permissions for the folders inside a shared folder, when it is on a FoddiFS
+  volume (ADR-0091): in the web panel an administrator chooses which users and
+  groups may read or change a folder. It counts at once for what is in it,
+  except files already open and folders in it with their own access, over SMB
+  and in the panel; folders with their own access are closed to NFS, which
+  has no sign-in. Administrators and the programs of the computer itself (AI
+  agents too) are not limited, the names of closed folders stay visible,
+  backups do not keep the permissions, and the files are not encrypted.
+  Windows does not show these permissions yet: its Security tab says
+  Everyone.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
 - Windows disks (M37, ADR-0108): NTFS volumes, on internal disks and USB

@@ -34,8 +34,8 @@ mod volume;
 pub use check::Report;
 pub use store::{LABEL_MAX, MIN_BLOCKS, Super};
 pub use volume::{
-    Access, Attributes, Cursor, Entry, Handle, Inode, MAX_ACCESS, MAX_SNAPSHOTS, SNAPSHOT_DIR,
-    Snapshot, User, Volume, valid_name,
+    Access, Attributes, Cursor, ENTER, Entry, Handle, Inode, MAX_ACCESS, MAX_SNAPSHOTS, OWN, READ,
+    SNAPSHOT_DIR, Snapshot, User, Volume, WRITE, valid_name,
 };
 
 /// Bytes in a block, the unit of everything on the disk.
@@ -68,6 +68,8 @@ pub enum Error {
     TooBig,
     /// A snapshot, or a volume that stopped after a write error.
     ReadOnly,
+    /// The permissions do not let this user do it.
+    Denied,
 }
 
 /// A disk (or a part of one) in blocks of [`BLOCK`] bytes. Requests are

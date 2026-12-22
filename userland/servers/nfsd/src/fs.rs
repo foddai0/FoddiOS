@@ -11,8 +11,8 @@
 //! closes go to the server that opened the file.
 
 use crate::handles::{PATH_MAX, below};
-use foddi_accounts::{Accounts, FILE_MAX};
-use libfoddi::fs::{DirEntry, FileInfo, Mount};
+use foddi_accounts::{Accounts, FILE_MAX, NOBODY};
+use libfoddi::fs::{ActingFor, DirEntry, FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::syscall::{EINVAL, EIO, ENOENT};
 use libfoddi::volumes::{Change, Volume, Volumes};
@@ -67,6 +67,7 @@ impl Fs {
         let Some(m) = self.disk.as_mut() else { return false };
         // SAFETY: nfsd is single-threaded; the buffer is only used here.
         let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE) };
+        let _ = m.act_as(None);
         let Ok(n) = m.read_file(ACCOUNTS_FILE, buf) else {
             let changed = self.stamp != 0;
             self.stamp = 0;
@@ -145,12 +146,20 @@ impl Fs {
         }
     }
 
+    /// Whom NFS clients are to the permissions of files: NFS has no
+    /// sign-in, and the user number a client sends proves nothing, so they
+    /// are nobody known, and what is open to some people only is closed.
+    fn nobody(m: &mut Mount) -> Result<&mut Mount, i64> {
+        m.act_as(Some(ActingFor::new(NOBODY, &[])))?;
+        Ok(m)
+    }
+
     /// The file system of `path` (0 = Disk, `i + 1` = volume `i`) and the
     /// path inside it. Whatever way a client got to the path, a Windows disk
     /// answers only inside the folders shared from it on purpose.
     fn route<'p>(&mut self, path: &'p str) -> Result<(u64, &mut Mount, &'p str), i64> {
         let Some(rest) = path.strip_prefix(':') else {
-            return Ok((0, self.disk.as_mut().ok_or(EIO)?, path));
+            return Ok((0, Fs::nobody(self.disk.as_mut().ok_or(EIO)?)?, path));
         };
         let (vol, inner) = rest.split_once('/').unwrap_or((rest, ""));
         let (_, v) = self.vols.iter().find(|(_, v)| v.vol() == vol).ok_or(ENOENT)?;
@@ -158,7 +167,7 @@ impl Fs {
             return Err(ENOENT);
         }
         let (i, v) = self.vols.iter_mut().find(|(_, v)| v.vol() == vol).ok_or(ENOENT)?;
-        Ok((i as u64 + 1, &mut v.mount, inner))
+        Ok((i as u64 + 1, Fs::nobody(&mut v.mount)?, inner))
     }
 
     /// Whether `path` of volume `v` is in a folder shared over NFS.

@@ -14,8 +14,8 @@
 //! [`Shares::refresh`] runs every couple of seconds.
 
 use core::ops::{Deref, DerefMut};
-use foddi_accounts::{Access, Accounts, FILE_MAX, MAX_SHARES};
-use libfoddi::fs::{FileInfo, Mount};
+use foddi_accounts::{Access, Accounts, FILE_MAX, MAX_GROUPS, MAX_SHARES, NOBODY};
+use libfoddi::fs::{ActingFor, FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 use libfoddi::volumes::{Change, Volumes};
@@ -99,6 +99,13 @@ impl DerefMut for Root<'_> {
 #[derive(Clone, Copy)]
 pub struct Who {
     pub name: foddi_accounts::Name,
+    /// Their number: a later user of the same name is somebody else.
+    id: u32,
+}
+
+impl Who {
+    /// Before anybody signs in.
+    pub const NOBODY: Who = Who { name: foddi_accounts::Name::EMPTY, id: NOBODY };
 }
 
 /// The mount behind volume `on` (`disk` or a label).
@@ -143,6 +150,7 @@ impl Shares {
         let Some(m) = self.disk.as_mut() else { return };
         // SAFETY: smbd is single-threaded; the buffer is only used here.
         let buf = unsafe { &mut *core::ptr::addr_of_mut!(FILE) };
+        let _ = m.act_as(None);
         let n = match m.read_file(ACCOUNTS_FILE, buf) {
             Ok(n) => n,
             Err(_) => {
@@ -188,9 +196,20 @@ impl Shares {
         Some(out)
     }
 
+    /// The user `name`, who just signed in.
+    pub fn who(&self, name: foddi_accounts::Name) -> Who {
+        let user = self.accounts.find_user(name.as_str()).and_then(|i| self.accounts.user(i));
+        Who { name, id: user.map_or(NOBODY, |u| u.id) }
+    }
+
+    /// The place of `who` in the accounts, while they are still there.
+    fn slot(&self, who: &Who) -> Option<usize> {
+        self.accounts.users.iter().position(|u| u.is_some_and(|u| u.id == who.id))
+    }
+
     /// `who` is an administrator (or the only user of an older machine).
     fn admin(&self, who: &Who) -> bool {
-        match self.accounts.find_user(who.name.as_str()) {
+        match self.slot(who) {
             Some(i) => self.accounts.user(i).is_some_and(|u| u.admin),
             None => who.name.is("admin") && self.accounts.users.iter().all(|u| u.is_none()),
         }
@@ -202,14 +221,36 @@ impl Shares {
         if i < FOLDERS {
             return if self.admin(who) { Access::Write } else { Access::None };
         }
-        match self.accounts.find_user(who.name.as_str()) {
+        match self.slot(who) {
             Some(u) => self.accounts.access(u, i - FOLDERS),
             None => Access::None,
         }
     }
 
-    /// The share `index`, seen from its root.
-    pub fn mount(&mut self, index: u8) -> Option<Root<'_>> {
+    /// Whom a file system is told `who` is: nobody in particular for an
+    /// administrator, whom no file permissions limit.
+    fn identity(&self, who: &Who) -> Option<ActingFor> {
+        if self.admin(who) {
+            return None;
+        }
+        let user = self.slot(who).and_then(|i| self.accounts.user(i));
+        let mut groups = [0; MAX_GROUPS];
+        Some(match user {
+            Some(u) => ActingFor::new(u.id, self.accounts.group_ids(u, &mut groups)),
+            None => ActingFor::new(NOBODY, &[]),
+        })
+    }
+
+    /// The share `index`, seen from its root, for what `who` asks of it:
+    /// the permissions of its files are theirs until the next call.
+    pub fn mount(&mut self, index: u8, who: &Who) -> Option<Root<'_>> {
+        let identity = self.identity(who);
+        let root = self.root(index)?;
+        root.mount.act_as(identity).ok()?;
+        Some(root)
+    }
+
+    fn root(&mut self, index: u8) -> Option<Root<'_>> {
         let i = index as usize;
         if i == 0 {
             return self.disk.as_mut().map(|mount| Root { mount, prefix: "" });

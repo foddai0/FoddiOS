@@ -68,7 +68,7 @@ impl Session {
             gcm: false,
             sent: 0,
             logged_off: false,
-            who: crate::shares::Who { name: foddi_accounts::Name::EMPTY },
+            who: crate::shares::Who::NOBODY,
         }
     }
 
@@ -396,7 +396,7 @@ fn start(c: &mut Conn, request: &[u8], blob: &[u8], r: &mut Reply) {
         gcm: false,
         sent: 0,
         logged_off: false,
-        who: crate::shares::Who { name: foddi_accounts::Name::EMPTY },
+        who: crate::shares::Who::NOBODY,
     };
     r.session_id = Some(id);
     if spnego {
@@ -457,7 +457,7 @@ fn authenticate(
     };
     let key = ntlm::exported_key(&base, flags, auth.encrypted_session_key);
     c.session.phase = Phase::Done;
-    c.session.who = crate::shares::Who { name };
+    c.session.who = server.shares.who(name);
     // The signing key: the session key itself for SMB 2, derived from it
     // for SMB 3.
     c.session.cmac = c.dialect >= 0x0300;

@@ -9,6 +9,7 @@ use crate::{Conn, Method, Out, Req, Server, page, password_error, redirect, web}
 use core::fmt::Write;
 use foddi_accounts::{Access, Accounts, Error, MAX_GROUPS, MAX_SHARES, MAX_USERS, Name};
 use foddi_locale::{Lang, tr};
+use libfoddi::fs::{self, FileInfo, Mount};
 use libfoddi::println;
 use libfoddi::syscall::EEXIST;
 
@@ -363,8 +364,13 @@ pub fn shares(server: &mut Server, c: &mut Conn, r: &Req, rest: &str, body: &str
                 crate::pages::message(o, l, "web.error.not_found", "/manage/", s)
             });
         };
-        let a = &server.auth.accounts;
-        return page(c, 200, "", head_only, |o, l, _s| share_page(o, l, a, i));
+        let mut rel = [0u8; 512];
+        let rel = web::field(r.query(), "folder", &mut rel).unwrap_or("");
+        return if rel.is_empty() {
+            page(c, 200, "", head_only, |o, l, _s| share_page(o, l, server, i))
+        } else {
+            folder(server, c, i, rel, head_only)
+        };
     }
     if r.method != Method::Post {
         return redirect(c, "/manage/", "");
@@ -424,19 +430,16 @@ pub fn shares(server: &mut Server, c: &mut Conn, r: &Req, rest: &str, body: &str
             }
             done(server, c, result, "/manage/")
         }
+        "folder" => {
+            let mut rel = [0u8; 512];
+            let rel = web::field(r.query(), "folder", &mut rel).unwrap_or("");
+            set_folder(server, c, name, rel, body)
+        }
         "save" => {
             let Some(i) = server.auth.accounts.find_share(name) else {
                 return done(server, c, Err(Error::NotFound), "/manage/");
             };
             let a = &mut server.auth.accounts;
-            let level = |body: &str, key: &str| {
-                let mut v = [0u8; 8];
-                match web::field(body, key, &mut v) {
-                    Some("write") => Access::Write,
-                    Some("read") => Access::Read,
-                    _ => Access::None,
-                }
-            };
             let mut result = Ok(());
             for u in 0..MAX_USERS {
                 if a.user(u).is_some_and(|u| !u.admin) {
@@ -460,6 +463,325 @@ pub fn shares(server: &mut Server, c: &mut Conn, r: &Req, rest: &str, body: &str
         }
         _ => done(server, c, Err(Error::NotFound), "/manage/"),
     }
+}
+
+/// The access chosen for `key` in a form.
+fn level(body: &str, key: &str) -> Access {
+    let mut v = [0u8; 8];
+    match web::field(body, key, &mut v) {
+        Some("write") => Access::Write,
+        Some("read") => Access::Read,
+        _ => Access::None,
+    }
+}
+
+/// The permissions of a folder on a volume that has them (ADR-0091).
+struct Permissions {
+    /// Its own ones count, not those of the folder it is in.
+    own: bool,
+    count: usize,
+    list: [fs::Access; fs::MAX_ACCESS],
+}
+
+impl Permissions {
+    fn of(m: &mut Mount, folder: &FileInfo) -> Option<Permissions> {
+        let mut list = [fs::Access::default(); fs::MAX_ACCESS];
+        let a = m.attributes(folder, &mut list).ok()?;
+        Some(Permissions { own: a.mode & fs::MODE_OWN != 0, count: a.access, list })
+    }
+
+    fn level(&self, group: bool, id: u32) -> Access {
+        let entry = self.list[..self.count].iter().find(|a| (a.group, a.id) == (group, id));
+        match entry.map_or(0, |a| a.rights) {
+            r if r & fs::RIGHT_WRITE != 0 => Access::Write,
+            0 => Access::None,
+            _ => Access::Read,
+        }
+    }
+}
+
+/// Subfolders listed on a page at most.
+const FOLDERS: usize = 100;
+
+/// `prefix/rel`, whichever is not empty.
+fn inside<'o>(prefix: &str, rel: &str, buf: &'o mut [u8; 700]) -> &'o str {
+    crate::join(prefix, rel, buf)
+}
+
+/// The folders in folder `rel` of share `i`, each with who has access to
+/// it: links to their own pages. Nothing on volumes without permissions
+/// but a line that says so.
+fn folder_list(o: &mut Out, lang: Lang, server: &mut Server, i: usize, rel: &str) {
+    let Some(share) = server.auth.accounts.share(i).copied() else { return };
+    let accounts = server.auth.accounts.clone();
+    let Some(place) = server.place_of(share.on.as_str()) else { return };
+    let Some(m) = server.mount(place) else { return };
+    let mut buf = [0u8; 700];
+    let path = inside(share.path(), rel, &mut buf);
+    let Ok(dir) = m.open(path) else { return };
+    let _ = write!(o, "<div class=\"card\"><h2>{}</h2>", tr(lang, "web.folders.title"));
+    if Permissions::of(m, &dir).is_none() {
+        m.close(dir);
+        let _ = write!(o, "<p class=\"muted\">{}</p></div>", tr(lang, "web.folders.not_supported"));
+        return;
+    }
+    let _ = write!(o, "<p class=\"muted\">{}</p><table>", tr(lang, "web.folders.text"));
+    let (mut at, mut shown) = (0, 0);
+    while let Ok(Some(e)) = m.read_dir(&dir, at) {
+        at += 1;
+        if !e.is_dir || e.name().starts_with('.') && e.name().trim_matches('.').is_empty() {
+            continue;
+        }
+        if shown == FOLDERS {
+            let _ = write!(
+                o,
+                "<tr><td colspan=\"2\" class=\"muted\">{}</td></tr>",
+                tr(lang, "web.folders.more")
+            );
+            break;
+        }
+        shown += 1;
+        let _ = write!(o, "<tr><td><a href=\"/manage/{}?folder=", share.name.as_str());
+        if !rel.is_empty() {
+            query(o, rel);
+            o.str("%2F");
+        }
+        query(o, e.name());
+        o.str("\">");
+        o.html(e.name());
+        o.str("</a></td><td>");
+        let mut b = [0u8; 700];
+        let permissions = match m.open(inside(path, e.name(), &mut b)) {
+            Ok(f) => {
+                let p = Permissions::of(m, &f);
+                m.close(f);
+                p
+            }
+            Err(_) => None,
+        };
+        match permissions.filter(|p| p.own) {
+            Some(p) => who(o, lang, &accounts, &p),
+            None => {
+                let _ =
+                    write!(o, "<span class=\"muted\">{}</span>", tr(lang, "web.folders.as_above"));
+            }
+        }
+        o.str("</td></tr>");
+    }
+    m.close(dir);
+    o.str("</table>");
+    if shown == 0 {
+        let _ = write!(o, "<p class=\"muted\">{}</p>", tr(lang, "web.folders.none"));
+    }
+    o.str("</div>");
+}
+
+/// Text as a value in a link's query: `+`, `&` and `=` too are escaped.
+fn query(o: &mut Out, text: &str) {
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            o.bytes(&[b]);
+        } else {
+            let _ = write!(o, "%{b:02X}");
+        }
+    }
+}
+
+/// The names in a folder's own permissions.
+fn who(o: &mut Out, lang: Lang, a: &Accounts, p: &Permissions) {
+    let users = a.users.iter().flatten().filter(|u| !u.admin).map(|u| (false, u.id, u.name));
+    let groups = a.groups.iter().flatten().map(|g| (true, g.id, g.name));
+    let mut any = false;
+    for (group, id, name) in users.chain(groups) {
+        let access = p.level(group, id);
+        if access == Access::None {
+            continue;
+        }
+        o.str(if any { ", " } else { "" });
+        o.str(if group { "@" } else { "" });
+        o.str(name.as_str());
+        if access == Access::Read {
+            let _ = write!(o, " ({})", tr(lang, "web.shares.read"));
+        }
+        any = true;
+    }
+    if !any {
+        o.str(tr(lang, "web.manage.admins_only"));
+    }
+}
+
+/// Folder `rel` of share `i` and its permissions, if it is one and its
+/// volume has them.
+fn permissions(server: &mut Server, i: usize, rel: &str) -> Option<Permissions> {
+    let share = server.auth.accounts.share(i).copied()?;
+    let place = server.place_of(share.on.as_str())?;
+    let m = server.mount(place)?;
+    let mut buf = [0u8; 700];
+    let f = m.open(inside(share.path(), rel, &mut buf)).ok()?;
+    let p = if f.is_dir { Permissions::of(m, &f) } else { None };
+    m.close(f);
+    p
+}
+
+/// `/manage/<name>?folder=<rel>`: who may open a folder inside a share.
+fn folder(server: &mut Server, c: &mut Conn, i: usize, rel: &str, head_only: bool) {
+    let found = if foddi_accounts::valid_path(rel) { permissions(server, i, rel) } else { None };
+    let Some(p) = found else {
+        return page(c, 404, "", head_only, |o, l, s| {
+            crate::pages::message(o, l, "web.error.not_found", "/manage/", s)
+        });
+    };
+    page(c, 200, "", head_only, |o, l, _s| folder_page(o, l, server, i, rel, &p))
+}
+
+fn folder_page(o: &mut Out, lang: Lang, server: &mut Server, i: usize, rel: &str, p: &Permissions) {
+    let a = &server.auth.accounts;
+    let Some(s) = a.share(i) else { return };
+    let name = s.name.as_str();
+    crate::pages::start(o, lang, Some(crate::pages::Tab::Manage));
+    let _ = write!(
+        o,
+        "<main><h1><a href=\"/manage/\">{}</a> / <a href=\"/manage/{name}\">{name}</a>",
+        tr(lang, "web.nav.manage")
+    );
+    let mut end = 0;
+    for part in rel.split('/') {
+        end += part.len();
+        let _ = write!(o, " / <a href=\"/manage/{name}?folder=");
+        query(o, &rel[..end]);
+        o.str("\">");
+        o.html(part);
+        o.str("</a>");
+        end += 1;
+    }
+    let _ = write!(
+        o,
+        "</h1><div class=\"card\"><p>{}</p>",
+        tr(lang, if p.own { "web.folders.own" } else { "web.folders.follows" })
+    );
+    let _ = write!(o, "<form method=\"post\" action=\"/manage/{name}?op=folder&amp;folder=");
+    query(o, rel);
+    let _ = write!(
+        o,
+        "\"><table><tr><th>{}</th><th>{}</th></tr>",
+        tr(lang, "web.manage.who"),
+        tr(lang, "web.manage.access")
+    );
+    // A folder without its own permissions starts from the share's.
+    for (u, user) in a.users.iter().enumerate() {
+        let Some(user) = user else { continue };
+        let _ = write!(o, "<tr><td>{}</td><td>", user.name.as_str());
+        if user.admin {
+            o.str(tr(lang, "web.manage.admin_always"));
+        } else {
+            let key = slot_key('u', u);
+            let key = core::str::from_utf8(&key.0[..key.1]).unwrap_or("");
+            let now = if p.own { p.level(false, user.id) } else { a.direct_user_access(i, u) };
+            access_select(o, lang, key, now);
+        }
+        o.str("</td></tr>");
+    }
+    for (g, group) in a.groups.iter().enumerate() {
+        let Some(group) = group else { continue };
+        let _ = write!(o, "<tr><td>@{}</td><td>", group.name.as_str());
+        let key = slot_key('g', g);
+        let key = core::str::from_utf8(&key.0[..key.1]).unwrap_or("");
+        let now = if p.own { p.level(true, group.id) } else { a.direct_group_access(i, g) };
+        access_select(o, lang, key, now);
+        o.str("</td></tr>");
+    }
+    let _ = write!(
+        o,
+        "</table><p class=\"muted\">{}</p><p class=\"muted\">{}</p><div class=\"row\">\
+         <button name=\"own\" value=\"1\">{}</button>",
+        tr(lang, "web.folders.groups"),
+        tr(lang, "web.folders.rules"),
+        tr(lang, "web.folders.save")
+    );
+    if p.own {
+        let _ = write!(
+            o,
+            " <button class=\"ghost\" name=\"own\" value=\"0\">{}</button>",
+            tr(lang, "web.folders.follow")
+        );
+    }
+    o.str("</div></form></div>");
+    folder_list(o, lang, server, i, rel);
+    o.str("</main>");
+    crate::pages::end(o);
+}
+
+/// `POST /manage/<name>?op=folder&folder=<rel>`: gives a folder its own
+/// permissions (`own=1`) or lets those of the folder above count again.
+fn set_folder(server: &mut Server, c: &mut Conn, name: &str, rel: &str, body: &str) {
+    let found = server.auth.accounts.find_share(name).filter(|_| foddi_accounts::valid_path(rel));
+    let Some((i, _)) = found.and_then(|i| permissions(server, i, rel).map(|p| (i, p))) else {
+        return done(server, c, Err(Error::NotFound), "/manage/");
+    };
+    // The numbers the permissions name must be on the disk before them.
+    if !server.auth.save(server.disk.as_mut()) {
+        println!("webadmin: cannot save the accounts");
+        return page(c, 500, "", false, |o, l, s| {
+            crate::pages::message(o, l, "web.error.disk", "/manage/", s)
+        });
+    }
+    let mut own = [0u8; 4];
+    let own = web::field(body, "own", &mut own) == Some("1");
+    let a = &server.auth.accounts;
+    let mut list = [fs::Access::default(); fs::MAX_ACCESS];
+    let mut count = 0;
+    let mut add = |kind: char, slot: usize, id: u32| {
+        let key = slot_key(kind, slot);
+        let rights = match level(body, core::str::from_utf8(&key.0[..key.1]).unwrap_or("")) {
+            Access::Write => fs::RIGHT_READ | fs::RIGHT_WRITE | fs::RIGHT_ENTER,
+            Access::Read => fs::RIGHT_READ | fs::RIGHT_ENTER,
+            Access::None => return,
+        };
+        list[count] = fs::Access { group: kind == 'g', id, rights };
+        count += 1;
+    };
+    if own {
+        for (u, user) in a.users.iter().enumerate() {
+            if let Some(user) = user.filter(|u| !u.admin) {
+                add('u', u, user.id);
+            }
+        }
+        for (g, group) in a.groups.iter().enumerate() {
+            if let Some(group) = group {
+                add('g', g, group.id);
+            }
+        }
+    }
+    let attributes = fs::Attributes {
+        mode: if own { fs::MODE_OWN | 0o700 } else { 0o755 },
+        ..Default::default()
+    };
+    let what = fs::SET_MODE | fs::SET_OWNER | fs::SET_GROUP | fs::SET_ACCESS;
+    let share = *a.share(i).unwrap();
+    let mut buf = [0u8; 700];
+    let path = inside(share.path(), rel, &mut buf);
+    let result = server.place_of(share.on.as_str()).and_then(|p| server.mount(p)).map(|m| {
+        let f = m.open(path)?;
+        let r = m.set_attributes(&f, what, &attributes, &list[..count]);
+        m.close(f);
+        r.and_then(|_| m.sync())
+    });
+    if !matches!(result, Some(Ok(()))) {
+        println!("webadmin: cannot change who may open a folder of share '{name}'");
+        return page(c, 500, "", false, |o, l, s| {
+            crate::pages::message(o, l, "web.error.disk", "/manage/", s)
+        });
+    }
+    println!(
+        "webadmin: a folder of share '{name}' {}",
+        if own { "has its own permissions" } else { "follows the folder above" }
+    );
+    let mut to = [0u8; 64];
+    let mut t = Out::new(&mut to);
+    t.str("/manage/");
+    t.str(name);
+    let n = t.len;
+    redirect(c, core::str::from_utf8(&to[..n]).unwrap_or("/manage/"), "")
 }
 
 /// `u3`, `g12`... as bytes and length.
@@ -583,7 +905,8 @@ fn access_select(o: &mut Out, lang: Lang, key: &str, now: Access) {
     o.str("</select>");
 }
 
-fn share_page(o: &mut Out, lang: Lang, a: &Accounts, i: usize) {
+fn share_page(o: &mut Out, lang: Lang, server: &mut Server, i: usize) {
+    let a = &server.auth.accounts;
     let Some(s) = a.share(i) else { return };
     let name = s.name.as_str();
     crate::pages::start(o, lang, Some(crate::pages::Tab::Manage));
@@ -625,12 +948,18 @@ fn share_page(o: &mut Out, lang: Lang, a: &Accounts, i: usize) {
     }
     let _ = write!(
         o,
-        "</table><label class=\"check\"><input type=\"checkbox\" name=\"nfs\"{}> {}</label>\
+        "</table><p class=\"muted\">{}</p><label class=\"check\"><input type=\"checkbox\" name=\"nfs\"{}> {}</label>\
          <div class=\"row\"><button>{}</button></div></form></div>",
+        tr(lang, "web.manage.groups"),
         if s.nfs { " checked" } else { "" },
         tr(lang, "web.manage.nfs"),
         tr(lang, "web.save")
     );
+    let mut name = [0u8; foddi_accounts::NAME_MAX];
+    let n = s.name.as_str().len();
+    name[..n].copy_from_slice(s.name.as_str().as_bytes());
+    folder_list(o, lang, server, i, "");
+    let name = core::str::from_utf8(&name[..n]).unwrap_or("");
     let _ = write!(
         o,
         "<div class=\"card\"><form method=\"post\" action=\"/manage/{name}?op=remove\" \

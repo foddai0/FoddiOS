@@ -288,6 +288,7 @@ pub fn fs_status(e: i64) -> u32 {
         ENOTDIR => status::OBJECT_PATH_NOT_FOUND,
         EISDIR => status::FILE_IS_A_DIRECTORY,
         EROFS => status::MEDIA_WRITE_PROTECTED,
+        EACCES => status::ACCESS_DENIED,
         EINVAL | ENAMETOOLONG => status::OBJECT_NAME_INVALID,
         ENOMEM => status::INSUFFICIENT_RESOURCES,
         ENODEV => status::NETWORK_NAME_DELETED,
@@ -319,9 +320,10 @@ impl Server {
             NEGOTIATE => session::negotiate(self, c, msg, body, r),
             SESSION_SETUP => session::setup(self, c, h, msg, body, r),
             LOGOFF => {
+                let who = c.session.who;
                 for o in c.opens.iter_mut() {
                     if let Some(open) = o.take()
-                        && let Some(mut disk) = self.shares.mount(open.share)
+                        && let Some(mut disk) = self.shares.mount(open.share, &who)
                     {
                         disk.close(open.file);
                     }
@@ -332,10 +334,11 @@ impl Server {
             }
             TREE_CONNECT => session::tree_connect(self, c, body, r),
             TREE_DISCONNECT => {
+                let who = c.session.who;
                 for o in c.opens.iter_mut() {
                     if o.is_some_and(|o| o.tree == h.tree_id)
                         && let Some(open) = o.take()
-                        && let Some(mut disk) = self.shares.mount(open.share)
+                        && let Some(mut disk) = self.shares.mount(open.share, &who)
                     {
                         disk.close(open.file);
                     }
@@ -711,9 +714,10 @@ fn main() -> i32 {
                 c.used = false;
             }
             if !c.used {
+                let who = c.session.who;
                 for o in c.opens.iter_mut() {
                     if let Some(open) = o.take()
-                        && let Some(mut disk) = server.shares.mount(open.share)
+                        && let Some(mut disk) = server.shares.mount(open.share, &who)
                     {
                         disk.close(open.file);
                     }
