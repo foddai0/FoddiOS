@@ -669,7 +669,7 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # xnote32.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
-# waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
+# waits until shell.exe (which makes and removes C:\ShellTest
 # during the boot) and installcheck.exe (C:\Program Files, C:\ProgramData)
 # have ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \

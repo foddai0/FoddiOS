@@ -263,13 +263,18 @@ int main(void) {
        two programs take turns. */
     HANDLE turn = CreateMutexA(NULL, FALSE, "FoddiOSTestProfile");
     WaitForSingleObject(turn, INFINITE);
-    int had_users = GetFileAttributesA("C:\\Users") != INVALID_FILE_ATTRIBUTES;
+    /* Only the profile of a computer without a user, and the public one:
+       the setup may be making the user's own folders in C:\Users right
+       now, so C:\Users itself stays. */
+    int had_user = GetFileAttributesA("C:\\Users\\User") != INVALID_FILE_ATTRIBUTES;
+    int had_public = GetFileAttributesA("C:\\Users\\Public") != INVALID_FILE_ATTRIBUTES;
     int had_data = GetFileAttributesA("C:\\ProgramData") != INVALID_FILE_ATTRIBUTES;
     times();
     c_times();
     system_info();
     folders();
-    if (!had_users) remove_tree(L"C:\\Users");
+    if (!had_user) remove_tree(L"C:\\Users\\User");
+    if (!had_public) remove_tree(L"C:\\Users\\Public");
     if (!had_data) remove_tree(L"C:\\ProgramData");
     ReleaseMutex(turn);
     if (ok) printf("All time, system and folder checks passed\n");
