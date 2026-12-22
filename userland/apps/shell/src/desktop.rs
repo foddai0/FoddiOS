@@ -381,6 +381,10 @@ pub struct Desktop<'a> {
     geom: BarGeom,
     /// The moving wallpaper's clock.
     motion: WallClock,
+    /// The desktop is on screens that are not this machine's: a moving
+    /// wallpaper stays still, since every frame of it would cross the
+    /// network.
+    away: bool,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -463,6 +467,7 @@ impl<'a> Desktop<'a> {
             walls: [const { None }; MAX_OUTPUTS],
             geom,
             motion: WallClock::new(),
+            away: outputs.iter().flatten().any(|o| o.away),
             bar,
             menu,
             menu_open: false,
@@ -654,6 +659,18 @@ impl<'a> Desktop<'a> {
     fn outputs_changed(&mut self, d: &mut Display) {
         let outputs = d.outputs();
         let Some(p) = outputs.iter().flatten().find(|o| o.primary).copied() else { return };
+        let away = outputs.iter().flatten().any(|o| o.away);
+        if away != self.away {
+            self.away = away;
+            if away {
+                println!(
+                    "shell: the wallpaper stays still while the desktop is not on this machine"
+                );
+            } else {
+                println!("shell: the wallpaper may move again");
+                self.motion.arm(d, aurora::FRAME_MS);
+            }
+        }
         self.set_menu(d, false);
         self.place_walls(d, &outputs);
         self.origin = (p.x, p.y);
@@ -673,7 +690,7 @@ impl<'a> Desktop<'a> {
     /// less on a slow computer.
     fn wall_frame(&mut self, d: &Display) {
         self.motion.fired();
-        if !wallpaper_moves() {
+        if !wallpaper_moves() || self.away {
             return;
         }
         let start = syscall::uptime_ms();

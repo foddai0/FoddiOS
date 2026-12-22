@@ -87,6 +87,10 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- A moving wallpaper stays still while the desktop is on remote screens:
+  every frame of it redrew every remote screen, about 290 KiB a frame on
+  a fast machine, which also made the copy check of `tools/frd-check.py`
+  fail under KVM.
 - Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
   installing next to another system, M37 disks from other computers, M38
   Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
