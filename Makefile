@@ -896,7 +896,7 @@ MAIL_SCRIPT = wait:1 setup:name setup:skip \
   until:shell:_desktop_ready wait:1 app:mail until:mail:_ready wait:2 dump:build/screen-mail-empty-$$fw.ppm \
   move:-2000,-2000 move:860,508 press release wait:2 type:Anna_Serra tab type:anna@foddios.test wait:1 ret wait:2 \
   type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:listed wait:2 \
-  move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 move:541,527 press release until:mail:_a_sign-in_code wait:1 \
+  move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 dump:build/screen-mail-connect-$$fw.ppm move:541,547 press release until:mail:_a_sign-in_code wait:1 \
   dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \
   move:-2000,-2000 move:400,304 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:835,263 press release until:mail:_attachment_saved wait:1 \
@@ -911,8 +911,8 @@ MAIL_SCRIPT = wait:1 setup:name setup:skip \
   move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
   move:-2000,-2000 move:131,109 press release wait:2 type:marco@foddios.test tab tab tab type:Pranzo tab type:Domani. wait:1 esc wait:2 ret until:mail:_draft_kept
 # The next start: both apps are still signed in (ADR-0096) and fetch at once.
-MAIL_AGAIN = wait:1 app:mail until:connected until:connected until:listed wait:2 dump:build/screen-mail-again-$$fw.ppm
-CALENDAR_AGAIN = wait:1 app:calendar until:calendar:_ready until:up_to_date until:up_to_date wait:5 dump:build/screen-calendar-again-$$fw.ppm
+MAIL_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:2 app:mail until:connected until:connected until:listed wait:2 dump:build/screen-mail-again-$$fw.ppm
+CALENDAR_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:2 app:calendar until:calendar:_ready until:up_to_date until:up_to_date until:calendar_7_synced until:up_to_date wait:2 dump:build/screen-calendar-again-$$fw.ppm
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
@@ -1685,7 +1685,7 @@ test-boot-online: test-deps
 	      "calendar: calendar 7 synced, 1 events" "calendar: change saved online in calendar 7" "calendar: calendar 9 synced, 1 events" \
 	      "calendar: event saved" "calendar: view Month" || exit 1; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-calendar-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CALENDAR_AGAIN)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "3 accounts, 3 signed in, test servers)" "calendar: calendar 4 is up to date" "calendar: calendar 9 is up to date" || exit 1; \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "3 accounts, 3 signed in, test servers)" "calendar: calendar 4 is up to date" "calendar: calendar 7 synced, 1 events" "calendar: calendar 9 is up to date" || exit 1; \
 	  tools/check-calendar.sh build/disk-calendar-$$fw.img build/calendar-test-server.log "$$calpw" || exit 1; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 has=16a34a has=0ea5e9 || exit 1; \
 	  cp $(DISK) build/disk-mail-$$fw.img; mmd -i build/disk-mail-$$fw.img ::/FoddiOS; \

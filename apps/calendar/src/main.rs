@@ -727,11 +727,18 @@ impl App {
                 self.synced(calendar, result);
             }
             Done::Saved { calendar, result } => self.saved(calendar, result),
-            Done::Token { account, token } => {
-                if let Some(target) = self.store.account(account).map(Account::target) {
-                    self.secrets.put(account, &target, token);
+            Done::Token { account, token } => match &mut self.connecting {
+                // Services take back the first token when they give a new one.
+                Some((a, secret)) if a.id == account => {
+                    foddi_online::wipe(secret);
+                    *secret = token;
                 }
-            }
+                _ => {
+                    if let Some(target) = self.store.account(account).map(Account::target) {
+                        self.secrets.put(account, &target, token);
+                    }
+                }
+            },
         }
     }
 
