@@ -25,6 +25,7 @@ pub mod llm;
 pub mod net;
 pub mod optimize;
 pub mod process;
+pub mod remote;
 pub mod security;
 pub mod sharing;
 pub mod shell;

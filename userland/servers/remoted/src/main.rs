@@ -8,7 +8,11 @@
 //! tiles the display server changed, frame by frame, and passes on the
 //! client's keys and pointer.
 //!
-//! Off unless the file `FoddiOS/remote-desktop` exists on the disk.
+//! It listens only while the file `FoddiOS/remote-desktop` exists on the
+//! disk (`libfoddi::remote`): the switch is looked at once a second, so
+//! Settings, the web panel and the server console turn it on and off
+//! without a restart. While it runs it keeps `FoddiOS/remote-status`
+//! current for them.
 //! People sign in as the machine's administrator (`accounts.rs`). When
 //! that file holds `test <password>` there is also an account named
 //! `test`, with a password the boot tests make up for each run.
@@ -37,6 +41,7 @@ use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
+use libfoddi::remote::{self, Name, State, Status};
 use libfoddi::syscall::{self, EAGAIN, sleep_ms, uptime_ms};
 use screens::Screens;
 
@@ -48,10 +53,9 @@ const DISPLAY: Handle = 2;
 const NET_BUF: u64 = 0x1000_0000;
 const FS_BUF: u64 = 0x2000_0000;
 
-const SWITCH_FILE: &str = "FoddiOS/remote-desktop";
-/// With this file on the disk the clipboard is not shared (passwords
-/// travel through clipboards): the feature is not announced.
-const CLIPBOARD_OFF_FILE: &str = "FoddiOS/remote-clipboard-off";
+const SWITCH_FILE: &str = remote::FILE;
+/// How often the switch and the request to disconnect are looked at.
+const SWITCH_MS: u64 = 1000;
 const TEST_PREFIX: &[u8] = b"test ";
 const SERVER_NAME: &str = "FoddiOS";
 
@@ -191,6 +195,10 @@ impl Moves {
 struct Session {
     socket: u64,
     peer: Ipv4,
+    /// The name the client gave for its computer.
+    device: Name,
+    /// The account that signed in.
+    account: Name,
     phase: Phase,
     inbuf: [u8; IN_SIZE],
     in_len: usize,
@@ -263,6 +271,8 @@ impl Session {
         Session {
             socket: 0,
             peer: Ipv4(0),
+            device: Name::empty(),
+            account: Name::empty(),
             phase: Phase::Hello,
             inbuf: [0; IN_SIZE],
             in_len: 0,
@@ -311,6 +321,8 @@ impl Session {
     /// large to be built on the stack and copied.
     fn reset(&mut self) {
         self.phase = Phase::Hello;
+        self.device = Name::empty();
+        self.account = Name::empty();
         self.in_len = 0;
         self.skip = 0;
         (self.ctl_pos, self.ctl_len) = (0, 0);
@@ -432,6 +444,8 @@ struct Server {
     accounts: Accounts,
     /// The optional features announced: all, or all but the clipboard.
     features: u32,
+    /// What Settings, the web panel and the server console are told.
+    status: Status,
 }
 
 /// Sends what TLS has ready, as far as the socket takes it.
@@ -530,8 +544,27 @@ impl Server {
         }
         self.screens.clipboard_wipe();
         self.screens.end();
+        if self.status.client.take().is_some() {
+            self.publish();
+        }
         println!("remoted: {}: disconnected ({} frames, {} bytes sent)", s.peer, s.frames, s.bytes);
         false
+    }
+
+    /// Writes the status for Settings, the web panel and the console.
+    fn publish(&mut self) {
+        if let Err(e) = self.status.write(&mut self.disk) {
+            println!("remoted: cannot write the status: error {e}");
+        }
+    }
+
+    /// Which optional features the next client is offered: the clipboard
+    /// only while its switch is on (passwords travel through clipboards).
+    fn offer(&mut self) {
+        self.features = FEATURES;
+        if !remote::clipboard(&mut self.disk) {
+            self.features &= !feature::CLIPBOARD_TEXT;
+        }
     }
 
     /// Receives into the session's input. `Ok(0)`: the peer closed.
@@ -776,6 +809,7 @@ impl Server {
                 #[allow(clippy::unnecessary_min_or_max)]
                 let version = version.min(foddi_frd::VERSION);
                 println!("remoted: {}: '{name}' connected, protocol {version}", s.peer);
+                s.device = Name::new(name);
                 s.phase = Phase::SignIn;
                 Ok(s.control(&Control::Welcome {
                     version,
@@ -792,6 +826,7 @@ impl Server {
                         // The name of an account that exists: safe to log.
                         let account = clean(user, &mut name_buf);
                         println!("remoted: {}: '{account}' signed in", s.peer);
+                        s.account = Name::new(account);
                         s.phase = Phase::Monitors;
                         s.keyboard = self.screens.machine_layout().unwrap_or(Keyboard::Us);
                         return Ok(s.control(&Control::SignedIn {
@@ -825,6 +860,10 @@ impl Server {
             (Phase::Monitors, Control::Monitors { list, count }) => {
                 self.layout(s, &list[..count])?;
                 s.phase = Phase::Active;
+                // Only who signed in is shown as connected.
+                self.status.client =
+                    Some(remote::Client { peer: s.peer.0, device: s.device, account: s.account });
+                self.publish();
                 Ok(true)
             }
             (Phase::Active, Control::Monitors { list, count }) => {
@@ -1218,78 +1257,76 @@ fn switched_on(disk: &mut Mount) -> Option<([u8; 64], usize)> {
     Some((password, len))
 }
 
-fn main() -> i32 {
-    let Ok(mut disk) = Mount::connect(VFS, "disk", FS_BUF) else {
-        println!("remoted: no disk, remote desktop is off");
-        return 0;
-    };
-    let Some((password, password_len)) = switched_on(&mut disk) else {
-        println!("remoted: remote desktop is off");
-        return 0;
-    };
-    let mut net = match Net::connect(NETD, NET_BUF) {
-        Ok(n) => n,
-        Err(e) => {
-            println!("remoted: cannot reach netd: error {e}");
-            return 1;
-        }
-    };
-    let mut address = None;
-    for _ in 0..600 {
-        match net.config() {
-            Ok(Some(c)) => {
-                address = Some(c.address);
-                break;
+/// Why [`serve`] came back.
+enum Stopped {
+    /// The switch was turned off.
+    SwitchedOff,
+    /// Something failed that will not get better by trying again.
+    Failed,
+}
+
+/// Listens and serves sessions until remote desktop is switched off.
+fn serve(server: &mut Server, s: &mut Session, t: &mut Tls) -> Stopped {
+    // Without a network address there is nothing to listen on yet.
+    let mut waiting = false;
+    let address = loop {
+        match server.net.config() {
+            Ok(Some(c)) => break c.address,
+            Ok(None) => {}
+            Err(e) => {
+                println!("remoted: cannot ask netd for the address: error {e}");
+                return Stopped::Failed;
             }
-            Ok(None) => sleep_ms(100),
-            Err(_) => break,
         }
-    }
-    let Some(address) = address else {
-        println!("remoted: no network address, not starting");
-        return 0;
-    };
-    let Some(keys) = Keys::load_or_make(&mut disk) else {
-        println!("remoted: cannot make a certificate");
-        return 1;
+        if !waiting {
+            waiting = true;
+            println!("remoted: no network address yet, waiting");
+            server.status = Status { state: State::NoNetwork, ..Status::default() };
+            server.publish();
+        }
+        sleep_ms(SWITCH_MS);
+        if !remote::enabled(&mut server.disk) {
+            return Stopped::SwitchedOff;
+        }
     };
     let port = foddi_frd::PORT;
-    let listener = match net.tcp_listen(port) {
+    let listener = match server.net.tcp_listen(port) {
         Ok(l) => l,
         Err(e) => {
             println!("remoted: cannot listen on port {port}: error {e}");
-            return 1;
+            return Stopped::Failed;
         }
     };
     // The firewall lets the local network in while the server is on.
     let rule = Rule::new(Proto::Tcp, port, Scope::Local, "Remote desktop");
-    if let Err(e) = net.firewall_allow(&rule) {
+    if let Err(e) = server.net.firewall_allow(&rule) {
         println!("remoted: cannot open the firewall: error {e}");
     }
-    let hex = keys.fingerprint();
+    let hex = server.keys.fingerprint();
     println!("remoted: fingerprint {}", core::str::from_utf8(&hex).unwrap_or(""));
-    let accounts = Accounts::new(&password[..password_len]);
-    let note = if accounts.has_test_account() { " (with the test account)" } else { "" };
+    let note = if server.accounts.has_test_account() { " (with the test account)" } else { "" };
     println!("remoted: ready at {address}:{port}{note}");
-
-    let mut features = FEATURES;
-    if let Ok(f) = disk.open(CLIPBOARD_OFF_FILE) {
-        disk.close(f);
-        features &= !feature::CLIPBOARD_TEXT;
+    server.status = Status {
+        state: State::Listening,
+        address: address.0,
+        port,
+        fingerprint: hex,
+        client: None,
+    };
+    server.publish();
+    server.offer();
+    if server.features & feature::CLIPBOARD_TEXT == 0 {
         println!("remoted: the clipboard is not shared");
     }
-    let mut server = Server { net, screens: Screens::new(DISPLAY), disk, keys, accounts, features };
-    // SAFETY: single-threaded; the only references to the session state.
-    let s = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
-    // SAFETY: as above.
-    let t = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
+
     let mut used = false;
+    let mut looked = uptime_ms();
     loop {
         let mut want_write = 0u64;
         if used && (s.pending_out() || !t.output().is_empty()) {
             want_write |= 1 << s.socket;
         }
-        let timeout = if used && s.phase == Phase::Active { FRAME_MS } else { 1000 };
+        let timeout = if used && s.phase == Phase::Active { FRAME_MS } else { SWITCH_MS };
         let (readable, writable) = match server.net.wait(want_write, timeout) {
             Ok(r) => r,
             Err(e) => {
@@ -1298,6 +1335,31 @@ fn main() -> i32 {
                 continue;
             }
         };
+        let now = uptime_ms();
+        if now.saturating_sub(looked) >= SWITCH_MS {
+            looked = now;
+            let on = remote::enabled(&mut server.disk);
+            // Asked at the machine, in the web panel or in the console.
+            let leave = remote::take_disconnect(&mut server.disk);
+            if used && (!on || leave) {
+                if on {
+                    println!("remoted: {}: disconnected at the machine", s.peer);
+                    s.bye(bye::USER, "ended at the machine");
+                } else {
+                    s.bye(bye::SWITCHED_OFF, "remote desktop was switched off");
+                }
+                let _ = server.flush(s, t);
+                used = server.end(s, t);
+            }
+            if !on {
+                server.net.tcp_close(listener);
+                if let Err(e) = server.net.firewall_remove(Proto::Tcp, port) {
+                    println!("remoted: cannot close the firewall: error {e}");
+                }
+                println!("remoted: switched off, not listening any more");
+                return Stopped::SwitchedOff;
+            }
+        }
         if readable & 1 << listener != 0 {
             while let Ok((socket, peer, _)) = server.net.tcp_accept(listener, false) {
                 // A client that vanished must not turn the next one away:
@@ -1323,6 +1385,7 @@ fn main() -> i32 {
                 }
                 s.reset();
                 t.reset();
+                server.offer();
                 s.socket = socket;
                 s.peer = peer;
                 s.started = uptime_ms();
@@ -1336,7 +1399,6 @@ fn main() -> i32 {
             continue;
         }
         let bit = 1u64 << s.socket;
-        let now = uptime_ms();
         let mut alive = true;
         if writable & bit != 0 || s.pending_out() {
             alive = server.flush(s, t);
@@ -1388,5 +1450,71 @@ fn main() -> i32 {
         if !alive {
             used = server.end(s, t);
         }
+    }
+}
+
+fn main() -> i32 {
+    let Ok(mut disk) = Mount::connect(VFS, "disk", FS_BUF) else {
+        println!("remoted: no disk, remote desktop is off");
+        return 0;
+    };
+    // Nothing of an earlier run counts: neither a request to disconnect
+    // nor, after a power cut, a status that says someone is connected.
+    let _ = remote::take_disconnect(&mut disk);
+    if Status::read(&mut disk).is_some_and(|s| s.state != State::Off) {
+        let _ = Status::default().write(&mut disk);
+    }
+    // While it is off (as on a fresh disk) the server talks to nobody but
+    // the disk: no connection to the network service, no key, no port.
+    let mut said = false;
+    let (password, password_len) = loop {
+        if let Some(p) = switched_on(&mut disk) {
+            break p;
+        }
+        if !said {
+            said = true;
+            println!("remoted: remote desktop is off");
+        }
+        sleep_ms(2 * SWITCH_MS);
+    };
+    let net = match Net::connect(NETD, NET_BUF) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("remoted: cannot reach netd: error {e}");
+            return 1;
+        }
+    };
+    let Some(keys) = Keys::load_or_make(&mut disk) else {
+        println!("remoted: cannot make a certificate");
+        return 1;
+    };
+    let accounts = Accounts::new(&password[..password_len]);
+    let mut server = Server {
+        net,
+        screens: Screens::new(DISPLAY),
+        disk,
+        keys,
+        accounts,
+        features: FEATURES,
+        status: Status::default(),
+    };
+    // SAFETY: single-threaded; the only references to the session state.
+    let s = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
+    // SAFETY: as above.
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
+    loop {
+        if let Stopped::Failed = serve(&mut server, s, t) {
+            return 1;
+        }
+        server.status = Status::default();
+        server.publish();
+        // Off: wait for the switch, as at the start.
+        let (password, len) = loop {
+            sleep_ms(2 * SWITCH_MS);
+            if let Some(p) = switched_on(&mut server.disk) {
+                break p;
+            }
+        };
+        server.accounts = Accounts::new(&password[..len]);
     }
 }

@@ -405,6 +405,10 @@ impl Server {
                 (url, self.secure_len, f)
             }),
             https_only: self.https_only,
+            remote: match self.disk.as_mut() {
+                Some(m) => (libfoddi::remote::enabled(m), libfoddi::remote::Status::read(m)),
+                None => (false, None),
+            },
         }
     }
 
@@ -438,6 +442,29 @@ impl Server {
             (false, _) => matches!(m.remove(NFS_FILE), Ok(()) | Err(ENOENT)),
         };
         println!("webadmin: NFS turned {} (saved: {ok})", if on { "on" } else { "off" });
+        redirect(c, "/", "");
+    }
+
+    /// The Remote desktop card: the switch, or the request to end the
+    /// session.
+    fn remote(&mut self, c: &mut Conn, body: &str) {
+        let mut v = [0u8; 8];
+        let Some(m) = self.disk.as_mut() else {
+            return page(c, 503, "", false, |o, l, s| {
+                pages::message(o, l, "web.error.no_disk", "/", s)
+            });
+        };
+        if web::field(body, "disconnect", &mut v).is_some() {
+            let ok = libfoddi::remote::disconnect(m).is_ok();
+            println!("webadmin: remote desktop: asked to disconnect (saved: {ok})");
+        } else {
+            let on = web::field(body, "remote", &mut v) == Some("on");
+            let ok = libfoddi::remote::set(m, on).is_ok();
+            println!(
+                "webadmin: remote desktop turned {} (saved: {ok})",
+                if on { "on" } else { "off" }
+            );
+        }
         redirect(c, "/", "");
     }
 
@@ -500,6 +527,7 @@ impl Server {
             ("/setup", Method::Post) => self.setup(c, body),
             ("/sharing", Method::Post) if admin => self.sharing(c, body),
             ("/security", Method::Post) if admin => self.security(c, body),
+            ("/remote", Method::Post) if admin => self.remote(c, body),
             ("/login", Method::Post) => self.login(c, body),
             ("/password", Method::Post) if signed_in => admin::own_password(self, c, body),
             ("/logout", Method::Post) => {

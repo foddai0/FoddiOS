@@ -33,6 +33,11 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   keyboard) to the client and from the client to FoddiOS, where it does
   not stay after the session;
 - a second sign-in with another layout;
+- with the web panel's port in FRD_PANEL_PORT: the panel shows the
+  address, the fingerprint and who is connected, its Disconnect button
+  ends the session, and its switch turns the server off (the port is
+  closed, the firewall rule gone) and on again with the same
+  fingerprint, without a restart;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
   record and refuses a server with another fingerprint.
@@ -42,6 +47,7 @@ The screens are saved as `<out-prefix>-<n>.ppm`.
 Usage: frd-check.py <serial-log> <port> <switch-file> <out-prefix> [<line to wait for first>]
 """
 import hashlib
+import http.client
 import os
 import re
 import socket
@@ -430,6 +436,99 @@ def connect_when_free(port, tries=10):
             if k == tries - 1:
                 raise
             time.sleep(3)
+
+
+class Panel:
+    """The web panel, signed in as the administrator."""
+
+    def __init__(self, port, password):
+        self.port = port
+        self.headers = {
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Origin": f"http://127.0.0.1:{port}",
+            "Host": f"127.0.0.1:{port}",
+        }
+        r, _ = self.request("POST", "/login", f"password={password}")
+        self.headers["Cookie"] = (r.getheader("Set-Cookie") or "").split(";")[0]
+        check(self.headers["Cookie"] != "", "the web panel did not let the administrator in")
+
+    def request(self, method, path, body=None):
+        # A connection for each request: the panel closes idle ones.
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=90)
+        conn.request(method, path, body, self.headers)
+        r = conn.getresponse()
+        data = r.read()
+        conn.close()
+        return r, data
+
+    def page(self):
+        return self.request("GET", "/")[1].decode(errors="replace")
+
+    def remote(self, body):
+        r, _ = self.request("POST", "/remote", body)
+        check(r.status == 303, f"the web panel answered {r.status} to '{body}'")
+
+
+def grouped(fingerprint):
+    return " ".join(fingerprint[i:i + 4] for i in range(0, 64, 4))
+
+
+def panel_disconnects(log, port, panel, password, fingerprint):
+    """The panel shows the session and its Disconnect button ends it."""
+    page = panel.page()
+    check("10.0.2.15:5791" in page, "the web panel does not show where to connect")
+    check(grouped(fingerprint) in page, "the web panel does not show the fingerprint")
+    check('name="disconnect"' not in page, "the web panel offers to disconnect nobody")
+    c = connect_when_free(port)
+    c.send(CONTROL, HELLO, hello(b"<b>study</b>"))
+    c.expect(CONTROL, WELCOME)
+    # Not shown before the sign-in: anybody can send a name.
+    check("study" not in panel.page(), "the web panel shows a client that has not signed in")
+    check(signed_in(c, b"test", password)[0] == 0, "could not sign in for the panel's check")
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 640, 480, True)]))
+    c.expect(CONTROL, SCREENS)
+    page = panel.page()
+    check("&lt;b&gt;study&lt;/b&gt; · test · 10.0.2.2" in page, "the web panel does not show who is connected")
+    check("<b>study" not in page, "the web panel shows the client's name as HTML")
+    panel.remote("disconnect=now")
+    body = c.expect(CONTROL, BYE, 30)
+    check(body[0] == 0, f"the goodbye after Disconnect has reason {body[0]}")
+    gone(c)
+    wait_log(log, rb"remoted: 10\.0\.2\.2: disconnected at the machine", 30)
+    end = time.time() + 15
+    while 'name="disconnect"' in panel.page():
+        check(time.time() < end, "the web panel still shows the session that was ended")
+        time.sleep(0.5)
+    print("frd-check: the web panel shows who is connected and its Disconnect button ends the session")
+
+
+def panel_switch(log, port, panel, fingerprint):
+    """The panel's switch turns the server off and on without a restart."""
+    panel.remote("remote=off")
+    wait_log(log, rb"remoted: switched off, not listening any more", 30)
+    wait_log(log, rb"netd: firewall: closed TCP port 5791", 30)
+    try:
+        Client(port)
+        raise Failed("the server still answers after it was switched off")
+    except (ssl.SSLError, OSError):
+        pass
+    page = panel.page()
+    check(grouped(fingerprint) not in page and 'value="on"' in page, "the web panel does not show remote desktop as off")
+    panel.remote("remote=on")
+    end = time.time() + 30
+    while True:
+        with open(log, "rb") as f:
+            if len(re.findall(rb"remoted: ready at ", f.read())) >= 2:
+                break
+        check(time.time() < end, "the server did not start again after it was switched on")
+        time.sleep(0.5)
+    c = connect_when_free(port)
+    check(c.fingerprint == fingerprint, "the server has another certificate after off and on")
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    leave(c)
+    check(grouped(fingerprint) in panel.page(), "the web panel does not show remote desktop as on again")
+    print("frd-check: the web panel's switch turns remote desktop off and on without a restart")
 
 
 def administrator(port, password):
@@ -844,8 +943,14 @@ def run(log, port, switch, prefix, first):
         check_headless(log, port, headless, password, fingerprint, prefix)
 
     admin = os.environ.get("FODDIOS_TEST_PASSWORD")
+    web = os.environ.get("FRD_PANEL_PORT")
+    panel = Panel(int(web), admin) if admin and web else None
+    if panel:
+        panel_disconnects(log, port, panel, password, fingerprint)
     if admin:
         administrator(port, admin.encode())
+    if panel:
+        panel_switch(log, port, panel, fingerprint)
     print("frd-check: done")
 
 

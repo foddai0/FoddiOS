@@ -266,9 +266,11 @@ for the same offer starts the content again.
 Text is UTF-8 with `\n` line ends; text that is not valid UTF-8 is a
 protocol error. A clipboard with more than 1 MiB of text is offered with
 `formats` 0. Either side may have clipboard sharing off: it then does not
-announce the feature. On a FoddiOS machine the file
-`FoddiOS/remote-clipboard-off` turns it off (read when the server
-starts); the Windows client has "Share the clipboard" in its window menu.
+announce the feature. On a FoddiOS machine the switch "Share the
+clipboard" of Settings > Network > Remote desktop turns it off (the file
+`FoddiOS/remote-clipboard-off`, read when a client connects, so it
+applies from the next connection); the Windows client has "Share the
+clipboard" in its window menu.
 
 The FoddiOS server asks for offered text at once, because the desktop's
 clipboard holds content, not a promise of it. It offers the desktop's
@@ -283,6 +285,38 @@ there for the next person who signs in or sits at the machine. Text
 copied in FoddiOS itself stays. The server writes how many bytes went
 each way in its log, never the text, and wipes its copies when the
 session ends.
+
+## The switch and the status on a FoddiOS machine
+
+Remote desktop is off on a fresh disk: `remoted` then talks to nobody but
+the disk (no connection to the network service, no key, no port, no
+firewall rule). Four files in `FoddiOS/` on the disk carry the switch and
+the status (`libfoddi::remote`):
+
+| File | Written by | Meaning |
+|---|---|---|
+| `remote-desktop` | Settings, web panel | Present: remote desktop is on. |
+| `remote-clipboard-off` | Settings | Present: the clipboard is not shared. |
+| `remote-status` | `remoted` | Lines of `key=value` in a file of fixed size (320 bytes, rewritten in place): `state` (`off`, `no-network`, `listening`), `address`, `port`, `fingerprint`, and while someone is signed in `peer`, `device`, `account`. |
+| `remote-disconnect` | Settings, web panel | Made to ask the server to end the session; the server removes it. |
+
+`remoted` looks at the switch and at the request to disconnect once a
+second. Switched on, it waits for a network address, listens, opens the
+firewall for the local network and writes its status. Switched off, it
+says goodbye to the session (reason 3), closes the port, removes the
+firewall rule and writes `state=off`; nothing is restarted. A request to
+disconnect ends the session with reason 0. A client appears in the status
+only after it signed in (anybody can send a name), and leaves it when the
+session ends; a status left by a power cut is cleared at the next start.
+
+The switch is on Settings > Network > Remote desktop, with the address,
+the port, the fingerprint in groups of four as the clients show it, who is
+connected with a Disconnect button, and the clipboard switch; the page
+reads the status again once a second. The web panel's overview has the
+same switch, address, fingerprint and Disconnect button for the
+administrator (`POST /remote`), which is how a server without a monitor is
+switched on. The server console shows the address while it is on; it takes
+no input, so it has no switch.
 
 ## Techniques and their sources
 

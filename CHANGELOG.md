@@ -9,6 +9,17 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, the switch (ADR-0063, day 14): Settings >
+  Network > Remote desktop turns the server on and off without a restart
+  and shows where to connect, the fingerprint to compare the first time,
+  who is connected (with a Disconnect button) and a switch for the shared
+  clipboard, which replaces the file of day 13 as the way to set it. The
+  web panel's overview has the same switch, address, fingerprint and
+  Disconnect button, so a server without a monitor can be switched on
+  from a browser; the server console shows the address while it is on.
+  `remoted` follows the switch within a second: off, it closes its port
+  and removes its firewall rule, and on a fresh disk it does not even
+  connect to the network service. English and Italian.
 - FoddiOS Remote Desktop, clipboard text (ADR-0063, day 13): text copied
   on the client can be pasted in FoddiOS and text copied in FoddiOS on
   the client, up to 1 MiB. Each side tells the other when its clipboard

@@ -546,6 +546,11 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
+  move:-2000,-2000 move:928,530 press release until:settings:_page_remote_desktop wait:0.5 \
+  move:-2000,-2000 move:773,200 press release until:settings:_remote_desktop_on until:remoted:_ready_at \
+  until:remote_desktop:_listening wait:0.5 dump:build/screen-settings-remote-$$fw.ppm \
+  move:-2000,-2000 move:773,200 press release until:settings:_remote_desktop_off until:remoted:_switched_off wait:0.5 \
+  move:-2000,-2000 move:489,122 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
   move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
@@ -1050,7 +1055,11 @@ test-boot-desktop: test-deps
 	      "optimd: rules changed: on, suggestions only" "optimd: run finished (with Claude): 0 action(s), 2 proposal(s), 1 finding(s)" \
 	      "settings: remote administration at http://10.0.2.15" \
 	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
-	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
+	      "settings: page firewall" "remoted: remote desktop is off" "settings: page remote desktop" \
+	      "settings: remote desktop: off, nobody connected, clipboard shared" "settings: remote desktop on" "remoted: ready at 10.0.2.15:5791" \
+	      "settings: remote desktop: listening, nobody connected, clipboard shared" "settings: remote desktop off" \
+	      "netd: firewall: closed TCP port 5791" "remoted: switched off, not listening any more" \
+	      "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
@@ -1464,7 +1473,7 @@ test-boot-devices: test-deps
 	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049,tcp:127.0.0.1:15791-:5791" \
 	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049 \
-	    && python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-desktop.switch build/frd-screen-'$$fw' "remote-check: done"' \
+	    && FRD_PANEL_PORT=18080 python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-desktop.switch build/frd-screen-'$$fw' "remote-check: done"' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
 	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set" \
@@ -1479,7 +1488,10 @@ test-boot-devices: test-deps
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
 	      "display: remote screens gone" "remote-check: done" \
-	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: unexpected message, closing" \
+	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: disconnected at the machine" \
+	      "webadmin: remote desktop: asked to disconnect (saved: true)" "webadmin: remote desktop turned off (saved: true)" \
+	      "remoted: switched off, not listening any more" "webadmin: remote desktop turned on (saved: true)" \
+	      "remoted: 10.0.2.2: unexpected message, closing" \
 	      "remoted: 10.0.2.2: 'frd-check' connected, protocol 0" "remoted: 10.0.2.2: wrong name or password" \
 	      "remoted: 10.0.2.2: 'test' signed in" "remoted: 10.0.2.2: 'admin' signed in" "remoted: 10.0.2.2: sign-in is paused for 60 s" "remoted: 10.0.2.2: keyboard layout us" "remoted: 10.0.2.2: session on 3 screen(s), desktop 2400x600" \
 	      "remoted: 10.0.2.2: session on 2 screen(s), desktop 1664x768" "display: this machine's screens are locked during the remote session" "display: window 'Welcome' brought back to the main screen" \
@@ -2369,7 +2381,8 @@ test-release: release-iso $(DISK)
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-release-$$fw.img QEMU_DISK_RW=1 \
 	    tools/qemu-test.sh $(RELEASE_ISO) $$fw timeout "init: starting system services (release image)" \
 	      "init: all services running" "fat: FAT32 volume mounted" "shell: ready" \
-	      "webadmin: off (remote administration is off in Settings > System)" "smbd: off (sharing is off in Settings > System)" || exit 1; \
+	      "webadmin: off (remote administration is off in Settings > System)" "smbd: off (sharing is off in Settings > System)" \
+	      "remoted: remote desktop is off" || exit 1; \
 	  log=build/release/$$(basename $(RELEASE_ISO) .iso)-$$fw.log; \
 	  ! grep -E "init: started (fs-check|disk-check|sys-check|winrun|net-check) " $$log || { echo "FAIL: a boot check ran in the release image"; exit 1; }; \
 	  ! mdir -i build/disk-release-$$fw.img ::/WinTest >/dev/null 2>&1 || { echo "FAIL: the release image wrote test files"; exit 1; }; \
