@@ -175,6 +175,11 @@ if [[ -n "${QEMU_AUDIO:-}" ]]; then
         -audiodev none,id=snd1 -device hda-duplex,audiodev=snd1,bus=hda0.0,cad=1)
 fi
 SCREEN_PIDS=()
+# QEMU_NO_SCREEN=1: no graphics card at all, as a server with nothing
+# attached: the bootloader finds no framebuffer.
+if [[ -n "${QEMU_NO_SCREEN:-}" ]]; then
+    QEMU_ARGS+=(-vga none)
+fi
 if [[ -n "${QEMU_GPU:-}" ]]; then
     # A virtio GPU with that many screens instead of the standard VGA card.
     # Screens after the first are turned on through a VNC server each

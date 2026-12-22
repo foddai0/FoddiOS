@@ -1854,11 +1854,19 @@ test-boot-vms: test-deps
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
 	      "init: power button pressed, shutting down" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  cp $(DISK) build/disk-server-$$fw.img; mmd -i build/disk-server-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-server-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm" QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
+	  printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-server.switch; \
+	  mcopy -o -i build/disk-server-$$fw.img build/remote-server.switch ::/FoddiOS/remote-desktop || exit 1; \
+	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 \
+	  QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm until:display:_remote_screen_0 wait:3 x y z wait:1 dump:build/screen-server-session-$$fw.ppm" \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:15791-:5791" QEMU_HOST_CHECK='FRD_SERVER_MODE=1 python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-server.switch' \
 	    tools/qemu-test.sh build/test/servertest.iso $$fw timeout "init: started srvcon" "srvcon: ready, " \
-	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" || exit 1; \
-	  if grep -q "init: started shell" build/test/servertest-$$fw.log; then echo "FAIL: the desktop started in server mode"; exit 1; fi; \
+	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" \
+	      "display: the desktop is on a parked screen until a remote session takes it" "init: started shell" \
+	      "display: the desktop goes from its parked screen to the remote session" "shell: name 'Server' language en" \
+	      "display: remote screens gone, the desktop waits on its parked screen" || exit 1; \
+	  if grep -q "display: this machine's screens are locked" build/test/servertest-$$fw.log; then echo "FAIL: the server's console gave way to the padlock"; exit 1; fi; \
 	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
@@ -2320,7 +2328,9 @@ test-install-disks: $(DISK)
 # virtual disk 0 of a PERC 6/i (SAS1078), with the log mirrored to COM2
 # (the iDRAC's serial console), under BIOS and UEFI; then an installation
 # onto a PERC H700 (SAS2108) under BIOS, as the R710 has, and a boot of
-# the installed system from that controller without the ISO.
+# the installed system from that controller without the ISO. Before that,
+# the server image with no graphics card at all (ADR-0063, day 17): a
+# remote desktop client still gets the desktop.
 test-r710: $(DISK)
 	mkdir -p build/test
 	for fw in bios uefi; do \
@@ -2335,7 +2345,17 @@ test-r710: $(DISK)
 	  grep -q "fs-check: done" build/test/com2test-$$fw.log.com2 || { echo "FAIL: user programs not on COM2"; exit 1; }; \
 	  fsck.fat -n build/disk-r710.img || exit 1; \
 	done
-	cp $(ISO) build/test/r710-install.iso
+	cp $(DISK) build/disk-r710.img; mmd -i build/disk-r710.img ::/FoddiOS
+	printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-r710.switch
+	mcopy -o -i build/disk-r710.img build/remote-r710.switch ::/FoddiOS/remote-desktop
+	cp build/test/servertest.iso build/test/r710-server.iso
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_NO_SCREEN=1 QEMU_NET=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=400 \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:15795-:5791" QEMU_HOST_CHECK='FRD_SERVER_MODE=1 python3 tools/frd-check.py "$$SERIAL_LOG" 15795 build/remote-r710.switch' \
+	  tools/qemu-test.sh build/test/r710-server.iso bios timeout "No usable framebuffer, serial output only" "megaraid: firmware ready" \
+	    "display: the desktop is on a parked screen until a remote session takes it" "init: started shell" \
+	    "remoted: ready at 10.0.2.15:5791 (with the test account)" "display: remote screen 0 at 0,0 size 1024x768" \
+	    "shell: name 'Server' language en" "display: remote screens gone, the desktop waits on its parked screen"
+	if grep -q "init: started srvcon" build/test/r710-server-bios.log; then echo "FAIL: the console started without a screen"; exit 1; fi
 	cp $(ISO) build/test/r710-installed.iso
 	rm -f build/r710.img && truncate -s 2G build/r710.img
 	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_IDLE_TIMEOUT=300 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \

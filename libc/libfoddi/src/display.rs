@@ -81,7 +81,8 @@ pub const CLIENT_GONE: u64 = 19;
 /// The `data[0]`-th output (screen). Reply: `data[0]` 1 if it exists,
 /// `data[1]` x,y and `data[2]` w,h (packed) in desktop coordinates,
 /// `data[3]` flags (bit 0 primary, bit 1 eased pointer movement, bit 2
-/// not a screen of this machine: a remote session's).
+/// not a screen of this machine: a remote session's, or the screen the
+/// desktop waits on between sessions).
 pub const OUTPUT_LIST: u64 = 20;
 /// Shell and system clients: place output `data[0]` at `data[1]` (x,y
 /// packed); bit 0 of `data[2]` makes it the primary one. Outputs may not
@@ -177,6 +178,14 @@ pub const BADGE_SYSTEM: u64 = 1 << 32;
 pub const BADGE_GPU: u64 = 3;
 /// Badge of the remote desktop server's capability.
 pub const BADGE_REMOTE: u64 = 4;
+
+/// Badge of the server console's capability (ADR-0063): what it draws
+/// goes to this machine's own screens and is no part of the desktop,
+/// which in server mode lives on remote screens only.
+pub const BADGE_CONSOLE: u64 = 5;
+/// Bit 24 of the display server's fourth start argument (the colour
+/// shifts are below it): the desktop is not for this machine's screens.
+pub const START_CONSOLE: u64 = 1 << 24;
 
 /// Surface layers, bottom to top.
 pub const LAYER_BACKGROUND: u64 = 0;
@@ -759,7 +768,7 @@ pub struct Output {
     /// Eased pointer movement between screens (the same for all).
     pub ease: bool,
     /// Not a screen of this machine: what it shows travels over the
-    /// network (the same for all).
+    /// network, or is seen by nobody (the same for all).
     pub away: bool,
 }
 

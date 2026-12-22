@@ -59,6 +59,10 @@ const MAX_CLIENTS: usize = 16;
 const MAX_SURFACES: usize = 32;
 /// First badge handed to programs started by the shell.
 const FIRST_CLIENT_BADGE: u64 = 16;
+/// The screen the desktop is on when no screen of the machine may show
+/// it and no remote session has it (server mode, or no screen at all).
+const PARKED_W: i32 = 1024;
+const PARKED_H: i32 = 768;
 
 /// Window frame look (Maestrale palette, desktop proportions).
 const RADIUS: i32 = 10;
@@ -133,6 +137,9 @@ struct Surface {
     asked: Option<(Rect, u8)>,
     /// The smallest size the program answered with (its own minimum).
     min: (i32, i32),
+    /// The server console's picture: shown on this machine's screens, no
+    /// part of the desktop.
+    console: bool,
     /// The pointer picture over the content (`SURFACE_CURSOR`).
     cursor: Cursor,
 }
@@ -291,6 +298,10 @@ struct Server {
     remote_pending_ring: u64,
     /// The machine's own screens while the desktop is on remote ones.
     local_outputs: Option<[Option<Output>; MAX_OUTPUTS]>,
+    /// Server mode, or a machine without a screen: the desktop is never
+    /// on this machine's screens. Between remote sessions it stays on
+    /// this screen, which nobody sees.
+    parked: Option<Output>,
     /// Eased pointer movement between screens.
     ease: bool,
     fonts: Fonts,
@@ -455,6 +466,13 @@ impl Server {
         }
         let Some(first) = new.iter_mut().flatten().next() else { return };
         first.primary = true;
+        if self.parked.is_some() {
+            // The desktop stays where it is: these show the console.
+            self.local_outputs = Some(new);
+            println!("display: the GPU's screens show the console, not the desktop");
+            self.console_show();
+            return;
+        }
         self.outputs = new;
         let p = self.primary();
         (self.x, self.y) = (p.x + p.w / 2, p.y + p.h / 2);
@@ -552,6 +570,30 @@ impl Server {
         self.local_outputs.is_some()
     }
 
+    /// True while the desktop is on the screen nobody sees.
+    fn is_parked(&self) -> bool {
+        let first = self.outputs().next().map(|o| o.scan);
+        self.parked.is_some_and(|p| first == Some(p.scan))
+    }
+
+    /// Draws the server console's picture on this machine's screens.
+    fn console_show(&self) {
+        if self.parked.is_none() {
+            return;
+        }
+        let Some(local) = &self.local_outputs else { return };
+        let Some(s) = self.surfaces.iter().flatten().find(|s| s.console && s.visible) else {
+            return;
+        };
+        let (w, h) = (s.rect.w as usize, s.rect.h as usize);
+        // SAFETY: the surface memory is mapped at `addr` and holds w * h
+        // pixels (checked at creation).
+        let picture = unsafe { core::slice::from_raw_parts(s.addr as *const u32, w * h) };
+        for o in local.iter().flatten() {
+            o.show(picture, w, h);
+        }
+    }
+
     // ---- remote screens (ADR-0063) ---------------------------------------
 
     /// Unmaps the buffers of remote screens and their damage ring.
@@ -633,8 +675,12 @@ impl Server {
                 o.primary = i == primary;
             }
         }
+        let was_parked = self.is_parked();
         let old = core::mem::replace(&mut self.outputs, new);
-        if self.local_outputs.is_none() {
+        if was_parked {
+            // The parked screen stays mapped for the time after the session.
+            println!("display: the desktop goes from its parked screen to the remote session");
+        } else if self.local_outputs.is_none() {
             // Nobody at this machine sees or steers the remote session.
             for o in old.iter().flatten() {
                 o.lock();
@@ -661,6 +707,22 @@ impl Server {
         let pending = core::mem::replace(&mut self.remote_pending, [None; MAX_OUTPUTS]);
         let ring = core::mem::replace(&mut self.remote_pending_ring, 0);
         self.free_remote(pending, ring);
+        if let Some(parked) = self.parked {
+            if self.is_parked() {
+                return;
+            }
+            let mut back = [None; MAX_OUTPUTS];
+            back[0] = Some(parked);
+            let old = core::mem::replace(&mut self.outputs, back);
+            let old_ring = old.iter().flatten().next().map_or(0, |o| o.damage);
+            self.free_remote(old, old_ring);
+            let p = self.primary();
+            (self.x, self.y) = (p.x + p.w / 2, p.y + p.h / 2);
+            self.rescue();
+            println!("display: remote screens gone, the desktop waits on its parked screen");
+            self.outputs_changed();
+            return;
+        }
         let Some(local) = self.local_outputs.take() else { return };
         let old = core::mem::replace(&mut self.outputs, local);
         let old_ring = old.iter().flatten().next().map_or(0, |o| o.damage);
@@ -731,7 +793,8 @@ impl Server {
         let mut order = [0; MAX_SURFACES];
         let mut n = 0;
         for (i, s) in self.surfaces.iter().enumerate() {
-            if s.is_some() {
+            // The console's picture is no part of the desktop.
+            if s.is_some_and(|s| !s.console) {
                 order[n] = i;
                 n += 1;
             }
@@ -903,6 +966,10 @@ impl Server {
     fn show(&mut self, i: usize, visible: bool) {
         let Some(s) = self.surfaces[i].as_mut() else { return };
         s.visible = visible;
+        if s.console {
+            self.console_show();
+            return;
+        }
         let (layer, keyless) = (s.layer, s.popup || s.no_focus);
         if visible && s.decorated && s.z == 0 {
             let f = s.frame();
@@ -1556,6 +1623,7 @@ impl Server {
             want: None,
             asked: None,
             min: (0, 0),
+            console: badge == BADGE_CONSOLE,
             cursor: Cursor::Arrow,
         });
         Ok(self.next_id as u64)
@@ -1637,7 +1705,13 @@ impl Server {
                         let _ = ipc::cap_close(n);
                     }
                 }
-                let p = self.primary();
+                // The console draws for this machine's first screen (none:
+                // 0 x 0), everybody else for the desktop's primary one.
+                let local = self.local_outputs.as_ref().filter(|_| badge == BADGE_CONSOLE);
+                let p = match local {
+                    Some(l) => l.iter().flatten().next().map_or(Rect::default(), |o| o.rect),
+                    None => self.primary(),
+                };
                 reply.data[0] = p.w as u64;
                 reply.data[1] = p.h as u64;
                 reply.data[2] = self.appearance as u64;
@@ -1673,7 +1747,9 @@ impl Server {
                 let s = self.surfaces[i].unwrap();
                 let [x, y, w, h] =
                     [msg.data[1], msg.data[2], msg.data[3], msg.data[4]].map(|v| v as i32);
-                if s.visible {
+                if s.console {
+                    self.console_show();
+                } else if s.visible {
                     let r = Rect::new(s.rect.x + x, s.rect.y + y, w, h).intersect(&s.rect);
                     // Scrolled content: what stays in the rectangle
                     // after the move can be a copy on remote screens.
@@ -1812,9 +1888,8 @@ impl Server {
                     reply.data[0] = 1;
                     reply.data[1] = pack(o.rect.x, o.rect.y);
                     reply.data[2] = pack(o.rect.w, o.rect.h);
-                    reply.data[3] = o.primary as u64
-                        | (self.ease as u64) << 1
-                        | (self.local_outputs.is_some() as u64) << 2;
+                    reply.data[3] =
+                        o.primary as u64 | (self.ease as u64) << 1 | (self.locked() as u64) << 2;
                 }
             }
             DISPLAY_STATS => {
@@ -2093,36 +2168,67 @@ fn copy_content(c: &mut Canvas, s: &Surface, clip: Rect) {
 
 fn main() -> i32 {
     let [width, height, pitch, shifts] = libfoddi::start_args();
-    if ipc::mem_map(FRAMEBUFFER, FB_ADDR).is_err() {
-        println!("display: cannot map the framebuffer");
-        return 1;
-    }
     let mut next_map = MAP_BASE;
-    let back = ipc::mem_create(width * height * 4).and_then(|m| map(&mut next_map, m));
-    let Ok((back, _)) = back else {
-        println!("display: cannot allocate the back buffer");
-        return 1;
-    };
+    // Server mode, or no screen at all: the desktop is for remote sessions.
+    let console = shifts & START_CONSOLE != 0 || width == 0;
     let shifts =
         ((shifts & 0xff) as u32, ((shifts >> 8) & 0xff) as u32, ((shifts >> 16) & 0xff) as u32);
     let mut outputs = [None; MAX_OUTPUTS];
-    outputs[0] = Some(Output {
-        index: 0,
-        rect: Rect::new(0, 0, width as i32, height as i32),
-        primary: true,
-        back,
-        scan: FB_ADDR,
-        stride: pitch as usize / 4,
-        shifts,
-        gpu: None,
-        damage: 0,
-    });
+    if width != 0 {
+        if ipc::mem_map(FRAMEBUFFER, FB_ADDR).is_err() {
+            println!("display: cannot map the framebuffer");
+            return 1;
+        }
+        let back = ipc::mem_create(width * height * 4).and_then(|m| map(&mut next_map, m));
+        let Ok((back, _)) = back else {
+            println!("display: cannot allocate the back buffer");
+            return 1;
+        };
+        outputs[0] = Some(Output {
+            index: 0,
+            rect: Rect::new(0, 0, width as i32, height as i32),
+            primary: true,
+            back,
+            scan: FB_ADDR,
+            stride: pitch as usize / 4,
+            shifts,
+            gpu: None,
+            damage: 0,
+        });
+    }
+    let (mut parked, mut local_outputs) = (None, None);
+    if console {
+        // Two buffers in memory stand in for a screen until a remote
+        // session brings its own.
+        let size = (PARKED_W * PARKED_H * 4) as u64;
+        let mut buffer = || ipc::mem_create(size).and_then(|m| map(&mut next_map, m));
+        let (Ok((back, _)), Ok((scan, _))) = (buffer(), buffer()) else {
+            println!("display: cannot allocate the parked screen");
+            return 1;
+        };
+        let screen = Output {
+            index: 0,
+            rect: Rect::new(0, 0, PARKED_W, PARKED_H),
+            primary: true,
+            back,
+            scan,
+            stride: PARKED_W as usize,
+            shifts: (16, 8, 0),
+            gpu: None,
+            damage: 0,
+        };
+        parked = Some(screen);
+        local_outputs = Some(core::mem::replace(&mut outputs, [None; MAX_OUTPUTS]));
+        outputs[0] = Some(screen);
+    }
+    let (width, height) = outputs[0].map_or((0, 0), |o| (o.rect.w as u64, o.rect.h as u64));
     let mut s = Server {
         outputs,
         gpu: None,
         remote_pending: [None; MAX_OUTPUTS],
         remote_pending_ring: 0,
-        local_outputs: None,
+        local_outputs,
+        parked,
         ease: true,
         fonts: Fonts::load(),
         clients: [None; MAX_CLIENTS],
@@ -2152,6 +2258,9 @@ fn main() -> i32 {
     };
     s.compose(s.bounds());
     println!("display: ready ({width}x{height})");
+    if console {
+        println!("display: the desktop is on a parked screen until a remote session takes it");
+    }
 
     let mut msg = Message::new(0);
     loop {

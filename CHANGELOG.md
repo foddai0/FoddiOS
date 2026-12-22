@@ -9,6 +9,16 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- FoddiOS Remote Desktop, a server without a monitor (ADR-0063, day 17):
+  the `server` boot entry now runs the desktop too, for remote sessions
+  only. It waits on a parked screen that nobody sees, goes to the
+  session's screens when a client signs in, and back when it leaves. The
+  machine's own screen keeps showing the server console during a session
+  (no padlock) and its keyboard and mouse never reach the desktop. A
+  machine with no graphics card at all starts the same way instead of
+  starting nothing. `test-r710` boots the server image on the emulated
+  R710 with nothing attached and signs in from a client;
+  `tools/qemu-test.sh` gained `QEMU_NO_SCREEN=1`.
 - FoddiOS Remote Desktop, the Remote app (ADR-0063, day 16): FoddiOS's
   own client, `apps/remote`, in the Start menu. A form takes the address
   (with `:port` if not 5791), the name and the password; the first time
@@ -67,9 +77,6 @@ release moves it under its version when `develop` is merged into `main`.
   nothing. For now the desktop cannot be taken back at the machine
   itself: the session ends when the client leaves or the machine
   restarts.
-  restarts. Programs give the memory of a surface back when they remove or
-  enlarge it, so the desktop no longer grows with every new layout.
-- Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.
@@ -147,10 +154,10 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
-- A moving wallpaper stays still while the desktop is on remote screens:
-  every frame of it redrew every remote screen, about 290 KiB a frame on
-  a fast machine, which also made the copy check of `tools/frd-check.py`
-  fail under KVM.
+- A moving wallpaper stays still while the desktop is on remote screens
+  (or parked): every frame of it redrew every remote screen, about
+  290 KiB a frame on a fast machine, which also broke the copy check of
+  `tools/frd-check.py` under KVM.
 - Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
   installing next to another system, M37 disks from other computers, M38
   Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the

@@ -383,7 +383,7 @@ pub struct Desktop<'a> {
     motion: WallClock,
     /// The desktop is on screens that are not this machine's: a moving
     /// wallpaper stays still, since every frame of it would cross the
-    /// network.
+    /// network (or be drawn for nobody).
     away: bool,
     bar: Surface,
     menu: Surface,
@@ -1465,10 +1465,7 @@ impl<'a> Desktop<'a> {
     fn arm_clock(&mut self, d: &Display) {
         let now = syscall::time_now_ms();
         self.shown_minute = (now / 60_000) as i64;
-        if let Err(e) = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50) {
-            // Without it the clock, and the backup and update cards, stop.
-            println!("shell: cannot arm the clock: error {e}");
-        }
+        let _ = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50);
     }
 
     // ---- windows and apps ---------------------------------------------
@@ -1506,13 +1503,7 @@ impl<'a> Desktop<'a> {
             let shown = self.tasks.iter().flatten().any(|t| t.client == client && t.visible);
             if r.shown != Some(shown) {
                 let pid = process::pid(r.process);
-                let asked = syscall::uptime_ms();
-                let result = health::app_window(crate::HEALTH, pid, shown);
-                let took = syscall::uptime_ms().saturating_sub(asked);
-                if took >= 2000 {
-                    println!("shell: healthd took {took} ms to answer");
-                }
-                match result {
+                match health::app_window(crate::HEALTH, pid, shown) {
                     Ok(()) => r.shown = Some(shown),
                     Err(e) => println!("shell: cannot tell healthd about pid {pid}: error {e}"),
                 }

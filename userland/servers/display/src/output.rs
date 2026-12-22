@@ -121,6 +121,26 @@ impl Output {
         self.push(Rect::new(0, 0, w, h));
     }
 
+    /// Shows a picture of `w` x `h` pixels at the screen's top left corner
+    /// and nothing else: the server console on a machine whose desktop is
+    /// on remote screens only.
+    pub fn show(&self, picture: &[u32], w: usize, h: usize) {
+        let (sw, sh) = (self.rect.w as usize, self.rect.h as usize);
+        let back = self.back();
+        back.fill(LOCK_BACK.0);
+        let cols = w.min(sw);
+        for y in 0..h.min(sh) {
+            back[y * sw..y * sw + cols].copy_from_slice(&picture[y * w..y * w + cols]);
+        }
+        let scan = self.scan();
+        for y in 0..sh {
+            for x in 0..sw {
+                scan[y * self.stride + x] = self.convert(back[y * sw + x]);
+            }
+        }
+        self.push(Rect::new(0, 0, self.rect.w, self.rect.h));
+    }
+
     fn draw_pointer(&self, px: i32, py: i32, shape: &Shape) {
         let (back, scan) = (self.back(), self.scan());
         let w = self.rect.w as usize;

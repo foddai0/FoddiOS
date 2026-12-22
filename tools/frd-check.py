@@ -44,6 +44,10 @@ Waits for remoted in the serial log, then through the QEMU port forward on
   fingerprint, without a restart;
 - with a command in FRD_APP_CHECK (tools/frd-app-check.sh): a second
   machine's Remote app connects and works this one's desktop;
+- with FRD_SERVER_MODE set (the `server` boot entry, only log, port and
+  switch file as arguments): the desktop, parked while nobody is
+  connected, comes to a remote session twice, and keys typed at the
+  machine do not reach it;
 - the headless client (`clients/headless`, named by the environment
   variable FRD_HEADLESS) receives three screens equal to the server's
   record and refuses a server with another fingerprint.
@@ -1184,7 +1188,63 @@ def run(log, port, switch, prefix, first):
     print("frd-check: done")
 
 
+def server_mode(log, port, switch):
+    """A server (the `server` boot entry): its own screen shows the console
+    and takes no part in the desktop, which a remote session still gets.
+    The test types x, y, z on the machine's keyboard while the session's
+    welcome screen waits for a name: they must not arrive."""
+    wait_log(log, rb"display: the desktop is on a parked screen")
+    wait_log(log, rb"remoted: ready at ")
+    with open(switch, "rb") as f:
+        password = f.read().strip().split(b" ", 1)[1]
+    names = []
+    for visit in range(2):
+        c = connect_when_free(port)
+        c.send(CONTROL, HELLO, hello())
+        c.expect(CONTROL, WELCOME)
+        check(signed_in(c, b"test", password)[0] == 0, "could not sign in to the server")
+        c.send(CONTROL, MONITORS, monitors([(0, 0, 1024, 768, True)]))
+        layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+        check(screens == [(0, 0, 0, 1024, 768)], f"unexpected screens {screens}")
+        s = Session(c, layout_id, screens)
+        x = s.screens[0]
+        s.until(lambda: x.covered == x.tiles() and x.frame is None, "the server's desktop whole", 120)
+        # The wallpaper has thousands of colours, the console a few dozen.
+        check(x.colours() > 1000, f"the picture has {x.colours()} colours: not the desktop")
+        if visit == 0:
+            wait_log(log, rb"display: the desktop goes from its parked screen to the remote session", 20)
+            # Time for the keys typed at the machine, then the name.
+            s.quiet(8)
+            c.send(CONTROL, KEYBOARD, b"us\0\0")
+            for usage, held in ((0x16, 1), (0x08, 0), (0x15, 0), (0x19, 0), (0x08, 0), (0x15, 0), (0x28, 0)):
+                if held:
+                    c.send(INPUT, KEY, struct.pack("<HBB", 0xE1, 1, 0))
+                c.send(INPUT, KEY, struct.pack("<HBB", usage, 1, 0))
+                c.send(INPUT, KEY, struct.pack("<HBB", usage, 0, 0))
+                if held:
+                    c.send(INPUT, KEY, struct.pack("<HBB", 0xE1, 0, 0))
+                s.quiet(0.3)
+            end = time.time() + 60
+            while not names:
+                names = re.findall(rb"shell: name '([^']*)' language", open(log, "rb").read())
+                check(time.time() < end, "the welcome screen of the server's desktop did not get a name")
+                s.quiet(0.5)
+            check(names[0] == b"Server", f"the name is {names[0]!r}: keys of the machine reached the desktop")
+            wait_log(log, rb"shell: desktop ready", 60)
+        leave(c)
+        wait_log(log, rb"display: remote screens gone, the desktop waits on its parked screen", 30)
+    check(not re.search(rb"display: this machine's screens are locked", open(log, "rb").read()), "the console was replaced by the padlock")
+    print("frd-check: a server's desktop came to a remote session twice; its own screen and keyboard took no part")
+
+
 def main():
+    if os.environ.get("FRD_SERVER_MODE"):
+        try:
+            server_mode(sys.argv[1], int(sys.argv[2]), sys.argv[3])
+        except Failed as e:
+            print(f"frd-check: FAILED: {e}")
+            sys.exit(1)
+        return
     if len(sys.argv) < 5:
         sys.exit(__doc__)
     log, port, switch, prefix = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
