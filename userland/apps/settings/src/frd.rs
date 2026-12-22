@@ -25,7 +25,8 @@ pub const TICK_MS: u64 = 1000;
 
 const SWITCH_CARD: Rect = Rect::new(CONTENT_X, 80, CONTENT_W, 76);
 const ROW_H: i32 = 34;
-const INFO_CARD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 44 + 3 * ROW_H + 44);
+/// Two rows, the fingerprint's two lines and the note under them.
+const INFO_CARD: Rect = Rect::new(CONTENT_X, 168, CONTENT_W, 40 + 2 * ROW_H + 50 + 36);
 const WHO_CARD: Rect = Rect::new(CONTENT_X, INFO_CARD.y + INFO_CARD.h + 12, CONTENT_W, 76);
 const CLIP_CARD: Rect = Rect::new(CONTENT_X, WHO_CARD.y + WHO_CARD.h + 12, CONTENT_W, 76);
 
@@ -226,8 +227,8 @@ impl Settings<'_> {
         }
         let note = tr(l, "settings.frd.fingerprint.note");
         if server == Server::Listening {
-            let y = r.bottom() - 26;
-            f.regular14.draw_wrapped(c, r.x + 20, y, r.w - 240, 18, note, color::muted());
+            let y = r.y + 40 + 2 * ROW_H + 50 + 20;
+            f.regular14.draw(c, r.x + 20, y, note, color::muted());
         }
 
         // Who is connected.

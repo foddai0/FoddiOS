@@ -1412,7 +1412,7 @@ impl Settings<'_> {
         Self::card(c, r, self.state(Target::Devices));
         self.icon(c, r.x + 18, r.y + 16, icons::NETWORK, true);
         f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.devices"), color::foreground());
-        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.desc"), color::muted());
+        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.tile"), color::muted());
         ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // FoddiOS Remote Desktop.
         let r = FRD_ROW;

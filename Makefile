@@ -550,7 +550,7 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:773,200 press release until:settings:_remote_desktop_on until:remoted:_ready_at \
   until:remote_desktop:_listening wait:0.5 dump:build/screen-settings-remote-$$fw.ppm \
   move:-2000,-2000 move:773,200 press release until:settings:_remote_desktop_off until:remoted:_switched_off wait:0.5 \
-  move:-2000,-2000 move:489,122 press release until:settings:_page_network wait:0.5 \
+  move:-2000,-2000 move:366,120 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
   move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
