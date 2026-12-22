@@ -193,3 +193,7 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 
 ## Windows 32-bit thunks (from the legal review of day 22)
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
+
+## Claude service (from the legal review of the quick panel)
+- claude-d: a question about an incident or a fix that was already taken can wait up to an hour for a busy local model and then go to the next agent; check the switch "An AI agent explains problems and fixes" again before each step (what still waits in healthd is dropped when the switch goes off).
+- Settings: check on the host that the notice before saving an agent fits its card for every service in both languages (`line_count`).

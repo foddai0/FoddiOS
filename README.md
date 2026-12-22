@@ -99,6 +99,12 @@ server or turn this off in Settings > Date & time. When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
+So is the system information Claude looks at for you (window titles, events,
+health, security, network devices, backups). If you turn on "An AI agent
+explains problems and fixes", Claude also gets each incident with the health
+report and recent warnings, and for each automatic fix its kind, what was done
+and the name of the program it ended; if you turn on "Plan with an AI agent",
+the disk report at each run. You can give these tasks to another agent.
 The model of the chat, Claude Opus 5.6, requires Anthropic to keep requests and
 answers for 30 days, longer if its safety systems flag them.
 When Claude searches the web for you, the search is run by Anthropic and its
