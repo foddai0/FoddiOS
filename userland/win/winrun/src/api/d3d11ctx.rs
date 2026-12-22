@@ -6,10 +6,12 @@
 #![allow(clippy::upper_case_acronyms)]
 
 use super::com::{self, E_INVALIDARG, Guid, HRESULT, S_OK, VTable, guarded};
+use super::d3d11draw;
 use super::d3d11res::{
     self, CPU_ACCESS_READ, CPU_ACCESS_WRITE, IID_ID3D11DEVICECHILD, Kind, Res, USAGE_DYNAMIC,
     USAGE_STAGING, colour_clear, resource_of, view_of,
 };
+use super::d3d11state::{Blend, DepthStencil, PixelShader, Rasterizer, VertexShader, child};
 use super::dxgi::{
     Com, add_ref, data, get_private, make, missing, put, query, rd32, rd64, release, set_private,
     set_private_unknown, wr32, wr64,
@@ -30,12 +32,14 @@ const CLEAR_STENCIL: u32 = 2;
 const VERTEX_SLOTS: usize = 32;
 const TARGET_SLOTS: usize = 8;
 const VIEWPORTS: usize = 16;
+const CONSTANT_SLOTS: usize = 14;
+const ONE: u32 = 0x3f80_0000;
 
 #[derive(Clone, Copy, Default)]
-struct VertexSlot {
-    buffer: u64,
-    stride: u32,
-    offset: u32,
+pub struct VertexSlot {
+    pub buffer: u64,
+    pub stride: u32,
+    pub offset: u32,
 }
 
 pub struct Context {
@@ -44,15 +48,26 @@ pub struct Context {
     device: u64,
     /// The bound render target views and the depth-stencil view (a
     /// reference each, 0 for none).
-    targets: Vec<u64>,
-    depth: u64,
-    layout: u64,
-    vertex: [VertexSlot; VERTEX_SLOTS],
-    index: (u64, u32, u32),
-    topology: u32,
+    pub targets: Vec<u64>,
+    pub depth: u64,
+    pub layout: u64,
+    pub vertex: [VertexSlot; VERTEX_SLOTS],
+    pub index: (u64, u32, u32),
+    pub topology: u32,
     /// `D3D11_VIEWPORT`s as the program gave them (six floats' bits).
-    viewports: Vec<[u32; 6]>,
-    scissors: Vec<[u32; 4]>,
+    pub viewports: Vec<[u32; 6]>,
+    pub scissors: Vec<[u32; 4]>,
+    /// The shaders, constant buffers and states (a reference each).
+    pub vs: u64,
+    pub ps: u64,
+    pub vs_cb: [u64; CONSTANT_SLOTS],
+    pub ps_cb: [u64; CONSTANT_SLOTS],
+    pub blend: u64,
+    pub blend_factor: [u32; 4],
+    pub sample_mask: u32,
+    pub depth_state: u64,
+    pub stencil_ref: u32,
+    pub raster: u64,
 }
 
 impl Drop for Context {
@@ -85,6 +100,16 @@ pub fn new_context(device: u64) -> u64 {
         topology: 0,
         viewports: Vec::new(),
         scissors: Vec::new(),
+        vs: 0,
+        ps: 0,
+        vs_cb: [0; CONSTANT_SLOTS],
+        ps_cb: [0; CONSTANT_SLOTS],
+        blend: 0,
+        blend_factor: [ONE; 4],
+        sample_mask: u32::MAX,
+        depth_state: 0,
+        stencil_ref: 0,
+        raster: 0,
     })
 }
 
@@ -120,6 +145,164 @@ fn clear_state(c: &mut Context) {
     c.topology = 0;
     c.viewports.clear();
     c.scissors.clear();
+    hold(&mut c.vs, 0);
+    hold(&mut c.ps, 0);
+    for b in c.vs_cb.iter_mut().chain(c.ps_cb.iter_mut()) {
+        hold(b, 0);
+    }
+    hold(&mut c.blend, 0);
+    c.blend_factor = [ONE; 4];
+    c.sample_mask = u32::MAX;
+    hold(&mut c.depth_state, 0);
+    c.stencil_ref = 0;
+    hold(&mut c.raster, 0);
+}
+
+// ---- Shaders, states and drawing ---------------------------------------------------------
+
+extern "win64" fn c_vs_set_shader(this: u64, shader: u64, _classes: u64, _n: u32) {
+    guarded(|| {
+        let ok = shader == 0 || child::<VertexShader>(shader).is_some();
+        hold(&mut ctx(this).vs, if ok { shader } else { 0 });
+    })
+}
+
+extern "win64" fn c_ps_set_shader(this: u64, shader: u64, _classes: u64, _n: u32) {
+    guarded(|| {
+        let ok = shader == 0 || child::<PixelShader>(shader).is_some();
+        hold(&mut ctx(this).ps, if ok { shader } else { 0 });
+    })
+}
+
+fn get_held(p: u64, out: *mut u64) {
+    if out.is_null() {
+        return;
+    }
+    if p != 0 {
+        com::add_ref(p);
+    }
+    put(out, p);
+}
+
+extern "win64" fn c_vs_get_shader(this: u64, out: *mut u64, _classes: u64, n: *mut u32) {
+    guarded(|| get_held(ctx(this).vs, out));
+    if !n.is_null() {
+        // SAFETY: the program's UINT.
+        unsafe { n.write_unaligned(0) };
+    }
+}
+
+extern "win64" fn c_ps_get_shader(this: u64, out: *mut u64, _classes: u64, n: *mut u32) {
+    guarded(|| get_held(ctx(this).ps, out));
+    if !n.is_null() {
+        // SAFETY: the program's UINT.
+        unsafe { n.write_unaligned(0) };
+    }
+}
+
+fn set_constants(slots: &mut [u64; CONSTANT_SLOTS], start: u32, n: u32, buffers: u64) {
+    for i in 0..n as usize {
+        let at = start as usize + i;
+        if at >= CONSTANT_SLOTS {
+            break;
+        }
+        let b = if buffers == 0 { 0 } else { rd64(buffers, 8 * i as u64) };
+        hold(&mut slots[at], b);
+    }
+}
+
+fn get_constants(slots: &[u64; CONSTANT_SLOTS], start: u32, n: u32, out: u64) {
+    if out == 0 {
+        return;
+    }
+    for i in 0..n as usize {
+        let b = slots.get(start as usize + i).copied().unwrap_or(0);
+        get_held(b, (out + 8 * i as u64) as *mut u64);
+    }
+}
+
+extern "win64" fn c_vs_set_constants(this: u64, start: u32, n: u32, buffers: u64) {
+    guarded(|| set_constants(&mut ctx(this).vs_cb, start, n, buffers));
+}
+
+extern "win64" fn c_ps_set_constants(this: u64, start: u32, n: u32, buffers: u64) {
+    guarded(|| set_constants(&mut ctx(this).ps_cb, start, n, buffers));
+}
+
+extern "win64" fn c_vs_get_constants(this: u64, start: u32, n: u32, out: u64) {
+    guarded(|| get_constants(&ctx(this).vs_cb, start, n, out));
+}
+
+extern "win64" fn c_ps_get_constants(this: u64, start: u32, n: u32, out: u64) {
+    guarded(|| get_constants(&ctx(this).ps_cb, start, n, out));
+}
+
+extern "win64" fn c_set_blend(this: u64, state: u64, factor: u64, mask: u32) {
+    guarded(|| {
+        let c = ctx(this);
+        hold(&mut c.blend, if child::<Blend>(state).is_some() { state } else { 0 });
+        c.blend_factor = if factor == 0 {
+            [ONE; 4]
+        } else {
+            core::array::from_fn(|i| rd32(factor, 4 * i as u64))
+        };
+        c.sample_mask = mask;
+    })
+}
+
+extern "win64" fn c_get_blend(this: u64, out: *mut u64, factor: u64, mask: *mut u32) {
+    guarded(|| {
+        let c = ctx(this);
+        get_held(c.blend, out);
+        if factor != 0 {
+            for (i, v) in c.blend_factor.iter().enumerate() {
+                wr32(factor, 4 * i as u64, *v);
+            }
+        }
+        if !mask.is_null() {
+            // SAFETY: the program's UINT.
+            unsafe { mask.write_unaligned(c.sample_mask) };
+        }
+    })
+}
+
+extern "win64" fn c_set_depth_state(this: u64, state: u64, stencil_ref: u32) {
+    guarded(|| {
+        let c = ctx(this);
+        let ok = child::<DepthStencil>(state).is_some();
+        hold(&mut c.depth_state, if ok { state } else { 0 });
+        c.stencil_ref = stencil_ref;
+    })
+}
+
+extern "win64" fn c_get_depth_state(this: u64, out: *mut u64, stencil_ref: *mut u32) {
+    guarded(|| {
+        let c = ctx(this);
+        get_held(c.depth_state, out);
+        if !stencil_ref.is_null() {
+            // SAFETY: the program's UINT.
+            unsafe { stencil_ref.write_unaligned(c.stencil_ref) };
+        }
+    })
+}
+
+extern "win64" fn c_set_raster(this: u64, state: u64) {
+    guarded(|| {
+        let ok = child::<Rasterizer>(state).is_some();
+        hold(&mut ctx(this).raster, if ok { state } else { 0 });
+    })
+}
+
+extern "win64" fn c_get_raster(this: u64, out: *mut u64) {
+    guarded(|| get_held(ctx(this).raster, out));
+}
+
+extern "win64" fn c_draw(this: u64, count: u32, first: u32) {
+    guarded(|| d3d11draw::draw(ctx(this), count, first, None));
+}
+
+extern "win64" fn c_draw_indexed(this: u64, count: u32, first: u32, base: i32) {
+    guarded(|| d3d11draw::draw(ctx(this), count, first, Some(base)));
 }
 
 extern "win64" fn c_device(this: u64, out: *mut u64) {
@@ -208,14 +391,13 @@ extern "win64" fn clear_dsv(_this: u64, view: u64, flags: u32, depth: u32, stenc
                             (p as *mut u32).write_unaligned(d.to_bits())
                         }
                         55 if flags & CLEAR_DEPTH != 0 => {
-                            (p as *mut u16).write_unaligned((d * 65535.0 + 0.5) as u16)
+                            (p as *mut u16).write_unaligned(d3d11res::unorm16(d))
                         }
                         45 => {
                             let old = (p as *const u32).read_unaligned();
                             let mut t = old;
                             if flags & CLEAR_DEPTH != 0 {
-                                t = (t & 0xff00_0000)
-                                    | ((d * 16_777_215.0 + 0.5) as u32 & 0x00ff_ffff);
+                                t = (t & 0xff00_0000) | d3d11res::unorm24(d);
                             }
                             if flags & CLEAR_STENCIL != 0 {
                                 t = (t & 0x00ff_ffff) | (stencil << 24);
@@ -646,16 +828,16 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     get_private::<Context, 0> as *const (),
     set_private::<Context, 0> as *const (),
     set_private_unknown::<Context, 0> as *const (),
-    missing!("ID3D11DeviceContext::VSSetConstantBuffers"),
+    c_vs_set_constants as *const (),
     missing!("ID3D11DeviceContext::PSSetShaderResources"),
-    missing!("ID3D11DeviceContext::PSSetShader"),
+    c_ps_set_shader as *const (),
     missing!("ID3D11DeviceContext::PSSetSamplers"),
-    missing!("ID3D11DeviceContext::VSSetShader"),
-    missing!("ID3D11DeviceContext::DrawIndexed"),
-    missing!("ID3D11DeviceContext::Draw"),
+    c_vs_set_shader as *const (),
+    c_draw_indexed as *const (),
+    c_draw as *const (),
     c_map as *const (),
     c_unmap as *const (),
-    missing!("ID3D11DeviceContext::PSSetConstantBuffers"),
+    c_ps_set_constants as *const (),
     c_set_layout as *const (),
     c_set_vertex_buffers as *const (),
     c_set_index_buffer as *const (),
@@ -674,15 +856,15 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     missing!("ID3D11DeviceContext::GSSetSamplers"),
     c_set_targets as *const (),
     missing!("ID3D11DeviceContext::OMSetRenderTargetsAndUnorderedAccessViews"),
-    missing!("ID3D11DeviceContext::OMSetBlendState"),
-    missing!("ID3D11DeviceContext::OMSetDepthStencilState"),
+    c_set_blend as *const (),
+    c_set_depth_state as *const (),
     missing!("ID3D11DeviceContext::SOSetTargets"),
     missing!("ID3D11DeviceContext::DrawAuto"),
     missing!("ID3D11DeviceContext::DrawIndexedInstancedIndirect"),
     missing!("ID3D11DeviceContext::DrawInstancedIndirect"),
     missing!("ID3D11DeviceContext::Dispatch"),
     missing!("ID3D11DeviceContext::DispatchIndirect"),
-    missing!("ID3D11DeviceContext::RSSetState"),
+    c_set_raster as *const (),
     c_set_viewports as *const (),
     c_set_scissors as *const (),
     c_copy_region as *const (),
@@ -711,12 +893,12 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     missing!("ID3D11DeviceContext::CSSetShader"),
     missing!("ID3D11DeviceContext::CSSetSamplers"),
     missing!("ID3D11DeviceContext::CSSetConstantBuffers"),
-    missing!("ID3D11DeviceContext::VSGetConstantBuffers"),
+    c_vs_get_constants as *const (),
     missing!("ID3D11DeviceContext::PSGetShaderResources"),
-    missing!("ID3D11DeviceContext::PSGetShader"),
+    c_ps_get_shader as *const (),
     missing!("ID3D11DeviceContext::PSGetSamplers"),
-    missing!("ID3D11DeviceContext::VSGetShader"),
-    missing!("ID3D11DeviceContext::PSGetConstantBuffers"),
+    c_vs_get_shader as *const (),
+    c_ps_get_constants as *const (),
     c_get_layout as *const (),
     c_get_vertex_buffers as *const (),
     c_get_index_buffer as *const (),
@@ -730,10 +912,10 @@ static CONTEXT_VTABLE: VTable<115> = VTable([
     missing!("ID3D11DeviceContext::GSGetSamplers"),
     c_get_targets as *const (),
     missing!("ID3D11DeviceContext::OMGetRenderTargetsAndUnorderedAccessViews"),
-    missing!("ID3D11DeviceContext::OMGetBlendState"),
-    missing!("ID3D11DeviceContext::OMGetDepthStencilState"),
+    c_get_blend as *const (),
+    c_get_depth_state as *const (),
     missing!("ID3D11DeviceContext::SOGetTargets"),
-    missing!("ID3D11DeviceContext::RSGetState"),
+    c_get_raster as *const (),
     c_get_viewports as *const (),
     c_get_scissors as *const (),
     missing!("ID3D11DeviceContext::HSGetShaderResources"),

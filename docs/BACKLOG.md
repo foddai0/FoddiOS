@@ -193,3 +193,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 
 ## Windows 32-bit thunks (from the legal review of day 22)
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
+
+## Direct3D 11 (from the legal review of day 33)
+- When Direct3D or Google Chrome first appears in user-facing text, add to README's trademark notes: "DirectX, Direct3D and HLSL are trademarks of the Microsoft group of companies. Google Chrome and Chromium are trademarks of Google LLC."

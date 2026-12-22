@@ -16,6 +16,7 @@ use super::d3d11res::{self, Kind, TexDesc, new_buffer, new_texture, new_view, su
 pub use super::d3d11res::{
     Texture, buffer_pixels, memory_used, new_swap_buffer, rotate_buffers, unorm8,
 };
+use super::d3d11state;
 use super::dxgi::{
     self, Com, DXGI_ERROR_UNSUPPORTED, IID_IDXGIDEVICE, IID_IDXGIDEVICE1, IID_IDXGIOBJECT, add_ref,
     data, get_private, give, make, missing, put, query, rd32, rd64, release, set_private,
@@ -453,18 +454,18 @@ static DEVICE_VTABLE: VTable<43> = VTable([
     missing!("ID3D11Device::CreateUnorderedAccessView"),
     d_create_rtv as *const (),
     d_create_dsv as *const (),
-    missing!("ID3D11Device::CreateInputLayout"),
-    missing!("ID3D11Device::CreateVertexShader"),
+    d3d11state::create_input_layout as *const (),
+    d3d11state::create_vertex_shader as *const (),
     missing!("ID3D11Device::CreateGeometryShader"),
     missing!("ID3D11Device::CreateGeometryShaderWithStreamOutput"),
-    missing!("ID3D11Device::CreatePixelShader"),
+    d3d11state::create_pixel_shader as *const (),
     missing!("ID3D11Device::CreateHullShader"),
     missing!("ID3D11Device::CreateDomainShader"),
     missing!("ID3D11Device::CreateComputeShader"),
     missing!("ID3D11Device::CreateClassLinkage"),
-    missing!("ID3D11Device::CreateBlendState"),
-    missing!("ID3D11Device::CreateDepthStencilState"),
-    missing!("ID3D11Device::CreateRasterizerState"),
+    d3d11state::create_blend_state as *const (),
+    d3d11state::create_depth_state as *const (),
+    d3d11state::create_rasterizer_state as *const (),
     missing!("ID3D11Device::CreateSamplerState"),
     missing!("ID3D11Device::CreateQuery"),
     missing!("ID3D11Device::CreatePredicate"),

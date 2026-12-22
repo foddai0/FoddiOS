@@ -38,7 +38,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -293,6 +293,15 @@ build/win/dxgi.exe: userland/win/fixtures/mingw/dxgi.c
 build/win/d3d11res.exe: userland/win/fixtures/mingw/d3d11res.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ld3d11
+
+# Direct3D 11 drawing: shaders assembled by tools/dxbcasm.py (ADR-0090).
+build/win/d3d11draw_shaders.h: userland/win/fixtures/mingw/d3d11draw.dxasm tools/dxbcasm.py
+	mkdir -p build/win
+	python3 tools/dxbcasm.py $< $@
+
+build/win/d3d11draw.exe: userland/win/fixtures/mingw/d3d11draw.c build/win/d3d11draw_shaders.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Ibuild/win $< -o $@ -ld3d11
 
 # winmm and WASAPI: tones and recording for the sound test.
 build/win/winaudio.exe: userland/win/fixtures/mingw/winaudio.c
@@ -1340,8 +1349,13 @@ test-boot-desktop: test-deps
 	      "d3d11res.exe: d3d11res.exe: 64x64 RGBA texture, 7 levels, 2 slices: first contents, updates and views checked" \
 	      "d3d11res.exe: d3d11res.exe: clears: half floats 3c00 3800 c000 3400, depth-stencil 09800000" \
 	      "d3d11res.exe: d3d11res.exe: BC1 texture: blocks copied by region" \
-	      "d3d11res.exe: d3d11res.exe: All Direct3D 11 resource checks passed" "winrun: d3d11res.exe exited with code 74" || exit 1; \
-	  ! grep -aq "d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "d3d11res.exe: d3d11res.exe: All Direct3D 11 resource checks passed" "winrun: d3d11res.exe exited with code 74" \
+	      "d3d11draw.exe: d3d11draw.exe: triangle shaded: top 247,7,1 centre 82,89,84 depth 800000" \
+	      "d3d11draw.exe: d3d11draw.exe: blended behind the triangle: outside 0,0,128,191" \
+	      "d3d11draw.exe: d3d11draw.exe: fill rule: 512 pixels covered once by two triangles" \
+	      "d3d11draw.exe: d3d11draw.exe: discard: left half kept, right half drawn" \
+	      "d3d11draw.exe: d3d11draw.exe: All Direct3D 11 drawing checks passed" "winrun: d3d11draw.exe exited with code 75" || exit 1; \
+	  ! grep -aq "d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

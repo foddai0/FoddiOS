@@ -461,6 +461,8 @@ fn main() -> i32 {
     let dxgi_exe = text_object(DXGI_EXE, 0x5003_5000);
     const D3D11RES_EXE: &[u8] = b"/boot/d3d11res.exe";
     let d3d11res_exe = text_object(D3D11RES_EXE, 0x5003_6000);
+    const D3D11DRAW_EXE: &[u8] = b"/boot/d3d11draw.exe";
+    let d3d11draw_exe = text_object(D3D11DRAW_EXE, 0x5003_7000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1234,6 +1236,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(d3d11res_exe, rights::READ)],
             [D3D11RES_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Direct3D 11 drawing: shaders, the rasterizer, depth and blending.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(d3d11draw_exe, rights::READ)],
+            [D3D11DRAW_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

@@ -232,6 +232,18 @@ fn srgb8(v: f32) -> u32 {
     unorm8(e as f32)
 }
 
+/// A depth in [0, 1] as a 24-bit unsigned normalized value. Worked out in
+/// double precision: in single precision `1.0 * 16777215.0 + 0.5` rounds up
+/// to 2^24, which would wrap to 0.
+pub fn unorm24(d: f32) -> u32 {
+    ((d as f64 * 16_777_215.0 + 0.5) as u32).min(0xff_ffff)
+}
+
+/// A depth in [0, 1] as a 16-bit unsigned normalized value.
+pub fn unorm16(d: f32) -> u16 {
+    (d as f64 * 65535.0 + 0.5) as u16
+}
+
 /// A 32-bit float as a 16-bit one (round to nearest even), from the bits
 /// alone.
 pub fn half(v: f32) -> u16 {
