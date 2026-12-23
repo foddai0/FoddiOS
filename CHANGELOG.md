@@ -17,6 +17,15 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Speech to text engine, first step of the voice assistant (ADR-0109):
+  `libc/speech` turns 16 kHz sound into a log-mel spectrogram and runs a
+  Whisper-type encoder-decoder on the CPU with greedy decoding, written
+  from the paper; the host tests check it against an independent Python
+  reference on tiny random models (`tools/speech/mktiny.py`).
+- Calendar and Mail stay signed in: passwords, sign-in tokens and private
+  calendar addresses are kept encrypted by `authd`, for each app apart and
+  only for the server they were given for. Without a FoddiOS password the
+  key is on the same disk. Removing an account deletes them.
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and
@@ -94,6 +103,8 @@ release moves it under its version when `develop` is merged into `main`.
   files, links and cloud files that are not on the disk are refused with a
   reason. New: tested on disk images, not yet on a volume made by Windows
   itself.
+- Containers (V7, ADR-0056, step 4): the Terminal's `containers` command lists, pulls, runs and removes images and stops the running container, asking before the first download from a registry; containersd serves programs through `libfoddi::containers` and does pulls and runs on a worker thread; the container's output comes back through the job disk.
+- Containers (V7, ADR-0056, step 3): containersd runs pulled Linux images in the container host, a small Linux virtual machine whose only program is our own agent `ct-agent` (`userland/ct-host`): it unpacks the layers, starts the image's command in its own namespaces with the image's user, folder and environment, and reports the exit code. `tools/mkct-host.sh` builds the host's kernel and initramfs; the job disk format is `libc/ctjob`.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - Installing next to another system (M36, ADR-0098): on a disk that already
   holds Windows, Linux or another system and has at least 1 GiB of free

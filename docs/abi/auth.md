@@ -29,7 +29,7 @@ second, which follows it. The reply's label is 0 or a negative error code.
 | 18 | `SECRET_DELETE` | name | `ENOENT` |
 
 The calls on secrets answer `EAGAIN` before the first sign-in; without a
-disk nothing is kept and `SECRET_PUT` answers `ENODEV`. A bundled app gets the capability as its last one: at handle 3, after the
+disk nothing is kept and they answer `ENODEV`. A bundled app gets the capability as its last one: at handle 3, after the
 display server, `netd` and `vfs`, when its `app.txt` says
 `service accounts`, at handle 5 with `service mail`.
 

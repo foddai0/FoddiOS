@@ -3,6 +3,8 @@
 //! ```text
 //! FoddiOS/containers/blobs/sha256/<hex>   content, named by its digest
 //! FoddiOS/containers/images               "<name> <manifest digest>" lines
+//! FoddiOS/containers/registries           registry hosts the user accepted
+//!                                          the notice for, one per line
 //! ```
 //!
 //! A blob is written as `<hex>.part` and renamed only once its size and
@@ -23,7 +25,7 @@ const IMAGES: &str = "FoddiOS/containers/images";
 
 static mut CHUNK: [u8; 32 * 1024] = [0; 32 * 1024];
 
-fn chunk() -> &'static mut [u8; 32 * 1024] {
+pub fn chunk() -> &'static mut [u8; 32 * 1024] {
     // SAFETY: containersd has one thread; each caller uses the buffer for
     // one loop and does not keep the reference.
     unsafe { &mut *core::ptr::addr_of_mut!(CHUNK) }
@@ -176,24 +178,96 @@ fn read_images(disk: &mut Mount) -> String {
     String::from_utf8(out).unwrap_or_default()
 }
 
-/// Records that `name` is the image with the manifest `manifest`.
-pub fn set_image(disk: &mut Mount, name: &str, manifest: &Digest) -> Result<(), i64> {
-    let mut text = String::new();
-    for line in read_images(disk).lines() {
-        if line.split(' ').next() != Some(name) && !line.is_empty() {
-            text.push_str(line);
-            text.push('\n');
-        }
-    }
-    text.push_str(&format!("{name} {manifest}\n"));
-    let mut file = match disk.open(IMAGES) {
+fn replace_file(disk: &mut Mount, path: &str, text: &str) -> Result<(), i64> {
+    let mut file = match disk.open(path) {
         Ok(f) => f,
-        Err(ENOENT) => disk.create(IMAGES, false)?,
+        Err(ENOENT) => disk.create(path, false)?,
         Err(e) => return Err(e),
     };
     let r = disk.truncate(&mut file, 0).and_then(|_| disk.write_all(&mut file, 0, text.as_bytes()));
     disk.close(file);
     r
+}
+
+fn images_without(disk: &mut Mount, name: &str) -> (String, bool) {
+    let mut text = String::new();
+    let mut found = false;
+    for line in read_images(disk).lines().filter(|l| !l.is_empty()) {
+        if line.split(' ').next() == Some(name) {
+            found = true;
+        } else {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    (text, found)
+}
+
+/// Records that `name` is the image with the manifest `manifest`.
+pub fn set_image(disk: &mut Mount, name: &str, manifest: &Digest) -> Result<(), i64> {
+    let (mut text, _) = images_without(disk, name);
+    text.push_str(&format!("{name} {manifest}\n"));
+    replace_file(disk, IMAGES, &text)
+}
+
+/// Takes `name` off the image list (`ENOENT` if it is not there).
+pub fn remove_image(disk: &mut Mount, name: &str) -> Result<(), i64> {
+    let (text, found) = images_without(disk, name);
+    if !found {
+        return Err(ENOENT);
+    }
+    replace_file(disk, IMAGES, &text)
+}
+
+/// Deletes the blobs that no listed image uses (`keep`: the digests of
+/// every listed image's manifest, configuration and layers, as hex).
+/// Returns how many were deleted.
+pub fn collect(disk: &mut Mount, keep: &[String]) -> usize {
+    let dir_path = format!("{ROOT}/blobs/sha256");
+    let Ok(dir) = disk.open(&dir_path) else { return 0 };
+    let mut names = Vec::new();
+    let mut i = 0;
+    while let Ok(Some(e)) = disk.read_dir(&dir, i) {
+        names.push(String::from(e.name()));
+        i += 1;
+    }
+    disk.close(dir);
+    let mut removed = 0;
+    for n in names {
+        let hex = n.trim_end_matches(".part");
+        if !keep.iter().any(|k| k == hex) && disk.remove(&format!("{dir_path}/{n}")).is_ok() {
+            removed += 1;
+        }
+    }
+    removed
+}
+
+const REGISTRIES: &str = "FoddiOS/containers/registries";
+
+/// Whether the user accepted the notice for registry `host`.
+pub fn accepted(disk: &mut Mount, host: &str) -> bool {
+    let Ok(file) = disk.open(REGISTRIES) else { return false };
+    let mut buf = alloc::vec![0u8; file.size.min(64 * 1024) as usize];
+    let n = disk.read(&file, 0, &mut buf).unwrap_or(0);
+    disk.close(file);
+    core::str::from_utf8(&buf[..n]).is_ok_and(|t| t.lines().any(|l| l.trim() == host))
+}
+
+/// Remembers that the user accepted the notice for `host`.
+pub fn accept(disk: &mut Mount, host: &str) -> Result<(), i64> {
+    if accepted(disk, host) {
+        return Ok(());
+    }
+    let mut text = String::new();
+    if let Ok(file) = disk.open(REGISTRIES) {
+        let mut buf = alloc::vec![0u8; file.size.min(64 * 1024) as usize];
+        let n = disk.read(&file, 0, &mut buf).unwrap_or(0);
+        disk.close(file);
+        text.push_str(core::str::from_utf8(&buf[..n]).unwrap_or(""));
+    }
+    text.push_str(host);
+    text.push('\n');
+    replace_file(disk, REGISTRIES, &text)
 }
 
 /// The images in the store: (name, manifest digest).

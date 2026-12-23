@@ -18,7 +18,7 @@ NTFS_STICK := build/ntfs-stick.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
-WORKSPACES := kernel userland
+WORKSPACES := kernel userland userland/ct-host
 # Libraries also tested on the host (cargo test).
 # The administrator password the host-side checks set on the test machine
 # and sign in with: made up for each run, so none is kept in the repository.
@@ -29,10 +29,13 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/music libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/music libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js libc/speech libc/ctjob
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
+# Tiny speech-to-text models with random weights and their expected answers
+# (ADR-0109), made by tools/speech/mktiny.py.
+SPEECH_FIXTURES := build/speech/tiny-whisper-f32.gguf
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -47,7 +50,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers
 
 all: iso
 
@@ -74,6 +77,12 @@ $(LLM_FIXTURES): tools/llm/mktiny.py
 	python3 tools/llm/mktiny.py build/llm
 
 llm-fixtures: $(LLM_FIXTURES)
+
+$(SPEECH_FIXTURES): tools/speech/mktiny.py tools/llm/mktiny.py
+	mkdir -p build/speech
+	python3 tools/speech/mktiny.py build/speech
+
+speech-fixtures: $(SPEECH_FIXTURES)
 
 # RELEASE=1 builds the image people download (ADR-0050): init then starts
 # none of the boot checks, which write test files to the disk.
@@ -910,7 +919,7 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:1 app:mail until:mail:_ready wait:2 dump:build/screen-mail-empty-$$fw.ppm \
   move:-2000,-2000 move:860,508 press release wait:2 type:Anna_Serra tab type:anna@foddios.test wait:1 ret wait:2 \
   type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:listed wait:2 \
-  move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 move:541,527 press release until:mail:_a_sign-in_code wait:1 \
+  move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 dump:build/screen-mail-connect-$$fw.ppm move:541,547 press release until:mail:_a_sign-in_code wait:1 \
   dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \
   move:-2000,-2000 move:400,304 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:835,263 press release until:mail:_attachment_saved wait:1 \
@@ -924,6 +933,9 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   esc until:account_2:_2_messages wait:2 move:-2000,-2000 move:400,238 press release until:mail:_message_shown wait:1 r wait:2 type:Ricevuto. wait:1 \
   move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
   move:-2000,-2000 move:131,109 press release wait:2 type:marco@foddios.test tab tab tab type:Pranzo tab type:Domani. wait:1 esc wait:2 ret until:mail:_draft_kept
+# The next start: both apps are still signed in (ADR-0096) and fetch at once.
+MAIL_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:2 app:mail until:connected until:connected until:listed wait:2 dump:build/screen-mail-again-$$fw.ppm
+CALENDAR_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:2 app:calendar until:calendar:_ready until:up_to_date until:up_to_date until:calendar_7_synced until:up_to_date wait:2 dump:build/screen-calendar-again-$$fw.ppm
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
@@ -1010,6 +1022,13 @@ $(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/lin
 $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.txt
 	tools/mklinux-disk.sh $(LINUX_DISK) build/linux-guest
 
+# The container host (V7, ADR-0056): the same Linux kernel with its own
+# options and an initramfs with our agent, built by tools/mkct-host.sh,
+# which also builds the test program of the test/hello image (ct-hello).
+CT_HOST := build/ct-host/bzImage
+$(CT_HOST): tools/mkct-host.sh tools/ct-host/kernel.config $(shell find userland/ct-host libc/ctjob libc/oci -name '*.rs' -o -name Cargo.toml -o -name Cargo.lock 2>/dev/null | grep -v /target/)
+	tools/mkct-host.sh build/ct-host
+
 
 # The whole suite, one part after the other. The parts only read what
 # test-deps builds, so tools/docker-gate.sh can run them side by side, each
@@ -1038,11 +1057,12 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-audio
 	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
+	@$(MAKE) --no-print-directory test-containers
 	@$(MAKE) --no-print-directory test-vmx
 	@$(MAKE) --no-print-directory test-backup-cloud
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
+test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES) $(SPEECH_FIXTURES) $(CT_HOST)
 
 # The remote desktop client without a window, which the server boot test
 # runs on the host (clients/headless).
@@ -1058,28 +1078,65 @@ remote-client:
 	@echo "==> build/foddios-remote.exe"
 
 # The host-side unit tests of the libc crates.
-test-host: $(LLM_FIXTURES)
+test-host: $(LLM_FIXTURES) $(SPEECH_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 # The desktop boot may last 720 s at most: without KVM the local model
 # checks and the Models app's chat (ADR-0055) add about three minutes.
-# Container images pulled from the stand-in registry of tools/nethelper.py
-# during the desktop boot (ADR-0056): a good image twice (the second time
-# from the store), one with a damaged layer and one whose layer would
-# write outside its tree.
-CONTAINER_TEST_IMAGES := registry.foddios.test:8456/test/hello:1 registry.foddios.test:8456/test/hello:1 \
-	registry.foddios.test:8456/test/bad:1 registry.foddios.test:8456/test/escape:1
 CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
 	"containersd: pulling registry.foddios.test:8456/test/hello:1" \
 	"containersd: the registry asks for a token from auth.foddios.test:8456" \
 	"containersd: index, picked linux/amd64 manifest sha256:" \
 	"containersd: layer 2 of 2: " \
 	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 0 reused, " \
-	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 2 reused, 0 bytes downloaded, 8 files)" \
+	"containersd: pulled registry.foddios.test:8456/test/hello:1 (2 layers, 2 reused, 0 bytes downloaded, 10 files)" \
 	"containersd: registry.foddios.test:8456/test/hello:1 starts with: /app/hello --ciao" \
 	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
 	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
+# Containers (ADR-0056), in their own boot (test-containers) with hardware
+# virtualization and the container host on the disk. Pulls from the
+# stand-in registry of tools/nethelper.py: a good image twice (the second
+# time from the store), one with a damaged layer and one whose layer would
+# write outside its tree. Then runs (step 3): test/hello twice (its default
+# command, then other arguments and exit code), and an image that was
+# never pulled is refused. The container's output comes through the
+# host's serial console (vm30).
+CONTAINER_RUN_LIST := registry.foddios.test:8456/test/hello:1 registry.foddios.test:8456/test/hello:1 \
+	registry.foddios.test:8456/test/bad:1 registry.foddios.test:8456/test/escape:1 \
+	"run registry.foddios.test:8456/test/hello:1" \
+	"run registry.foddios.test:8456/test/hello:1 --exit=7 hi" "run registry.foddios.test:8456/test/nothere:1"
+CONTAINER_RUN_LINES := $(CONTAINER_TEST_LINES) \
+	"containersd: running registry.foddios.test:8456/test/hello:1 in the container host (2 layers, " \
+	"vm30: Linux, 512 MiB" "netd: NAT switch port for 02:fd:00:00:00:1e" "vm30: ct-agent: the container host is up" \
+	"vm30: ct-agent: layer 2: 1 entries, 5 bytes, 1 whiteouts" "vm30: ct-agent: the image is ready (2 layers)" \
+	"vm30: Hello from a container" "vm30: hello: pid 1" "vm30: hello: hostname " "vm30: hello: user 1000" \
+	"vm30: hello: args --ciao" "vm30: hello: env GREETING=hello" "vm30: hello: greeting ciao" \
+	"vm30: hello: whiteout applied" "vm30: hello: workdir ok" "vm30: ct-agent: the container exited with code 0" \
+	"vm30: guest halted" "containersd: registry.foddios.test:8456/test/hello:1 exited with code 0" \
+	"vm30: hello: args --exit=7 hi" "containersd: registry.foddios.test:8456/test/hello:1 exited with code 7" \
+	"containersd: cannot run registry.foddios.test:8456/test/nothere:1: the image has not been pulled"
+
+# Then the Terminal (step 4), on the first boot's setup in Italian: a pull
+# of test/hello, which shows the notice for a registry the user has not
+# accepted yet (answered with s), a run with --exit=3 whose output the
+# Terminal shows, the image list and the removal of an image never pulled.
+CT_HELLO_REF := registry.foddios.test:8456/test/hello:1
+CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
+  until:welcome:_ready seen:test/nothere:1:_the_image_has_not_been_pulled wait:2 app:terminal until:terminal:_ready wait:1 \
+  type:containers_pull_$(CT_HELLO_REF) ret until:Scaricare_da_questo_registro? wait:0.5 s \
+  until:terminal:_the_user_accepted_the_registry_notice until:terminal:_>_Scaricata: wait:0.5 \
+  type:containers_run_$(CT_HELLO_REF)_--exit=3 ret until:terminal:_the_container_printed wait:0.5 \
+  type:containers_images ret until:terminal:_>_$(CT_HELLO_REF)__sha256: wait:0.5 \
+  type:containers_rmi_registry.foddios.test:8456/test/bad:1 ret until:immagine_non_trovata wait:1 \
+  dump:build/screen-containers-$$fw.ppm
+CONTAINER_TERM_LINES := "terminal: $$ containers pull $(CT_HELLO_REF) (0 arguments)" \
+	"containersd: the user accepted the notice for registry.foddios.test" \
+	"terminal: the user accepted the registry notice" "containersd: pull of $(CT_HELLO_REF) asked for" \
+	"terminal: > Scaricata: " "containersd: run of $(CT_HELLO_REF) asked for (1 arguments)" \
+	"vm30: hello: args --exit=3" "containersd: $(CT_HELLO_REF) exited with code 3" \
+	"terminal: the container printed " "terminal: > $(CT_HELLO_REF)  sha256:" \
+	"terminal: > registry.foddios.test:8456/test/bad:1: immagine non trovata"
 
 # The boot tests, in parts so that no recipe nears the shell's limit of
 # 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
@@ -1102,17 +1159,17 @@ test-boot-desktop: test-deps
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
+	  mcopy -i build/disk-$$fw.img build/speech/*.gguf build/speech/*.expect build/speech/sound.f32 ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
-	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "Registers for programs: x87 and SSE" "llm-check: kernels for SSE2" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: performance record ok" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
-	      $(CONTAINER_TEST_LINES) \
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
+	      "llm-check: tiny-whisper-f32: transcribed as the reference" "llm-check: tiny-whisper-mixed: transcribed as the reference" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
 	      "llm-check: llmd answered as the reference" "llm-check: llmd reused " \
 	      "llmd: downloading tiny-llama-f32.gguf (" "llm-check: download broke off at " "llmd: resuming tiny-llama-f32.gguf at " \
@@ -1422,7 +1479,6 @@ test-boot-desktop: test-deps
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
-	  tools/check-container-store.sh build/disk-$$fw.img || exit 1; \
 	  ! grep -aq "hello.exe: FAILED\|installcheck.exe: FAILED\|setup.exe: FAILED\|hello32.exe: FAILED\|crt32.exe: FAILED\|seh32.exe: FAILED\|threads32.exe: FAILED\|cxx32.exe: FAILED\|gui32.exe: FAILED\|dialogs32.exe: FAILED\|menus32.exe: FAILED\|comctl32.exe: FAILED\|views32.exe: FAILED\|winrun: crt32.exe: missing\|winrun: hello32.exe: missing" build/foddios-$$fw.log || exit 1; \
 	  grep -h "net-check" build/foddios-$$fw.log | sed 's/^/    /'; \
 	  python3 tools/check-screen.py build/screen-files-$$fw.ppm has=232a3b has=f5bd52 || exit 1; \
@@ -1708,11 +1764,13 @@ test-boot-online: test-deps
 	  printf 'auto=0\nzone=Europe/Rome\n' | mcopy -i build/disk-calendar-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo stand-in | mcopy -i build/disk-calendar-$$fw.img - ::/calendar-test-server; \
 	  QEMU_IDLE_TIMEOUT=600 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-calendar-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CALENDAR_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: notification: a calendar reminder" "calendar: ready (1 calendars, 0 accounts, test servers)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: notification: a calendar reminder" "calendar: ready (1 calendars, 0 accounts, 0 signed in, test servers)" \
 	      "calendar: imported 5 events, replaced 0, skipped 0" "calendar: account connected, 2 calendars" "calendar: calendar 4 synced, 2 events" \
 	      "calendar: calendar 5 synced, 1 events" "calendar: change saved online in calendar 4" "calendar: a sign-in code is shown" \
 	      "calendar: calendar 7 synced, 1 events" "calendar: change saved online in calendar 7" "calendar: calendar 9 synced, 1 events" \
 	      "calendar: event saved" "calendar: view Month" || exit 1; \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-calendar-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CALENDAR_AGAIN)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "3 accounts, 3 signed in, test servers)" "calendar: calendar 4 is up to date" "calendar: calendar 7 synced, 1 events" "calendar: calendar 9 is up to date" || exit 1; \
 	  tools/check-calendar.sh build/disk-calendar-$$fw.img build/calendar-test-server.log "$$calpw" || exit 1; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 has=16a34a has=0ea5e9 || exit 1; \
 	  cp $(DISK) build/disk-mail-$$fw.img; mmd -i build/disk-mail-$$fw.img ::/FoddiOS; \
@@ -1723,10 +1781,12 @@ test-boot-online: test-deps
 	  printf 'foddios-test-key-not-real' | mcopy -i build/disk-mail-$$fw.img - ::/FoddiOS/claude-key; \
 	  for m in mail calendar claude; do echo stand-in | mcopy -i build/disk-mail-$$fw.img - ::/$$m-test-server; done; \
 	  QEMU_IDLE_TIMEOUT=900 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-mail-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(MAIL_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (0 accounts, test servers)" "mail: account 1 connected, 7 folders" "mail: a sign-in code is shown" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (0 accounts, 0 signed in, test servers)" "mail: account 1 connected, 7 folders" "mail: a sign-in code is shown" \
 	      "mail: account 2 connected, 6 folders" "mail: attachment saved, 228 bytes" "mail: a file is attached" "mail: message sent" \
 	      "mail: asking Claude for an event" "claude-d: usage chat claude-haiku-5-5" "mail: event handed to Calendar" "calendar: an event from Mail" \
 	      "calendar: event saved" "mail: account 1: 1 messages of 1 listed" "mail: draft kept" || exit 1; \
+	  QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-mail-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(MAIL_AGAIN)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (2 accounts, 2 signed in, test servers)" "mail: account 1 connected" "mail: account 2 connected" || exit 1; \
 	  tools/check-mail.sh build/disk-mail-$$fw.img build/mail-test-server.log "$$mailpw" || exit 1; \
 	  python3 tools/check-screen.py build/screen-mail-$$fw.ppm has=6383c6 || exit 1; \
 	done
@@ -2464,6 +2524,28 @@ test-sound: test-deps
 # test files, zlib's example and minigzip, and bzip2's own `make test`,
 # all started by the runner (winapps.exe) from a copy of the test disk,
 # where each program's licence goes with it (LICENSE.txt).
+# Running containers (V7 step 3, ADR-0056), its own part of the suite (the
+# boot test's recipe is at the shell's length limit): see
+# CONTAINER_RUN_LIST. Needs the stand-in registry of tools/nethelper.py.
+test-containers: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; sleep 2; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/test/disk-ct-$$fw.img; \
+	  mmd -D s -i build/test/disk-ct-$$fw.img ::/FoddiOS ::/FoddiOS/containers ::/FoddiOS/containers/host; \
+	  mcopy -i build/test/disk-ct-$$fw.img build/ct-host/bzImage build/ct-host/initramfs.gz build/ct-host/cmdline ::/FoddiOS/containers/host/; \
+	  printf '%s\n' $(CONTAINER_RUN_LIST) | mcopy -i build/test/disk-ct-$$fw.img - ::/FoddiOS/containers-test; \
+	  ln -sf ../foddios.iso build/test/containers.iso; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-ct-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_MEM=1536M QEMU_IDLE_TIMEOUT=600 \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CONTAINER_TERM_SCRIPT)" \
+	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) $(CONTAINER_TERM_LINES) || exit 1; \
+	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/host/disk.img >/dev/null 2>&1 \
+	    || { echo "FAIL: the job disk was left behind"; exit 1; }; \
+	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 3 \
+	    || { echo "FAIL: a later container host did not get its switch port back"; exit 1; }; \
+	  tools/check-container-store.sh build/test/disk-ct-$$fw.img || exit 1; \
+	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
+	done
+
 test-winapps: $(WIN_APPS) $(DISK)
 	@for fw in bios uefi; do \
 	  img=build/disk-winapps-$$fw.img; cp $(DISK) $$img; \

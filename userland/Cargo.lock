@@ -120,6 +120,7 @@ dependencies = [
 name = "containersd"
 version = "0.1.0"
 dependencies = [
+ "foddi-ctjob",
  "foddi-oci",
  "foddi-tls",
  "libfoddi",
@@ -239,6 +240,10 @@ dependencies = [
 
 [[package]]
 name = "foddi-crypto"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-ctjob"
 version = "0.1.0"
 
 [[package]]
@@ -410,6 +415,13 @@ dependencies = [
 [[package]]
 name = "foddi-sound"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-speech"
+version = "0.1.0"
+dependencies = [
+ "foddi-llm",
+]
 
 [[package]]
 name = "foddi-tls"
@@ -811,6 +823,7 @@ dependencies = [
  "foddi-llm",
  "foddi-math",
  "foddi-smb",
+ "foddi-speech",
  "foddi-tls",
  "foddi-wifi",
  "libfoddi",

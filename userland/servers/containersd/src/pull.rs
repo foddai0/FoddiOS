@@ -35,13 +35,8 @@ const MAX_BLOB: u64 = u32::MAX as u64;
 /// What a pull brought.
 pub struct Pulled {
     pub name: String,
-    pub manifest: Digest,
     pub layers: usize,
     pub downloaded: u64,
-    pub reused: usize,
-    /// Files and folders of the unpacked image (when every layer was
-    /// checked in memory).
-    pub files: Option<usize>,
 }
 
 /// Why a pull stopped; `code` is the error for IPC callers.
@@ -268,19 +263,26 @@ pub fn pull(disk: &mut Mount, name: &str) -> Result<Pulled, Failed> {
     // The manifest last: an image is listed only when all of it is here.
     store::write(disk, &digest, &body).map_err(|e| io(e, "saving the manifest"))?;
     store::set_image(disk, &full, &digest).map_err(|e| io(e, "saving the image list"))?;
-    Ok(Pulled {
-        name: full,
-        manifest: digest,
-        layers: m.layers.len(),
-        downloaded,
-        reused,
-        files: checked_all.then_some(rootfs.nodes.len()),
-    })
+    let files = match checked_all {
+        true => format!("{} files", rootfs.nodes.len()),
+        false => String::from("files not counted"),
+    };
+    println!(
+        "containersd: pulled {full} ({} layers, {reused} reused, {downloaded} bytes downloaded, {files}), manifest {digest}",
+        m.layers.len()
+    );
+    Ok(Pulled { name: full, layers: m.layers.len(), downloaded })
 }
 
-/// The command line an image starts with (for the log and, later, the
-/// container host).
-pub fn command(disk: &mut Mount, name: &str) -> Result<String, i64> {
+/// A pulled image: its manifest's digest, the manifest and the
+/// configuration, read back from the store.
+pub struct Image {
+    pub manifest_digest: Digest,
+    pub manifest: manifest::Manifest,
+    pub config: Config,
+}
+
+pub fn image(disk: &mut Mount, name: &str) -> Result<Image, i64> {
     let reference = Reference::parse(name).map_err(|_| EINVAL)?;
     let full = reference.to_string();
     let (_, digest) = store::images(disk).into_iter().find(|(n, _)| *n == full).ok_or(ENOENT)?;
@@ -289,5 +291,10 @@ pub fn command(disk: &mut Mount, name: &str) -> Result<String, i64> {
     let Ok(Document::Manifest(m)) = Document::parse(&body, None) else { return Err(EIO) };
     let cfg = store::read(disk, &m.config.digest, manifest::MAX_DOCUMENT)?;
     let config = Config::parse(&cfg).map_err(|_| EIO)?;
-    Ok(config.run.command().join(" ").to_string())
+    Ok(Image { manifest_digest: digest, manifest: m, config })
+}
+
+/// The command line an image starts with (for the log).
+pub fn command(disk: &mut Mount, name: &str) -> Result<String, i64> {
+    Ok(image(disk, name)?.config.run.command().join(" ").to_string())
 }

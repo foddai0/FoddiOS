@@ -1,0 +1,15 @@
+# Programs that run inside the container host, the small Linux virtual
+# machine of ADR-0056: they are static Linux programs, not FoddiOS ones,
+# so they have their own workspace. Built for x86_64-unknown-none with
+# Linux system calls made directly (no C library).
+[workspace]
+resolver = "2"
+members = ["linux-rt", "ct-agent", "ct-hello"]
+
+[profile.release]
+panic = "abort"
+opt-level = "s"
+lto = true
+
+[profile.dev]
+panic = "abort"
