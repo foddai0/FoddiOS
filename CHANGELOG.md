@@ -250,6 +250,12 @@ release moves it under its version when `develop` is merged into `main`.
   get lower when they would not all fit.
 - The SMB server answers the pings (ECHO) that idle clients send outside
   their session.
+- eventd writes the events to the disk before the day's long log, and that
+  log in parts, so errors no longer wait behind it on a slow disk; it says
+  when the journal cannot be written.
+- The FAT32 server takes free clusters in runs and writes the ones that
+  follow each other with one request: adding 64 KiB to a file on a disk
+  with 512-byte clusters took more than 800 disk requests.
 - The crash test's boots may last up to six minutes, so that eventd has
   time to save its errors on a slow emulated disk; they still end as soon
   as every expected line is there.

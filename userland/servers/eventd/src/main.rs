@@ -55,6 +55,10 @@ const SECURITY_OLD: &str = "FoddiOS/security.old.log";
 const SECURITY_MAX: u64 = 128 * 1024;
 /// How often the log ring is read, and the disk tried again.
 const PERIOD_MS: u64 = 1000;
+/// The most of the day file written at a time, and the pause between
+/// parts.
+const DAY_PART: usize = 16 * 1024;
+const PART_MS: u64 = 20;
 const RETRY_MS: u64 = 5000;
 /// Longest line kept; longer ones are cut.
 const LINE_MAX: usize = 512;
@@ -74,6 +78,12 @@ impl Pending {
 
     fn bytes(&self) -> &[u8] {
         &self.buf[..self.len]
+    }
+
+    /// Removes the first `n` bytes, once they are written.
+    fn remove(&mut self, n: usize) {
+        self.buf.copy_within(n..self.len, 0);
+        self.len -= n;
     }
 }
 
@@ -109,6 +119,8 @@ struct State {
     /// line: once written, eventd says so (the boot tests wait for it
     /// before they stop the machine and read the journal).
     unsaved: Pending,
+    /// The last write failed (said once, until one works again).
+    failing: bool,
 }
 
 static mut STATE: State = State {
@@ -122,6 +134,7 @@ static mut STATE: State = State {
     line_len: 0,
     counts: [0; 5],
     unsaved: Pending::new(),
+    failing: false,
 };
 
 fn now() -> Stamp {
@@ -147,8 +160,9 @@ impl State {
         }
         let at = now();
         let date = (at.year, at.month, at.day);
-        if date != self.day_date && self.day.len > 0 {
-            self.flush();
+        if date != self.day_date {
+            // The lines of the day before go to its own file, all of them.
+            while self.flush() {}
         }
         self.day_date = date;
         let _ = writeln!(self.day, "{:02}:{:02}:{:02} {text}", at.hour, at.minute, at.second);
@@ -200,28 +214,50 @@ impl State {
         }
     }
 
-    /// Writes what waits to the disk, if it is there.
-    fn flush(&mut self) {
-        let Some(disk) = self.disk.as_mut() else { return };
+    /// Writes what is waiting: first the events and the security events,
+    /// which are few and matter most after a crash, then one part of the
+    /// day file, so that a slow disk never keeps the errors waiting behind
+    /// a long log. Returns true if more of the day file waits.
+    fn flush(&mut self) -> bool {
+        let Some(disk) = self.disk.as_mut() else { return false };
+        let mut result = Ok(());
+        if self.events.len > 0 {
+            match append(disk, EVENTS, self.events.bytes()) {
+                Ok(()) => {
+                    self.events.len = 0;
+                    let sources = core::str::from_utf8(self.unsaved.bytes()).unwrap_or("");
+                    for source in sources.lines() {
+                        println!("eventd: saved the error from {source}");
+                    }
+                    self.unsaved.len = 0;
+                }
+                Err(e) => result = Err(e),
+            }
+        }
+        if self.security.len > 0 {
+            match append(disk, SECURITY, self.security.bytes()) {
+                Ok(()) => self.security.len = 0,
+                Err(e) => result = Err(e),
+            }
+        }
         if self.day.len > 0 {
             let (y, m, d) = self.day_date;
             let mut name = Name::new();
             let _ = write!(name, "{DIR}/{y:04}-{m:02}-{d:02}.log");
-            if append(disk, name.as_str(), self.day.bytes()).is_ok() {
-                self.day.len = 0;
+            let part = self.day.len.min(DAY_PART);
+            match append(disk, name.as_str(), &self.day.bytes()[..part]) {
+                Ok(()) => self.day.remove(part),
+                Err(e) => result = Err(e),
             }
         }
-        if self.events.len > 0 && append(disk, EVENTS, self.events.bytes()).is_ok() {
-            self.events.len = 0;
-            let sources = core::str::from_utf8(self.unsaved.bytes()).unwrap_or("");
-            for source in sources.lines() {
-                println!("eventd: saved the error from {source}");
-            }
-            self.unsaved.len = 0;
+        // Say it once: this line goes to the journal too.
+        if let Err(e) = result
+            && !self.failing
+        {
+            println!("eventd: cannot write the journal: error {e}");
         }
-        if self.security.len > 0 && append(disk, SECURITY, self.security.bytes()).is_ok() {
-            self.security.len = 0;
-        }
+        self.failing = result.is_err();
+        !self.failing && self.day.len > 0
     }
 
     /// The disk was reached: prepare the folder, tidy up old files and
@@ -391,12 +427,12 @@ fn main() -> i32 {
                 println!("eventd: journal on the disk in {DIR}");
             }
         }
-        s.flush();
-        if s.day.dropped > 0 && s.disk.is_some() {
+        let more = s.flush();
+        if s.day.dropped > 0 && s.day.len == 0 && s.disk.is_some() {
             let dropped = s.day.dropped;
             let _ = writeln!(s.day, "(eventd: {dropped} bytes dropped while waiting)");
             s.day.dropped = 0;
         }
-        syscall::sleep_ms(PERIOD_MS);
+        syscall::sleep_ms(if more { PART_MS } else { PERIOD_MS });
     }
 }

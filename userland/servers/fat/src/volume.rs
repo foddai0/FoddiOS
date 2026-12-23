@@ -271,11 +271,18 @@ impl Volume {
         Ok(le32(data, at) & 0x0fff_ffff)
     }
 
-    /// Sets the FAT entry of `cluster` in every copy of the table. The top
-    /// four bits are reserved and kept.
+    /// Sets the FAT entry of `cluster` in every copy of the table.
     fn fat_set(&mut self, cluster: u32, value: u32) -> Result<(), i64> {
+        self.fat_put(cluster, value)?;
+        self.fat_store()
+    }
+
+    /// Changes the FAT entry of `cluster` in the cached sector only: the
+    /// caller must call [`Volume::fat_store`] before it touches an entry of
+    /// another sector. The top four bits are reserved and kept.
+    fn fat_put(&mut self, cluster: u32, value: u32) -> Result<(), i64> {
         self.clear_fsinfo()?;
-        let (sector, at) = self.fat_load(cluster)?;
+        let (_, at) = self.fat_load(cluster)?;
         let (_, data) = self.fat_cache.as_mut().unwrap();
         let old = le32(data, at);
         let new = (old & 0xf000_0000) | (value & 0x0fff_ffff);
@@ -287,7 +294,12 @@ impl Volume {
             }
         }
         data[at..at + 4].copy_from_slice(&new.to_le_bytes());
-        let copy = *data;
+        Ok(())
+    }
+
+    /// Writes the cached FAT sector to every copy of the table.
+    fn fat_store(&mut self) -> Result<(), i64> {
+        let Some((sector, copy)) = self.fat_cache else { return Ok(()) };
         for i in 0..self.fats {
             self.disk.write((sector + i * self.fat_size) as u64, &copy)?;
         }
@@ -345,6 +357,32 @@ impl Volume {
             c += 1;
         }
         Err(ENOSPC)
+    }
+
+    /// Adds up to `want` (at least 1) free clusters after `last`, the end
+    /// of a chain, and returns the first. They follow each other on the
+    /// disk and their entries share one FAT sector, so the table is
+    /// written once for all of them, not once for each.
+    pub fn extend(&mut self, last: u32, want: usize) -> Result<u32, i64> {
+        let first = self.alloc(None)?;
+        let per_sector = SECTOR as u32 / 4;
+        let mut end = first;
+        while ((end - first + 1) as usize) < want
+            && (end + 1) % per_sector != 0
+            && self.valid(end + 1)
+            && self.fat_get(end + 1)? == 0
+        {
+            self.fat_put(end + 1, CHAIN_END)?;
+            self.fat_put(end, end + 1)?;
+            end += 1;
+        }
+        if end != first {
+            self.fat_store()?;
+            self.free_hint = end + 1;
+        }
+        // Linked last: a crash before this only leaves lost clusters.
+        self.fat_set(last, first)?;
+        Ok(first)
     }
 
     /// Takes a free cluster and fills it with zeros.
@@ -410,14 +448,31 @@ impl Volume {
         self.disk.read(sector, count * spc)
     }
 
-    /// The most clusters one [`Volume::read_run`] reads.
+    /// The most clusters one [`Volume::read_run`] reads or
+    /// [`Volume::write_run`] writes.
     pub fn max_run(&self) -> usize {
         (self.disk.buf.len() / self.cluster_bytes()).max(1)
     }
 
     /// Writes one whole cluster from `data` (exactly a cluster long).
     pub fn write_cluster(&mut self, cluster: u32, data: &[u8]) -> Result<(), i64> {
-        if !self.valid(cluster) || data.len() != self.cluster_bytes() {
+        if data.len() != self.cluster_bytes() {
+            return Err(EIO);
+        }
+        self.write_run(cluster, data)
+    }
+
+    /// Writes `data`, whole clusters (at most [`Volume::max_run`]), to the
+    /// clusters that follow each other on the disk from `cluster`, with
+    /// one request.
+    pub fn write_run(&mut self, cluster: u32, data: &[u8]) -> Result<(), i64> {
+        let csize = self.cluster_bytes();
+        let count = data.len() / csize;
+        if count == 0 || !data.len().is_multiple_of(csize) || count > self.max_run() {
+            return Err(EIO);
+        }
+        let last = cluster.checked_add(count as u32 - 1).ok_or(EIO)?;
+        if !self.valid(cluster) || !self.valid(last) {
             return Err(EIO);
         }
         let sector = self.cluster_sector(cluster);

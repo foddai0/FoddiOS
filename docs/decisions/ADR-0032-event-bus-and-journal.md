@@ -36,7 +36,9 @@ self-repair and the security center (A2–A4) all start from it.
     warnings`), so the next layer (A2) and the user can see that the last session went wrong.
   Until the disk can be reached, lines wait in memory (64 KiB; the ring itself keeps the first
   64 KiB of a boot). eventd prints `eventd: recorded error from <source>: <text>` for errors and
-  critical events and never classifies its own lines, so it cannot feed itself.
+  critical events and never classifies its own lines, so it cannot feed itself. The events are
+  written before the day file, and the day file in parts of 16 KiB: on a slow disk a long log
+  must not hold the errors back.
 - **Claude reads the journal through a tool.** `system_events` in `claude-d` returns the latest
   lines of `events.log` (from its last 24 KiB) at a chosen severity or above, optionally only those
   containing a word, with the boot marks. It is a read tool: it runs without asking and is not
