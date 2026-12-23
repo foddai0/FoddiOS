@@ -1,4 +1,4 @@
-// Shaders of d3d11draw.c, assembled by tools/dxbcasm.py (ADR-0090).
+// Shaders of d3d11draw.c, assembled by tools/dxbcasm.py (ADR-0121).
 
 // Position scaled and moved by cb0[0] and cb0[1]; colour passed on.
 shader vs_colour_bc vs_4_0

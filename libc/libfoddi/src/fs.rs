@@ -70,6 +70,9 @@ pub const FS_REMOVE: u64 = 10;
 /// volume's first sector on that disk, and `data[4..6]` the volume label
 /// (11 bytes, space padded).
 pub const FS_STATFS: u64 = 11;
+/// Set in the disk word of a [`FS_STATFS`] reply by servers that never
+/// change their volume.
+pub const STATFS_READ_ONLY: u64 = 1 << 32;
 /// FS: the client is done with the server: its open files are closed and
 /// its buffer slot is freed for another client.
 pub const FS_DETACH: u64 = 12;
@@ -101,6 +104,162 @@ pub const FS_FRAGMENTATION: u64 = 14;
 /// of clusters each. Reply: `data[0]` files moved, `data[1]` fragmented
 /// files left, `data[2]` files that found no free run big enough.
 pub const FS_DEFRAG: u64 = 15;
+
+/// FS: makes every change so far permanent (ADR-0091). Reply once it
+/// survives a power cut; `EIO` when earlier changes were lost to a disk
+/// error. Servers that write through answer `EINVAL`.
+pub const FS_SYNC: u64 = 18;
+/// FS: owner, group, permission bits, times and access list of the open
+/// file `data[0]`. Reply: see [`Attributes::decode`]; the access list is
+/// in the buffer, 8 bytes an entry. Only from `foddifs`.
+pub const FS_ATTRIBUTES: u64 = 19;
+/// FS: sets some of them: `data[0]` file id | what to set << 32
+/// ([`SET_MODE`], ...), the rest as [`Attributes::encode`] writes them.
+pub const FS_SET_ATTRIBUTES: u64 = 20;
+/// FS: snapshots (ADR-0091): `data[0]` what to do. [`SNAP_LIST`]: the one
+/// at position `data[1]`: its name in the buffer, reply `data[0]` the
+/// name's length, `data[1]` when it was made (milliseconds since 1970);
+/// `ENOENT` past the last. [`SNAP_CREATE`], [`SNAP_DELETE`],
+/// [`SNAP_RESTORE`]: the name in the buffer, `data[1]` its length. The
+/// contents are under `.snapshots/<name>`, read only.
+pub const FS_SNAPSHOT: u64 = 21;
+pub const SNAP_LIST: u64 = 0;
+pub const SNAP_CREATE: u64 = 1;
+pub const SNAP_DELETE: u64 = 2;
+/// Brings the whole volume back; every open file is closed.
+pub const SNAP_RESTORE: u64 = 3;
+/// FS: checks the whole volume, file contents included, without changing
+/// it. Reply: `data[0]` problems found (logged by the server), `data[1]`
+/// files, `data[2]` directories, `data[3]` blocks in use, `data[4]` blocks
+/// lost.
+pub const FS_CHECK: u64 = 22;
+/// FS: says for whom the client asks from now on, until it says otherwise:
+/// `data[0]` the user's number, `data[1]` 1, `data[2]` how many groups they
+/// are in, whose numbers (4 bytes each) are in the buffer. `data[1]` 0: for
+/// itself again, as a client starts, with no limits. File servers say so
+/// before they do what somebody on the network wants. What the user may not
+/// do answers `EACCES`; a file stays open with the rights it was opened
+/// with. Servers without permissions answer `EINVAL` and refuse nothing.
+pub const FS_IDENTITY: u64 = 23;
+/// Groups of a user at most ([`FS_IDENTITY`]).
+pub const MAX_USER_GROUPS: usize = 16;
+
+pub const SET_MODE: u64 = 1;
+pub const SET_OWNER: u64 = 2;
+pub const SET_GROUP: u64 = 4;
+pub const SET_MODIFIED: u64 = 8;
+pub const SET_ACCESS: u64 = 16;
+/// Entries of an access list at most.
+pub const MAX_ACCESS: usize = 32;
+
+/// One entry of a file's access list: a user's or a group's rights.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub group: bool,
+    pub id: u32,
+    /// 4 read, 2 write, 1 run or enter.
+    pub rights: u8,
+}
+
+impl Access {
+    pub fn to_bytes(self) -> [u8; 8] {
+        let id = self.id.to_le_bytes();
+        [self.group as u8, self.rights, 0, 0, id[0], id[1], id[2], id[3]]
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Access {
+        let id = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+        Access { group: b[0] != 0, rights: b[1] & 7, id }
+    }
+}
+
+/// Somebody file servers act for: their number and their groups' numbers
+/// (`FoddiOS/accounts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActingFor {
+    pub user: u32,
+    groups: [u32; MAX_USER_GROUPS],
+    count: usize,
+}
+
+impl ActingFor {
+    /// Groups after the first [`MAX_USER_GROUPS`] are left out.
+    pub fn new(user: u32, groups: &[u32]) -> ActingFor {
+        let count = groups.len().min(MAX_USER_GROUPS);
+        let mut i = ActingFor { user, groups: [0; MAX_USER_GROUPS], count };
+        i.groups[..count].copy_from_slice(&groups[..count]);
+        i
+    }
+
+    pub fn groups(&self) -> &[u32] {
+        &self.groups[..self.count]
+    }
+
+    /// The server's side: who the request `msg` with buffer `buf` names.
+    pub fn decode(msg: &Message, buf: &[u8]) -> Result<Option<ActingFor>, i64> {
+        let (user, count) = (msg.data[0] as u32, msg.data[2] as usize);
+        match msg.data[1] {
+            0 => return Ok(None),
+            1 if count <= MAX_USER_GROUPS => {}
+            _ => return Err(EINVAL),
+        }
+        let mut i = ActingFor { user, groups: [0; MAX_USER_GROUPS], count };
+        for (g, b) in i.groups[..count].iter_mut().zip(buf.chunks_exact(4)) {
+            *g = u32::from_le_bytes(b.try_into().unwrap());
+        }
+        Ok(Some(i))
+    }
+}
+
+/// In [`Attributes::mode`]: the permissions of this file or directory
+/// count. Without it, as everything is made, the ones of the directory it
+/// is in do (the root of a volume is open to all).
+pub const MODE_OWN: u32 = 0o1000;
+/// The rights of [`Access::rights`] and [`FileInfo::denied`].
+pub const RIGHT_READ: u8 = 4;
+pub const RIGHT_WRITE: u8 = 2;
+pub const RIGHT_ENTER: u8 = 1;
+
+/// Who a file belongs to and who may do what with it ([`FS_ATTRIBUTES`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attributes {
+    /// Nine bits: read, write, run for the owner, the group and others,
+    /// and [`MODE_OWN`].
+    pub mode: u32,
+    pub owner: u32,
+    pub group: u32,
+    /// Milliseconds since 1970 (UTC).
+    pub modified: u64,
+    pub created: u64,
+    /// Entries in the access list.
+    pub access: usize,
+}
+
+impl Attributes {
+    /// `data[1]` mode, `data[2]` owner | group << 32, `data[3]` modified,
+    /// `data[4]` created, `data[5]` entries.
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[1..6].copy_from_slice(&[
+            self.mode as u64,
+            self.owner as u64 | (self.group as u64) << 32,
+            self.modified,
+            self.created,
+            self.access as u64,
+        ]);
+    }
+
+    pub fn decode(msg: &Message) -> Attributes {
+        let d = msg.data;
+        Attributes {
+            mode: d[1] as u32,
+            owner: d[2] as u32,
+            group: (d[2] >> 32) as u32,
+            modified: d[3],
+            created: d[4],
+            access: (d[5] as usize).min(MAX_ACCESS),
+        }
+    }
+}
 
 /// The result of [`FS_FRAGMENTATION`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -186,6 +345,11 @@ pub const BLK_TRIM: u64 = 8;
 /// started (ADR-0072). Reply: see [`IoStats::encode`]. Drivers from before
 /// it answer `EINVAL`.
 pub const BLK_STATS: u64 = 9;
+
+/// BLK: returns once everything written so far to the client's disk is on
+/// the medium, past the disk's own write cache (ADR-0091). Drivers from
+/// before it answer `EINVAL`.
+pub const BLK_FLUSH: u64 = 10;
 
 /// What kind of medium a disk is ([`BLK_IDENTIFY`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -323,6 +487,13 @@ pub fn disk_trim(block: Handle, sector: u64, count: u64) -> Result<(), i64> {
     let mut msg = Message::new(BLK_TRIM);
     msg.data[0] = sector;
     msg.data[1] = count;
+    ipc::call(block, &mut msg)?;
+    check(&msg)
+}
+
+/// Makes everything written to the caller's disk survive a power cut.
+pub fn disk_flush(block: Handle) -> Result<(), i64> {
+    let mut msg = Message::new(BLK_FLUSH);
     ipc::call(block, &mut msg)?;
     check(&msg)
 }
@@ -599,6 +770,9 @@ pub struct FileInfo {
     /// Last change as a FAT date and time (date in the high 16 bits);
     /// 0 when the filesystem does not record it.
     pub modified: u32,
+    /// What the user the client acts for ([`Mount::act_as`]) may not do
+    /// with it: [`RIGHT_READ`], [`RIGHT_WRITE`], [`RIGHT_ENTER`].
+    pub denied: u8,
 }
 
 /// One directory entry. The name is in the client's buffer copy.
@@ -622,6 +796,8 @@ impl DirEntry {
 pub struct Mount {
     server: Handle,
     buf: &'static mut [u8],
+    /// Whom the server knows this client acts for.
+    acting: Option<ActingFor>,
 }
 
 impl Mount {
@@ -658,7 +834,7 @@ impl Mount {
         // SAFETY: the object was just mapped there, writable, BUF_SIZE bytes,
         // and nothing else in this process uses that range.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };
-        Ok(Mount { server, buf })
+        Ok(Mount { server, buf, acting: None })
     }
 
     /// Copies a path into the shared buffer at `at`; returns its length.
@@ -681,7 +857,32 @@ impl Mount {
             size: msg.data[1],
             is_dir: msg.data[2] != 0,
             modified: msg.data[3] as u32,
+            denied: msg.data[4] as u8,
         })
+    }
+
+    /// From now on asks for `who`, whose permissions then count
+    /// ([`FS_IDENTITY`]); `None`: for this program itself, without limits.
+    /// Nothing may be done for them if this fails.
+    pub fn act_as(&mut self, who: Option<ActingFor>) -> Result<(), i64> {
+        if self.acting == who {
+            return Ok(());
+        }
+        let mut msg = Message::new(FS_IDENTITY);
+        if let Some(who) = &who {
+            for (g, b) in who.groups().iter().zip(self.buf.chunks_exact_mut(4)) {
+                b.copy_from_slice(&g.to_le_bytes());
+            }
+            msg.data[..3].copy_from_slice(&[who.user as u64, 1, who.count as u64]);
+        }
+        match self.call_plain(msg) {
+            // No permissions there.
+            Ok(_) | Err(EINVAL) => {
+                self.acting = who;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Sends a request that only reports success or failure.
@@ -870,7 +1071,92 @@ impl Mount {
     /// sector), if the server says.
     pub fn location(&mut self) -> Result<Option<(usize, u64)>, i64> {
         let reply = self.call_plain(Message::new(FS_STATFS))?;
-        Ok(reply.data[2].checked_sub(1).map(|d| (d as usize, reply.data[3])))
+        let disk = reply.data[2] & !STATFS_READ_ONLY;
+        Ok(disk.checked_sub(1).map(|d| (d as usize, reply.data[3])))
+    }
+
+    /// Whether the server never changes the volume (a Windows disk); so
+    /// it is treated when the server does not answer.
+    pub fn read_only(&mut self) -> bool {
+        self.call_plain(Message::new(FS_STATFS)).map_or(true, |r| r.data[2] & STATFS_READ_ONLY != 0)
+    }
+
+    /// Makes every change so far permanent ([`FS_SYNC`]). Servers that
+    /// write through have nothing to do.
+    pub fn sync(&mut self) -> Result<(), i64> {
+        match self.call_plain(Message::new(FS_SYNC)) {
+            Err(EINVAL) => Ok(()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    /// The attributes of `file` and its access list, into `list`.
+    pub fn attributes(
+        &mut self,
+        file: &FileInfo,
+        list: &mut [Access; MAX_ACCESS],
+    ) -> Result<Attributes, i64> {
+        let mut msg = Message::new(FS_ATTRIBUTES);
+        msg.data[0] = file.id;
+        let a = Attributes::decode(&self.call_plain(msg)?);
+        for (entry, b) in list[..a.access].iter_mut().zip(self.buf.chunks_exact(8)) {
+            *entry = Access::from_bytes(b);
+        }
+        Ok(a)
+    }
+
+    /// Sets the attributes named in `what` ([`SET_MODE`], ...).
+    pub fn set_attributes(
+        &mut self,
+        file: &FileInfo,
+        what: u64,
+        a: &Attributes,
+        list: &[Access],
+    ) -> Result<(), i64> {
+        if list.len() > MAX_ACCESS {
+            return Err(EINVAL);
+        }
+        for (entry, b) in list.iter().zip(self.buf.chunks_exact_mut(8)) {
+            b.copy_from_slice(&entry.to_bytes());
+        }
+        let mut msg = Message::new(FS_SET_ATTRIBUTES);
+        Attributes { access: list.len(), ..*a }.encode(&mut msg);
+        msg.data[0] = file.id | what << 32;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// [`SNAP_CREATE`], [`SNAP_DELETE`] or [`SNAP_RESTORE`] of `name`.
+    pub fn snapshot(&mut self, action: u64, name: &str) -> Result<(), i64> {
+        let mut msg = Message::new(FS_SNAPSHOT);
+        msg.data[0] = action;
+        msg.data[1] = self.put(0, name)?;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// The snapshot at position `index`: its name into `name`, its length
+    /// and when it was made; `None` past the last.
+    pub fn snapshot_at(
+        &mut self,
+        index: usize,
+        name: &mut [u8; NAME_MAX],
+    ) -> Result<Option<(usize, u64)>, i64> {
+        let mut msg = Message::new(FS_SNAPSHOT);
+        msg.data[0] = SNAP_LIST;
+        msg.data[1] = index as u64;
+        let reply = match self.call_plain(msg) {
+            Err(ENOENT) => return Ok(None),
+            r => r?,
+        };
+        let n = (reply.data[0] as usize).min(NAME_MAX);
+        name[..n].copy_from_slice(&self.buf[..n]);
+        Ok(Some((n, reply.data[1])))
+    }
+
+    /// Checks the volume ([`FS_CHECK`]): problems, files, directories,
+    /// blocks in use, blocks lost.
+    pub fn check_volume(&mut self) -> Result<[u64; 5], i64> {
+        let r = self.call_plain(Message::new(FS_CHECK))?;
+        Ok(r.data[..5].try_into().unwrap())
     }
 
     /// Trims the free space of the volume ([`FS_TRIM`]); returns the

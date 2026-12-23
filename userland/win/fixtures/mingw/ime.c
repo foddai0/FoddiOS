@@ -1,4 +1,4 @@
-/* Text input (ADR-0096): keyboard layouts and ToUnicode for the US and
+/* Text input (ADR-0126): keyboard layouts and ToUnicode for the US and
  * Italian layouts, SendInput through TranslateMessage, the key state,
  * and an IMM32 composition of "èà" delivered as WM_IME_COMPOSITION,
  * WM_IME_CHAR and WM_CHAR. The Text Services Framework is not offered,

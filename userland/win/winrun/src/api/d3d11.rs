@@ -1,5 +1,5 @@
 //! Direct3D 11 (d3d11.dll): creating a device, the device's methods and
-//! its DXGI side (days 31 and 32 of the Windows plan, ADR-0088 and
+//! its DXGI side (days 31 and 32 of the Windows plan, ADR-0120 and
 //! ADR-0089). Resources and views are in `d3d11res`, the immediate context
 //! in `d3d11ctx`. Written from Microsoft's public documentation of
 //! Direct3D 11.

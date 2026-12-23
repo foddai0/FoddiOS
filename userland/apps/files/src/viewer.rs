@@ -132,6 +132,8 @@ impl Viewer {
         m: &mut Mount,
         path: &str,
         name: &str,
+        // What the system log calls it.
+        logged: &str,
     ) -> Result<(), i64> {
         let file = m.open(path)?;
         let buf = text_buf();
@@ -173,7 +175,7 @@ impl Viewer {
         if let Some(s) = &self.surface {
             d.show(s, true)?;
         }
-        println!("files: viewing '{name}' ({done} bytes, {} lines)", self.lines);
+        println!("files: viewing '{logged}' ({done} bytes, {} lines)", self.lines);
         Ok(())
     }
 

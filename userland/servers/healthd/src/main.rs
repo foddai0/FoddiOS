@@ -592,7 +592,7 @@ impl State {
             match self.diagnoses.iter_mut().find(|d| d.is_none()) {
                 Some(slot) => {
                     *slot = Some(d);
-                    println!("healthd: the {} incident waits for Claude's diagnosis", i.family());
+                    println!("healthd: the {} incident waits for a diagnosis", i.family());
                     if let Some((n, bits)) = self.diagnosis_watcher {
                         let _ = ipc::notify_signal(n, bits);
                     }
@@ -824,7 +824,9 @@ impl State {
                     .iter()
                     .position(|c| c.as_ref().is_some_and(|c| c.0 == badge))
                     .ok_or(ENOENT)?;
-                if let Some(d) = self.diagnoses[0].take() {
+                if self.rules.diagnose
+                    && let Some(d) = self.diagnoses[0].take()
+                {
                     self.diagnoses.rotate_left(1);
                     if let Some((_, buf)) = self.clients[c].as_mut() {
                         buf[..d.len].copy_from_slice(&d.text[..d.len]);
@@ -899,6 +901,12 @@ impl State {
                     };
                 }
                 self.rules = rules;
+                if !rules.diagnose {
+                    // What still waits for an agent must not be sent if
+                    // the user turned the switch off, not even later.
+                    self.diagnoses.iter_mut().for_each(|d| *d = None);
+                    self.unexplained.iter_mut().for_each(|u| *u = None);
+                }
                 self.save_rules()?;
                 let mut text = [0u8; 200];
                 let mut out = Out { buf: &mut text, len: 0 };

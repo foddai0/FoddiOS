@@ -31,6 +31,7 @@ inside the pinned container defined in `tools/docker/Dockerfile`.
 | `make run-uefi` | Same with UEFI firmware (OVMF) |
 | `make test` | Headless boot test with BIOS and UEFI; fails if the expected serial output is missing |
 | `make disk` | Builds `build/disk.img`, a FAT32 test disk (needs mtools) |
+| `make test-ntfs` | Opens a Windows (NTFS) test disk in Files, copies its files and compares them (ADR-0108) |
 | `make clean` | Removes build outputs (keeps the Limine build) |
 
 ## Cloud drives in Settings > Backup
@@ -96,6 +97,12 @@ menu has two entries:
   each ("AHCI: supported", "no driver yet"...), the disk and network card the drivers found and
   the address the network gave. Use it when the desktop cannot be used (for example no working
   keyboard) and send a photo of the screen with the problem report.
+
+**Secure Boot must be off** to start FoddiOS. Turning it off lowers the protection of the other
+system too, and can make Windows ask for the BitLocker recovery key: have the key at hand before
+you change it. On a disk that already holds another system the installer can use the free space
+next to it (ADR-0098); that is experimental and has been tried on virtual disks only, so back up
+your files first, and start the stick in the same mode (UEFI or BIOS) as the other system.
 
 What works today on real hardware: SATA disks on an AHCI controller and NVMe SSDs (the installer
 lets you choose the disk when there are several), Intel

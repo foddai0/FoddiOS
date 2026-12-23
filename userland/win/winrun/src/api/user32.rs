@@ -989,7 +989,7 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
             }
             0
         }
-        // Input methods (ADR-0096): a composition's result becomes
+        // Input methods (ADR-0126): a composition's result becomes
         // WM_IME_CHAR, and WM_IME_CHAR becomes WM_CHAR.
         super::imm32::WM_IME_COMPOSITION if lparam & super::imm32::GCS_RESULTSTR as u64 != 0 => {
             for u in super::imm32::result_of(h) {

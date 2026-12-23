@@ -1,5 +1,5 @@
 //! The set-up channel between a winrun process and the Windows programs it
-//! starts (ADR-0099).
+//! starts (ADR-0129).
 //!
 //! FoddiOS cannot map memory into another process or write to its handle
 //! table, so each child starts by waiting at a gate: it answers its
@@ -119,7 +119,7 @@ fn copy_cap(mem: Handle) -> Result<Handle, u32> {
     ipc::cap_dup(mem, u32::MAX).map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)
 }
 
-/// Hands the child the limits of the job it joins (ADR-0100): the
+/// Hands the child the limits of the job it joins (ADR-0130): the
 /// job's limit flags, the most memory it may commit (0: no limit) and its
 /// user-interface restrictions.
 pub fn limit(pid: u32, flags: u32, memory: u64, ui: u32) -> Result<(), u32> {

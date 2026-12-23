@@ -3,7 +3,7 @@
 //! and drawing them, caret positions, line-break attributes and the
 //! `ScriptString` functions, written from Microsoft's public
 //! documentation of Uniscribe and the MinGW-w64 header `usp10.h` (day 38
-//! of the Windows plan, ADR-0095).
+//! of the Windows plan, ADR-0125).
 //!
 //! Shaping is one glyph for each character, except that a letter and a
 //! combining mark with a precomposed letter in the face become that

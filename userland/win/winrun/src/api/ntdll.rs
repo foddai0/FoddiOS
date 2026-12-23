@@ -1046,7 +1046,7 @@ extern "win64" fn NtQueryObject(
             s
         }
         OBJECT_HANDLE_FLAG_INFORMATION => {
-            // Inherit (ADR-0099) and ProtectFromClose, which winrun does
+            // Inherit (ADR-0129) and ProtectFromClose, which winrun does
             // not keep.
             answer(&[files::inheritable(handle) as u8, 0], out, len, ret)
         }
@@ -1064,7 +1064,7 @@ extern "win64" fn ZwQueryObject(
     NtQueryObject(handle, class, out, len, ret)
 }
 
-// ---- Sections (ADR-0099) ---------------------------------------------------------
+// ---- Sections (ADR-0129) ---------------------------------------------------------
 
 const STATUS_CONFLICTING_ADDRESSES: NTSTATUS = 0xC000_0018;
 const STATUS_NOT_SUPPORTED: NTSTATUS = 0xC000_00BB;

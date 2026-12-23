@@ -1,4 +1,4 @@
-/* Uniscribe and composed text (ADR-0095): itemizing mixed Latin, Greek,
+/* Uniscribe and composed text (ADR-0125): itemizing mixed Latin, Greek,
  * digits and Hebrew, bidirectional levels, shaping with letters and
  * combining marks, placing, carets, breaks, justification, ScriptTextOut
  * and ScriptStringOut against ExtTextOut pixel for pixel, and decomposed

@@ -352,7 +352,8 @@ impl Monitor {
                 let rising = t.mem.windows(2).all(|w| w[1].1 >= w[0].1)
                     && t.mem.windows(2).filter(|w| w[1].1 > w[0].1).count() >= 2;
                 let kind = Kind::MemoryGrowth { from: first, to: last, over_ms: t1 - t0 };
-                if !t.growing && rising && last >= first + limits.grow_bytes {
+                let limit = limits.grow_bytes * grow_factor(name_str(&t.name));
+                if !t.growing && rising && last >= first + limit {
                     t.growing = true;
                     report(incident(t, kind, true));
                 } else if t.growing && t.mem[WINDOW - 2].1 > last {
@@ -541,6 +542,23 @@ mod tests {
     }
 
     #[test]
+    fn windows_on_two_screens_are_not_a_leak() {
+        let grow = |name, step| {
+            let mut m = Monitor::new(Limits::DEFAULT);
+            let mut all = Vec::new();
+            for k in 0..60u64 {
+                let mem = 20 * MIB + k * step;
+                all.extend(run(&mut m, k * 2000, 200 * MIB, None, &[Proc::new(2, name, mem, 0)]));
+            }
+            all.len()
+        };
+        let limit = Limits::DEFAULT.grow_bytes / (WINDOW as u64 - 1);
+        assert_eq!(grow("files", 2 * limit), 1);
+        assert_eq!(grow("display", 2 * limit), 0);
+        assert_eq!(grow("display", 5 * limit), 1);
+    }
+
+    #[test]
     fn small_or_uneven_growth_is_fine() {
         let mut m = Monitor::new(Limits::DEFAULT);
         let mut all = Vec::new();
@@ -724,11 +742,18 @@ impl Rules {
     }
 }
 
+/// The display server and the desktop hold the pictures of windows and of
+/// every screen: a few windows opened one after the other, or a second
+/// screen, are not a leak, so their limit for growth is higher.
+fn grow_factor(name: &str) -> u64 {
+    if name == "display" || name == "shell" { 4 } else { 1 }
+}
+
 /// System programs that are never ended automatically, whatever the rules
 /// say: ending them could take the desktop, the disk or the network with
 /// them. A repair for them is only proposed.
 pub fn protected(name: &str) -> bool {
-    const SYSTEM: [&str; 24] = [
+    const SYSTEM: [&str; 26] = [
         "init",
         "display",
         "ps2",
@@ -739,10 +764,12 @@ pub fn protected(name: &str) -> bool {
         "storaged",
         "mirror",
         "netd",
+        "wifid",
         "eventd",
         "healthd",
         "securityd",
         "claude-d",
+        "authd",
         "shell",
         "updated",
         "virtio-blk",

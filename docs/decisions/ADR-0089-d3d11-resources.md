@@ -3,7 +3,7 @@
 - Status: accepted (2026-12-21)
 
 ## Context
-Day 32 of the Windows plan (ADR-0040). Day 31 (ADR-0088) gave winrun a
+Day 32 of the Windows plan (ADR-0040). Day 31 (ADR-0120) gave winrun a
 Direct3D 11 device that can only clear the four-channel 8-bit textures of
 swap chains. Drawing (day 33) needs the resources that a draw reads and
 writes, the state that says how it reads them, and the copies programs

@@ -1,4 +1,4 @@
-//! The Direct3D 11 immediate context (ADR-0088, ADR-0089): the input
+//! The Direct3D 11 immediate context (ADR-0120, ADR-0089): the input
 //! assembler's and the rasterizer's state, render targets, clears, copies,
 //! `UpdateSubresource` and `Map`. Drawing comes with the next day of the
 //! plan; its methods are reported by name until then (ADR-0087).

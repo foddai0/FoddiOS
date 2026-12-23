@@ -12,7 +12,11 @@
 //!
 //! Capabilities: 0 = netd endpoint (receive), 1 = NIC endpoint (send),
 //! 2 = event notification (all rights), 3 = vfs endpoint (send; the
-//! firewall's rules are kept in `FoddiOS/firewall.conf` on the disk).
+//! firewall's rules are kept in `FoddiOS/firewall.conf` on the disk),
+//! 4 = the Wi-Fi card's endpoint (send).
+//!
+//! There can be two cards, the cable's and a Wi-Fi one; one is in use at
+//! a time (see `link.rs`).
 //!
 //! Every packet that arrives passes the firewall (`foddi-netfilter`,
 //! ADR-0021): answers to what this computer sent are recognised here,
@@ -22,7 +26,7 @@
 //! (SLAAC) and DHCPv6; the firewall's rules apply to IPv4, and IPv6 lets
 //! in only answers to this computer (see `ipv6.rs`).
 //!
-//! Limits: one interface, in-order receive (out-of-order segments are
+//! Limits: one interface in use, in-order receive (out-of-order segments are
 //! dropped and retransmitted by the peer), no IP fragmentation, fixed
 //! retransmission timeout with backoff.
 
@@ -33,6 +37,8 @@ mod dhcp6;
 mod dns;
 mod ipv6;
 mod lan;
+mod link;
+mod loopback;
 mod nat;
 mod switch;
 mod tcp;
@@ -57,6 +63,7 @@ const ENDPOINT: Handle = 0;
 const NIC: Handle = 1;
 const EVENTS: Handle = 2;
 const VFS: Handle = 3;
+const WIFI_NIC: Handle = 4;
 /// The firewall's saved rules, on the disk.
 const FW_DIR: &str = "FoddiOS";
 const FW_CONF: &str = "FoddiOS/firewall.conf";
@@ -64,6 +71,9 @@ const FW_CONF: &str = "FoddiOS/firewall.conf";
 const FW_CLOSED: &str = "FoddiOS/firewall-closed";
 /// The IPv4 address set by hand, if any (`docs/abi/net.md`).
 const NET_CONF: &str = "FoddiOS/network.conf";
+/// The same for Wi-Fi: an address of the network at home, on the cable,
+/// is wrong in a cafe.
+const NET_CONF_WIFI: &str = "FoddiOS/network-wifi.conf";
 const DISK_BUF_ADDR: u64 = 0x2000_0000;
 /// Rules in force until the user changes them (no `firewall.conf` yet):
 /// the system's own servers, reachable from the local network only. A
@@ -76,6 +86,7 @@ const DEFAULT_RULES: [(u16, &str); 5] =
     [(80, "@web"), (443, "@web_https"), (445, "@smb"), (111, "@nfs_map"), (2049, "@nfs")];
 const EV_FRAMES: u64 = 1;
 const EV_TIMER: u64 = 2;
+const EV_LINK: u64 = proto::NIC_LINK_EVENT;
 const TICK_MS: u64 = 100;
 
 const NIC_BUF_ADDR: u64 = 0x1000_0000;
@@ -170,6 +181,7 @@ fn count(bytes: &AtomicU64, frames: &AtomicU64, len: usize) {
 
 pub struct Stack {
     nic: &'static mut [u8],
+    links: link::Links,
     pub mac: [u8; 6],
     pub ip: u32,
     mask: u32,
@@ -259,10 +271,15 @@ impl Stack {
 
     /// Sends the frame in the NIC buffer on the physical card.
     fn wire_send(&mut self, len: usize) {
+        // An access point takes frames of its stations only: a virtual
+        // machine on a bridged port stays behind on Wi-Fi.
+        if self.links.on_wifi() && self.nic[6..12] != self.mac {
+            return;
+        }
         count(&TX_BYTES, &TX_FRAMES, len);
         let mut msg = Message::new(proto::NIC_SEND);
         msg.data[0] = len as u64;
-        let _ = ipc::call(NIC, &mut msg);
+        let _ = ipc::call(self.links.card(), &mut msg);
     }
 
     pub fn eth_header(&mut self, dst: [u8; 6], ethertype: u16) {
@@ -316,6 +333,9 @@ impl Stack {
     /// Sends a transport packet (UDP or TCP) to `dst` of either family,
     /// filling in the checksum at `csum_at`.
     pub fn send_l4(&mut self, dst: &Addr, proto: u8, payload: &mut [u8], csum_at: usize) -> bool {
+        if loopback::is_loopback(dst) {
+            return proto == PROTO_TCP && loopback::send(dst, payload);
+        }
         match as_v4(dst) {
             Some(v4) => {
                 put16(payload, csum_at, 0);
@@ -331,12 +351,16 @@ impl Stack {
     pub fn mtu_for(&self, dst: &Addr) -> usize {
         match as_v4(dst) {
             Some(_) => MTU - IP_HEADER,
+            None if loopback::is_loopback(dst) => MTU - ipv6::IP6_HEADER,
             None => self.v6.mtu - ipv6::IP6_HEADER,
         }
     }
 
     /// True if a packet to `dst` has an address to come from and a route.
     pub fn reachable(&self, dst: &Addr) -> bool {
+        if loopback::is_loopback(dst) {
+            return true;
+        }
         match as_v4(dst) {
             Some(_) => self.ip != 0 && self.has_v4_lease(),
             None => self.v6.reachable(dst),
@@ -517,7 +541,7 @@ impl Stack {
                 self.lease_start = uptime_ms();
                 self.dhcp = DhcpState::Bound;
                 self.dhcp_tries = 0;
-                self.fw.set_address(yiaddr, mask);
+                self.fw.set_address(yiaddr, self.trusted_mask());
                 if fresh {
                     println!(
                         "netd: DHCP lease {}, netmask {}, gateway {}, DNS {}",
@@ -809,6 +833,10 @@ impl Stack {
                 if self.ip != 0 && dst != self.ip && dst != BROADCAST_IP {
                     return;
                 }
+                // Loopback addresses never come from a network.
+                if src >> 24 == 127 || dst >> 24 == 127 {
+                    return;
+                }
                 let payload = &p[ihl..total];
                 if self.sw.has_ports() && self.nat_in(src, dst, p[9], payload) {
                     return;
@@ -827,10 +855,12 @@ impl Stack {
 
     /// Fetches and handles every frame the driver holds.
     fn drain(&mut self) {
+        self.drain_unused();
         let mut frame = [0u8; 1600];
         loop {
             let mut msg = Message::new(proto::NIC_RECV);
-            if ipc::call(NIC, &mut msg).is_err() || msg.label != 0 || msg.data[0] == 0 {
+            if ipc::call(self.links.card(), &mut msg).is_err() || msg.label != 0 || msg.data[0] == 0
+            {
                 return;
             }
             let n = (msg.data[0] as usize).min(frame.len());
@@ -866,6 +896,7 @@ impl Stack {
         self.udp_tick(now);
         self.ipv6_tick(now);
         tcp::tick(self, now);
+        loopback::run(self);
         self.lan_tick(now);
         self.check_waits(now);
     }
@@ -877,6 +908,8 @@ impl Stack {
     pub fn port_reserved(&self, badge: u64, kind: Proto, port: u16) -> bool {
         proto::is_app(badge)
             && (port < 1024
+                || (kind == Proto::Tcp
+                    && [proto::MODELS_API_PORT, proto::MCP_PORT].contains(&port))
                 || self
                     .fw
                     .rules()
@@ -914,7 +947,7 @@ impl Stack {
         self.dhcp = DhcpState::Manual;
         self.lease = u32::MAX;
         self.lease_start = uptime_ms();
-        self.fw.set_address(self.ip, self.mask);
+        self.fw.set_address(self.ip, self.trusted_mask());
         println!(
             "netd: manual IPv4 address {}/{}, gateway {}, DNS {}",
             proto::Ipv4(self.ip),
@@ -931,15 +964,21 @@ impl Stack {
     /// `ipv4=manual`, then `address=a.b.c.d/prefix`, `gateway=a.b.c.d` and
     /// `dns=a.b.c.d` lines (`ipv4=dhcp`, or no file, means DHCP).
     fn ipv4_load(&mut self) -> Option<proto::Config> {
+        let conf = self.ipv4_conf();
         let m = self.disk.as_mut()?;
-        let f = m.open(NET_CONF).ok()?;
+        let f = m.open(conf).ok()?;
         let mut text = [0u8; 256];
         let n = m.read(&f, 0, &mut text).unwrap_or(0);
         m.close(f);
         parse_ipv4_conf(core::str::from_utf8(&text[..n]).ok()?)
     }
 
+    fn ipv4_conf(&self) -> &'static str {
+        if self.links.on_wifi() { NET_CONF_WIFI } else { NET_CONF }
+    }
+
     fn ipv4_save(&mut self, manual: Option<proto::Config>) {
+        let conf = self.ipv4_conf();
         let Some(m) = self.disk.as_mut() else { return };
         let mut text = Line::new();
         match manual {
@@ -960,7 +999,7 @@ impl Stack {
         if let Ok(f) = m.create(FW_DIR, true) {
             m.close(f);
         }
-        if let Err(e) = m.save(NET_CONF, text.as_bytes()) {
+        if let Err(e) = m.save(conf, text.as_bytes()) {
             println!("netd: cannot save the IPv4 settings: error {e}");
         }
     }
@@ -1184,6 +1223,8 @@ impl Stack {
             | u8::from(v6.ll_valid()) << 3;
         b[27] = self.dhcp6.phase as u8;
         b[28..30].copy_from_slice(&(v6.mtu as u16).to_le_bytes());
+        b[30] = u8::from(self.links.on_wifi());
+        b[31] = u8::from(self.links.is_up());
         put_addr(b, 32, &v6.link_local);
         if let Some(r) = v6.router {
             put_addr(b, 48, &r.0);
@@ -1231,6 +1272,22 @@ impl Stack {
             return reply_err(pending, ENETUNREACH);
         }
         tcp::connect(self, pending, to, port, timeout)
+    }
+
+    /// Whether a request concerns only connections inside this computer,
+    /// which work without a network.
+    fn on_loopback(&self, msg: &Message, badge: u64) -> bool {
+        let d = &msg.data;
+        match msg.label {
+            proto::TCP_CONNECT => loopback::is_loopback(&v4_mapped(d[0] as u32)),
+            proto::TCP_CONNECT6 => loopback::is_loopback(&addr_from_words(d[0], d[1])),
+            proto::TCP_LISTEN => d[1] & proto::LISTEN_LOCAL != 0,
+            proto::TCP_SEND | proto::TCP_RECV | proto::TCP_CLOSE | proto::TCP_ACCEPT => {
+                tcp::on_loopback(self, badge, Some(d[0]))
+            }
+            proto::NET_WAIT => tcp::on_loopback(self, badge, None),
+            _ => false,
+        }
     }
 
     fn request(&mut self, clients: &mut Clients, msg: &Message, pending: Pending) {
@@ -1302,7 +1359,9 @@ impl Stack {
                 let route =
                     self.sw.forward(&frame[..n], Some(badge), false, self.mac, nat::GATEWAYS);
                 reply_ok(pending, &[]);
-                if route.wire {
+                // A Wi-Fi network takes frames from the joined card's own
+                // address only: a machine reaches it through NAT.
+                if route.wire && !self.links.on_wifi() {
                     self.nic[..n].copy_from_slice(&frame[..n]);
                     self.wire_send(n);
                 }
@@ -1362,8 +1421,9 @@ impl Stack {
         if msg.label == proto::NET_IPV4_SET {
             return self.ipv4_request(msg, pending);
         }
-        // IPv4 (DHCP) or IPv6 (a global address) must be up.
-        if !self.has_v4_lease() && self.v6.global().is_none() {
+        // IPv4 (DHCP) or IPv6 (a global address) must be up, except for
+        // connections inside this computer.
+        if !self.on_loopback(msg, badge) && !self.has_v4_lease() && self.v6.global().is_none() {
             return reply_err(pending, ENETDOWN);
         }
         let d = &msg.data;
@@ -1422,7 +1482,10 @@ impl Stack {
                 tcp::recv(self, pending, msg.data[0], msg.data[1] as usize, nowait, buf)
             }
             proto::TCP_CLOSE => tcp::close(self, pending, msg.data[0]),
-            proto::TCP_LISTEN => tcp::listen(self, pending, msg.data[0] as u16),
+            proto::TCP_LISTEN => {
+                let local = msg.data[1] & proto::LISTEN_LOCAL != 0;
+                tcp::listen(self, pending, msg.data[0] as u16, local)
+            }
             proto::TCP_ACCEPT => {
                 tcp::accept(self, pending, msg.data[0], msg.data[1] & proto::NOWAIT != 0)
             }
@@ -1462,21 +1525,10 @@ fn main() -> i32 {
         tcp::LOSS_TEST.store(true, core::sync::atomic::Ordering::Relaxed);
         println!("netd: loss test: dropping data segments to and from port {}", tcp::LOSS_PORT);
     }
-    // Share a buffer with the driver and learn our MAC.
-    let setup = (|| {
-        let mem = ipc::mem_create(BUF_SIZE as u64)?;
-        ipc::mem_map(mem, NIC_BUF_ADDR)?;
-        let mut msg = Message::new(proto::NIC_ATTACH);
-        msg.cap = mem as u64;
-        ipc::call(NIC, &mut msg)?;
-        libfoddi::fs::check(&msg)?;
-        let mut msg = Message::new(proto::NIC_INFO);
-        ipc::call(NIC, &mut msg)?;
-        libfoddi::fs::check(&msg)?;
-        Ok::<u64, i64>(msg.data[0])
-    })();
-    let mac_bits = match setup {
-        Ok(m) => m,
+    // Share a buffer with the drivers and learn our MAC.
+    let setup = link::Links::connect();
+    let links = match setup {
+        Ok(l) => l,
         Err(e) => {
             println!("netd: no network card: error {e}");
             // Stay and answer "no device": clients must not wait forever.
@@ -1491,10 +1543,7 @@ fn main() -> i32 {
             }
         }
     };
-    let mut mac = [0u8; 6];
-    for (i, b) in mac.iter_mut().enumerate() {
-        *b = (mac_bits >> (8 * i)) as u8;
-    }
+    let mac = links.mac();
     let mut seed = [0u8; 4];
     random(&mut seed);
     // SAFETY: mapped above, writable, BUF_SIZE bytes, used only by the stack.
@@ -1505,6 +1554,7 @@ fn main() -> i32 {
         let slot = &mut *core::ptr::addr_of_mut!(STACK);
         slot.insert(Stack {
             nic,
+            links,
             mac,
             ip: 0,
             mask: 0,
@@ -1573,8 +1623,12 @@ fn main() -> i32 {
         let Ok((token, badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
         if msg.label == NOTIFICATION {
             let bits = msg.data[0];
+            if bits & EV_LINK != 0 {
+                stack.links_changed();
+            }
             if bits & EV_FRAMES != 0 {
                 stack.drain();
+                loopback::run(stack);
                 stack.check_waits(uptime_ms());
             }
             if bits & EV_TIMER != 0 {
@@ -1584,6 +1638,7 @@ fn main() -> i32 {
             continue;
         }
         stack.request(&mut clients, &msg, Pending { token, badge });
+        loopback::run(stack);
         // A request (a send, a close) can make other sockets ready.
         stack.check_waits(uptime_ms());
     }

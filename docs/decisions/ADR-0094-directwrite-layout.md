@@ -3,7 +3,7 @@
 - Status: accepted (2026-12-22)
 
 ## Context
-Day 37 of the Windows plan (ADR-0040). Day 36 (ADR-0093) gave DirectWrite
+Day 37 of the Windows plan (ADR-0040). Day 36 (ADR-0124) gave DirectWrite
 its fonts, metrics and text formats. Programs draw text through
 `IDWriteTextLayout`: they lay a paragraph out in a box, ask for its
 metrics, hit-test the mouse and the caret, and draw it, either with their

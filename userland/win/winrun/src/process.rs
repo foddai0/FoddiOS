@@ -92,7 +92,7 @@ pub struct Process {
     /// Objects behind file and search handles.
     pub handles: Vec<Option<crate::files::Object>>,
     /// The handles a child process inherits (`bInheritHandle`,
-    /// `SetHandleInformation`), ADR-0099.
+    /// `SetHandleInformation`), ADR-0129.
     pub inheritable: Vec<u64>,
     /// DLL files loaded (`modules`), and those whose `DllMain` still has to
     /// be called, dependencies first.

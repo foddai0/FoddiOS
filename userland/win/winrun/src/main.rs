@@ -239,7 +239,7 @@ fn main() -> i32 {
     }
     // The parent's set-up (handles it passes on, views it maps), before
     // this process opens handles of its own (its standard pipes too), so
-    // inherited handles keep their values (ADR-0099).
+    // inherited handles keep their values (ADR-0129).
     control::gate();
     // Standard handles the parent passed as pipes take free values after
     // the inherited ones are in place.

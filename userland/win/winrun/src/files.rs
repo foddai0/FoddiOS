@@ -273,7 +273,7 @@ pub fn insert(o: Object) -> u64 {
 }
 
 /// Puts `o` at handle `value` when that slot is free (a handle a parent
-/// passes on keeps its value, ADR-0099); false if it is taken.
+/// passes on keeps its value, ADR-0129); false if it is taken.
 pub fn insert_at(value: u64, o: Object) -> Result<(), Object> {
     let Some(i) = index(value) else { return Err(o) };
     let h = &mut process::get().handles;

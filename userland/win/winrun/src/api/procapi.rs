@@ -287,7 +287,7 @@ fn launch(
         grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
     }
     // The set-up channel (bit 60), after sound: the child waits there for
-    // the handles it inherits and the parent's go (ADR-0099).
+    // the handles it inherits and the parent's go (ADR-0129).
     let control = crate::control::endpoint();
     if let Some(ep) = control {
         grants.push(Grant::only(ep, rights::RECV));

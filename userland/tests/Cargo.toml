@@ -66,6 +66,10 @@ name = "vms-check"
 path = "src/vms_check.rs"
 
 [[bin]]
+name = "mcp-check"
+path = "src/mcp_check.rs"
+
+[[bin]]
 name = "llm-check"
 path = "src/llm_check.rs"
 
@@ -73,12 +77,18 @@ path = "src/llm_check.rs"
 name = "audio-check"
 path = "src/audio_check.rs"
 
+[[bin]]
+name = "wifi-check"
+path = "src/wifi_check.rs"
+
 [dependencies]
 libfoddi = { path = "../../libc/libfoddi" }
+foddi-json = { path = "../../libc/json" }
 foddi-tls = { path = "../../libc/tls" }
 foddi-smb = { path = "../../libc/smb" }
 foddi-llm = { path = "../../libc/llm" }
 foddi-crypto = { path = "../../libc/crypto" }
+foddi-wifi = { path = "../../libc/wifi" }
 foddi-math = { path = "../../libc/math" }
 
 [[bin]]

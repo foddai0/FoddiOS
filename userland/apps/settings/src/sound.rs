@@ -16,7 +16,7 @@ use libfoddi::println;
 use crate::{CONTENT_W, CONTENT_X, SOUND_CHANGED, Settings, Target};
 
 /// audiod's endpoint, with the badge that may change its settings.
-const AUDIO: Handle = 13;
+const AUDIO: Handle = 15;
 /// Where the buffer shared with audiod is mapped.
 const BUF: u64 = 0x2500_0000;
 

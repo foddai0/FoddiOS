@@ -1,4 +1,4 @@
-//! Direct3D 11 pipeline objects (ADR-0090): vertex and pixel shaders,
+//! Direct3D 11 pipeline objects (ADR-0121): vertex and pixel shaders,
 //! input layouts, and the blend, depth-stencil and rasterizer states.
 //! Written from Microsoft's public documentation of Direct3D 11.
 

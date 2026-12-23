@@ -1,0 +1,12 @@
+[package]
+name = "llmapi"
+version = "0.1.0"
+edition = "2024"
+description = "The local models' API for programs of this computer (OpenAI-compatible chat completions on 127.0.0.1)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-http = { path = "../../../libc/http" }
+foddi-json = { path = "../../../libc/json" }
+foddi-chatapi = { path = "../../../libc/chatapi" }

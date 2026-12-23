@@ -480,14 +480,15 @@ mod tests {
         }
     }
 
-    /// The fused kernels (SSE2 and, where the processor has it, SSSE3)
-    /// against the plain version, on rows of every block type.
+    /// The fused kernels (SSE2 and, where the processor has them, SSSE3
+    /// and AVX2) against the plain version, on rows of every block type.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn fused_kernels_match() {
         let mut rng = Rng(0x1234_5678_9abc_def1);
-        for sse2 in [true, false] {
-            crate::kernels::force_sse2(sse2);
+        use crate::kernels::Level;
+        for most in [Level::Sse2, Level::Ssse3, Level::Avx2] {
+            let level = crate::kernels::limit(most);
             for ty in [
                 Type::Q4_0,
                 Type::Q4_1,
@@ -508,13 +509,13 @@ mod tests {
                     let got = crate::kernels::dot_row(ty, &row, &qx);
                     assert!(
                         (got - want).abs() <= 1e-4 * want.abs().max(1.0),
-                        "{} (sse2 {sse2}): {got} vs {want}",
-                        ty.name()
+                        "{} ({}): {got} vs {want}",
+                        ty.name(),
+                        level.name()
                     );
                 }
             }
         }
-        crate::kernels::force_sse2(false);
     }
 
     #[test]

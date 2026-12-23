@@ -9,7 +9,7 @@ into a C header of byte arrays. Written from Microsoft's public
 documentation of the tokenized program format and the assembly
 instructions; the container and signature layouts are the interface facts
 published in Microsoft's open-source DirectXShaderCompiler
-(DxilContainer.h), no code copied (ADR-0090). The container's checksum is
+(DxilContainer.h), no code copied (ADR-0121). The container's checksum is
 left zero: FoddiOS does not check it, so the blobs are for FoddiOS tests
 only and are not valid on Windows.
 

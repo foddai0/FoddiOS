@@ -1,4 +1,4 @@
-/* Direct2D (ADR-0092): a render target on a DXGI surface (a Direct3D 11
+/* Direct2D (ADR-0123): a render target on a DXGI surface (a Direct3D 11
  * texture read back through a staging texture) and one on a window (read
  * back with GetPixel). Solid, linear and radial gradient brushes, brush
  * opacity, anti-aliased and aliased fills, strokes and dashes, path

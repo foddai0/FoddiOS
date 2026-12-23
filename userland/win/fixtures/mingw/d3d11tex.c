@@ -1,4 +1,4 @@
-/* Textures in Direct3D 11 shaders (ADR-0091): shader resource views and
+/* Textures in Direct3D 11 shaders (ADR-0122): shader resource views and
  * samplers, point and linear filtering, mip level selection from the
  * pixels' derivatives, address modes and border colours, ld and resinfo,
  * and instanced drawing with per-instance data and SV_InstanceID. The

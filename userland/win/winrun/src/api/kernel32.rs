@@ -589,7 +589,7 @@ extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) 
     };
     if kind & MEM_COMMIT != 0 {
         let length = if existing { size as u64 + (addr - start) } else { size as u64 };
-        // A job's committed memory limit (ADR-0100); counts the whole
+        // A job's committed memory limit (ADR-0130); counts the whole
         // range, even pages that were committed already.
         if crate::jobs::over_memory(v.committed(), length) {
             if !existing {

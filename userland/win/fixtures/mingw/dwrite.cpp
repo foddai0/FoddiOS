@@ -1,4 +1,4 @@
-/* DirectWrite, part 1 (ADR-0093): the system font collection and its
+/* DirectWrite, part 1 (ADR-0124): the system font collection and its
  * families, fonts, faces and names, font and glyph metrics, glyph
  * indices, font files (bundled, by path and through a program's own
  * loader), rendering parameters and text formats.

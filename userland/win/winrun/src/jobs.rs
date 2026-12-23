@@ -1,6 +1,6 @@
 //! Job objects and the events they post to I/O completion ports, from
 //! Microsoft's public documentation of the job object functions
-//! (ADR-0100).
+//! (ADR-0130).
 //!
 //! A job is kept by the process that created it. Its members are the
 //! children it was given (`AssignProcessToJobObject`), or the process

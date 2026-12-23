@@ -198,6 +198,23 @@ impl Ledger {
         usage: &Usage,
     ) -> u64 {
         let (cost, known) = pricing::cost(provider, model, usage);
+        self.add(day, feature, provider, model, usage, cost, known);
+        cost
+    }
+
+    /// Records one request whose cost the caller worked out (a price the
+    /// user gave, a batch at its lower price).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(
+        &mut self,
+        day: u32,
+        feature: Feature,
+        provider: Provider,
+        model: &str,
+        usage: &Usage,
+        cost: u64,
+        known: bool,
+    ) {
         let model = Model::new(model).unwrap_or(Model::new("?").unwrap_or(Model::empty()));
         let add = Row {
             day,
@@ -210,7 +227,6 @@ impl Ledger {
             unpriced: u32::from(!known),
         };
         self.merge(add, day);
-        cost
     }
 
     /// Adds a row to the one with the same key, or keeps it as a new one.

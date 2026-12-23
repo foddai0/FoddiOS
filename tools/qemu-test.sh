@@ -13,9 +13,13 @@
 #   log path in $SERIAL_LOG) that must exit 0.
 #   QEMU_USB=1 adds an xHCI controller with a USB keyboard and mouse (which then get QEMU's input),
 #   behind a USB hub with QEMU_USB_HUB=1; QEMU_USB_DISK attaches a raw image as a USB stick (changes kept).
+#   QEMU_CUT=1 kills QEMU at once at the end of a "timeout" run, as a power cut would.
 #   QEMU_AUDIO=<file.wav> adds an Intel HD Audio controller (QEMU_AUDIO_CTRL=ich9-intel-hda for the ICH9
 #   one) with two codecs: a line-out one recorded into the WAV file, and a duplex one whose line in
 #   records silence (QEMU has no file input).
+#   QEMU_VARS=<file> starts UEFI from flash, with its variables (boot entries) kept in that file: a copy of
+#   OVMF_VARS_4M.fd. QEMU_BOOT_DISK=firmware boots without the ISO and leaves the choice to the firmware.
+#   QEMU_FAIL_WRITE=<sector> makes writes of QEMU_DISK there fail.
 set -uo pipefail
 
 ISO="$1"; FIRMWARE="$2"; EXPECT="$3"; shift 3
@@ -28,15 +32,11 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
 QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}"
-    -serial "file:$LOG" -display none -no-reboot
+    -serial "file:$LOG" -display none
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
 # QEMU_REBOOT=1 lets the machine restart (the monitor's system_reset keeps
 # its memory) instead of ending QEMU.
-if [[ -n "${QEMU_REBOOT:-}" ]]; then
-    for i in "${!QEMU_ARGS[@]}"; do
-        [[ "${QEMU_ARGS[i]}" == -no-reboot ]] && unset "QEMU_ARGS[i]"
-    done
-fi
+[[ -z "${QEMU_REBOOT:-}" ]] && QEMU_ARGS+=(-no-reboot)
 # QEMU_R710=1: as close to a Dell PowerEdge R710 as QEMU gets: two
 # Westmere sockets of 4 cores and 2 threads each, two NUMA nodes, more
 # memory (QEMU_MEM, default 4G), and QEMU_DISK on a MegaRAID controller
@@ -65,27 +65,42 @@ fi
 if [[ "${QEMU_BOOT_DISK:-}" == 2 ]]; then
     # An installed system on the second disk (which gets the boot index).
     :
+elif [[ "${QEMU_BOOT_DISK:-}" == firmware ]]; then
+    :
 elif [[ -n "${QEMU_BOOT_DISK:-}" ]]; then
     # An installed system: no CD, boot from the disk (the ISO path still
     # names the log).
     QEMU_ARGS+=(-boot c)
+elif [[ -n "${QEMU_VARS:-}" ]]; then
+    # The firmware keeps its own boot order: the CD goes first by its boot
+    # index. The first disk has one too (below), because OVMF drops from its
+    # boot order the entries of devices without one.
+    QEMU_ARGS+=(-drive "file=$ISO,if=none,format=raw,media=cdrom,id=cd0" -device ide-cd,drive=cd0,bus=ide.2,bootindex=0)
 else
     QEMU_ARGS+=(-cdrom "$ISO" -boot d)
 fi
+# snapshot=on: writes (e.g. OVMF saving its variables) never reach the
+# disk images, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
+SNAPSHOT=on
+[[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
 if [[ -n "${QEMU_DISK:-}" ]]; then
     # A disk on a transitional virtio-blk device (legacy I/O interface on).
-    # snapshot=on: writes (e.g. OVMF saving its variables) never reach the
-    # image, unless QEMU_DISK_RW=1 asks to keep them (persistence tests).
-    SNAPSHOT=on
-    [[ -n "${QEMU_DISK_RW:-}" ]] && SNAPSHOT=off
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT,discard=unmap")
+    if [[ -n "${QEMU_FAIL_WRITE:-}" ]]; then
+        printf '[inject-error]\nevent = "pwritev"\niotype = "write"\nerrno = "5"\nsector = "%s"\n' \
+            "$QEMU_FAIL_WRITE" > "$LOG.blkdebug"
+        QEMU_ARGS+=(-blockdev "driver=raw,node-name=disk0,file.driver=blkdebug,file.config=$LOG.blkdebug,file.image.driver=file,file.image.filename=$QEMU_DISK")
+    else
+        QEMU_ARGS+=(-drive "file=$QEMU_DISK,if=none,format=raw,id=disk0,snapshot=$SNAPSHOT,discard=unmap")
+    fi
     if [[ -n "${QEMU_RAID:-}" ]]; then
         # Virtual disk 0 of a MegaRAID controller; QEMU_DISK2 becomes
         # virtual disk 1 of the same controller.
         QEMU_ARGS+=(-device "$QEMU_RAID,id=raid" -device scsi-hd,drive=disk0,bus=raid.0,scsi-id=0)
     elif [[ -n "${QEMU_SATA:-}" ]]; then
         # On the q35 chipset's own AHCI controller, as in VirtualBox.
-        QEMU_ARGS+=(-device ide-hd,drive=disk0,bus=ide.1)
+        DISK_INDEX=""
+        [[ -n "${QEMU_VARS:-}" && -z "${QEMU_BOOT_DISK:-}" ]] && DISK_INDEX=",bootindex=1"
+        QEMU_ARGS+=(-device "ide-hd,drive=disk0,bus=ide.1$DISK_INDEX")
     else
         QEMU_ARGS+=(-device virtio-blk-pci,drive=disk0,disable-legacy=off)
     fi
@@ -93,7 +108,7 @@ fi
 if [[ -n "${QEMU_DISK2:-}" ]]; then
     # A second disk, SATA or NVMe (QEMU_DISK2_NVME=1); QEMU_BOOT_DISK=2
     # boots from it.
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=${SNAPSHOT:-on},discard=unmap")
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK2,if=none,format=raw,id=disk1,snapshot=$SNAPSHOT,discard=unmap")
     if [[ -n "${QEMU_RAID:-}" ]]; then
         DEV2=(-device scsi-hd,drive=disk1,bus=raid.0,scsi-id=1)
     elif [[ -n "${QEMU_DISK2_NVME:-}" ]]; then
@@ -124,7 +139,7 @@ fi
 if [[ -n "${QEMU_DISK3:-}" ]]; then
     # A third SATA disk; QEMU_DISK3_MODEL sets its model name.
     # QEMU_DISK3_SSD=1 makes it report itself as an SSD (no rotation).
-    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=${SNAPSHOT:-on},discard=unmap")
+    QEMU_ARGS+=(-drive "file=$QEMU_DISK3,if=none,format=raw,id=disk2,snapshot=$SNAPSHOT,discard=unmap")
     QEMU_ARGS+=(-device "ide-hd,drive=disk2,bus=ide.4${QEMU_DISK3_MODEL:+,model=$QEMU_DISK3_MODEL}${QEMU_DISK3_SSD:+,rotation_rate=1}")
 fi
 if [[ -n "${QEMU_NET:-}" ]]; then
@@ -191,7 +206,12 @@ if [[ -n "${QEMU_GPU:-}" ]]; then
     done
 fi
 if [[ "$FIRMWARE" == "uefi" ]]; then
-    QEMU_ARGS+=(-bios "${OVMF:-/usr/share/ovmf/OVMF.fd}")
+    if [[ -n "${QEMU_VARS:-}" ]]; then
+        QEMU_ARGS+=(-drive "if=pflash,format=raw,unit=0,readonly=on,file=${OVMF_CODE:-/usr/share/OVMF/OVMF_CODE_4M.fd}"
+            -drive "if=pflash,format=raw,unit=1,file=$QEMU_VARS")
+    else
+        QEMU_ARGS+=(-bios "${OVMF:-/usr/share/ovmf/OVMF.fd}")
+    fi
 fi
 
 KEYS_PID=""
@@ -233,6 +253,8 @@ if [[ "$EXPECT" == "timeout" ]]; then
         if [[ $all -eq 1 ]]; then
             sleep "${QEMU_SETTLE:-1}"
             EARLY=1
+            # QEMU_CUT=1: a power cut, in the middle of whatever QEMU does.
+            [[ -n "${QEMU_CUT:-}" ]] && pkill -KILL -P "$QEMU_PID"
             kill "$QEMU_PID" 2>/dev/null
             break
         fi

@@ -44,6 +44,13 @@ pub struct Node {
     pub modified: u32,
 }
 
+impl libfoddi::openfiles::OpenNode for Node {
+    type Key = Slot;
+    fn key(&self) -> Option<Slot> {
+        self.entry
+    }
+}
+
 /// A directory entry with its display name and position.
 pub struct Found {
     pub node: Node,

@@ -1,6 +1,6 @@
 //! KERNEL32.dll: job objects and I/O completion ports, from Microsoft's
 //! public documentation of each function and of the `JOBOBJECT_*`
-//! structures (ADR-0100). What a job carries out is described in
+//! structures (ADR-0130). What a job carries out is described in
 //! `crate::jobs`.
 //!
 //! A completion port holds packets that `PostQueuedCompletionStatus` and
@@ -316,7 +316,7 @@ extern "win64" fn QueryInformationJobObject(
 // ---- Completion ports ---------------------------------------------------
 
 /// A new port (no file), or `existing` with `file` associated. File I/O
-/// does not reach a port yet (ADR-0100), so an association is only
+/// does not reach a port yet (ADR-0130), so an association is only
 /// accepted.
 extern "win64" fn CreateIoCompletionPort(
     file: u64,

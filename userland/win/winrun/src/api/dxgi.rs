@@ -1,6 +1,6 @@
 //! DXGI (dxgi.dll): factories, the adapter, its output and swap chains on
 //! windows, written from Microsoft's public documentation of DXGI (day 31
-//! of the Windows plan, ADR-0088).
+//! of the Windows plan, ADR-0120).
 //!
 //! There is one adapter, a software one: FoddiOS draws Direct3D with the
 //! CPU (`d3d11`). Its one output is the screen. A swap chain keeps its

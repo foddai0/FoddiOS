@@ -16,7 +16,7 @@ github.com             updated    on an installed system only (never the live IS
 release-assets.githubusercontent.com  updated  GitHub's download host that github.com redirects update downloads to
 
 # Connections after a choice by the user
-api.anthropic.com      claude-d   only with a saved API key: once to check the key when it is added; for each question in the Claude app; and, when the user turned them on, incident diagnoses (health report and journal excerpts, at most 12 a day) and the optimization report
+api.anthropic.com      claude-d   only with a saved API key: once to check the key when it is added; for each question in the Claude app; for a message in the Mail app, each time the user chooses "Ask Claude" and agrees (its subject, date and text); and, when the user turned them on, incident diagnoses (health report and journal excerpts, at most 12 a day) and the optimization report
 api.openai.com         claude-d   only when the user adds an OpenAI agent by hand in FoddiOS/agents.conf with its own key and assigns it a task; then for each incident diagnosis given to that agent (health report and journal excerpts)
 api.moonshot.ai        claude-d   only when the user adds a Moonshot AI (Kimi) agent by hand in FoddiOS/agents.conf with its own key and assigns it a task; then for each incident diagnosis given to that agent (health report and journal excerpts)
 www.cisa.gov           securityd  automatically once a day (retried hourly), only when network discovery is on; downloads the KEV catalog and sends nothing but the request
@@ -25,6 +25,21 @@ ntp1.inrim.it          timed      clock synchronisation, only when picked in Set
 time.windows.com       timed      clock synchronisation, only when picked in Settings > Date and time
 api.open-meteo.com     weather    when the Weather app opens and every 30 minutes while it is open; sends the place's coordinates rounded to about 1 km
 geocoding-api.open-meteo.com  weather  when the user searches a place in the Weather app; sends the typed name
+graph.microsoft.com    calendar   only after the user connects a Microsoft account in the Calendar app: when the app opens, every 15 minutes while it is open and when the user changes an event; reads the account's calendars and sends the changes
+login.microsoftonline.com  calendar  only when the user connects a Microsoft account in the Calendar app, and then for a new access token about once an hour while the app is open
+graph.microsoft.com    mail       only after the user connects a Microsoft account in the Mail app: when the app opens, every 5 minutes while it is open and when the user reads, sends, moves or searches; the account's messages
+login.microsoftonline.com  mail    only when the user connects a Microsoft account in the Mail app, and then for a new access token about once an hour while the app is open
+imap.gmail.com         mail       only after the user adds a Gmail address in the Mail app: when it is added, when the app opens, every 5 minutes while it is open and when the user reads, moves, searches or keeps a message
+smtp.gmail.com         mail       only after the user adds a Gmail address in the Mail app: once to check the sign-in when it is added, then when the user presses Send
+imap.mail.me.com       mail       as imap.gmail.com, for an iCloud address
+smtp.mail.me.com       mail       as smtp.gmail.com, for an iCloud address
+imap.mail.yahoo.com    mail       as imap.gmail.com, for a Yahoo address
+smtp.mail.yahoo.com    mail       as smtp.gmail.com, for a Yahoo address
+imap.fastmail.com      mail       as imap.gmail.com, for a Fastmail address
+smtp.fastmail.com      mail       as smtp.gmail.com, for a Fastmail address
+imapmail.libero.it     mail       as imap.gmail.com, for a Libero address
+smtp.libero.it         mail       as smtp.gmail.com, for a Libero address
+caldav.icloud.com      calendar   only after the user connects iCloud in the Calendar app; Apple then names the account's own server (pNN-caldav.icloud.com), which gets the same requests
 lite.duckduckgo.com    browser    web search, only when the user types words (not an address) in the address field; also a link on the browser's home page
 en.wikipedia.org       browser    a link on the browser's home page, contacted only when the user opens it
 it.wikipedia.org       browser    a link on the browser's home page, contacted only when the user opens it
@@ -41,9 +56,24 @@ graph.microsoft.com    backupd    as above: OneDrive file list, uploads, downloa
 # OneDrive downloads: graph.microsoft.com sends backupd to a one-time address on a storage host that Microsoft chooses; it is called without the account's token.
 
 # Names in the code that are not contacted
+apple.com              calendar   part of an XML name (the colour of a CalDAV calendar)
+myaccount.google.com   mail       a link shown as text when a Gmail address is added: where to make an app password
+account.apple.com      mail       as above, for iCloud
+login.yahoo.com        mail       as above, for Yahoo
+app.fastmail.com       mail       as above, for Fastmail
+gmail.com              mail       the end of an address that Mail knows the servers of
+googlemail.com         mail       the end of an address that Mail knows the servers of
+icloud.com             mail       the end of an address that Mail knows the servers of
+me.com                 mail       the end of an address that Mail knows the servers of
+mac.com                mail       the end of an address that Mail knows the servers of
+fastmail.com           mail       the end of an address that Mail knows the servers of
+libero.it              mail       the end of an address that Mail knows the servers of
+outlook.com            mail       the end of an address that Mail knows the servers of
+outlook.it             mail       the end of an address that Mail knows the servers of
+msn.com                mail       the end of an address that Mail knows the servers of
 console.anthropic.com  claude     a link shown in the Claude app to create a key
 docker.io              oci        the default registry name in container image references
 index.docker.io        oci        an alias of docker.io accepted in image references
 pool.ntp.org           timed      the old default; a saved setting naming it means the current default
 open-meteo.com         weather    the data source named in the Weather app's log
-openfontlicense.org    winrun     the font licence's address, returned as text by DirectWrite's font name strings (ADR-0093) to a Windows program that asks for them
+openfontlicense.org    winrun     the font licence's address, returned as text by DirectWrite's font name strings (ADR-0124) to a Windows program that asks for them

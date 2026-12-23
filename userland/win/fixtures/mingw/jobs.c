@@ -1,4 +1,4 @@
-/* Job objects and completion ports (ADR-0100): a parent puts copies of
+/* Job objects and completion ports (ADR-0130): a parent puts copies of
  * itself in a job with a memory limit, clipboard restrictions, an active
  * process limit of one and kill on job close, and follows them through
  * the events the job posts to its completion port.

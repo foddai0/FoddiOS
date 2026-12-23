@@ -2,7 +2,7 @@
 //! collection, font families, fonts and font faces, font files and their
 //! loaders, rendering parameters and text formats, written from
 //! Microsoft's public documentation of DirectWrite and the MinGW-w64
-//! headers (day 36 of the Windows plan; ADR-0093 lists the sources).
+//! headers (day 36 of the Windows plan; ADR-0124 lists the sources).
 //!
 //! FoddiOS bundles its faces as bitmaps rendered at build time (FFNT,
 //! `foddi_gfx::font`), not as outline fonts. The system collection shows

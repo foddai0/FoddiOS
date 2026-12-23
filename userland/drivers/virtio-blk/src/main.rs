@@ -14,7 +14,7 @@
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{Ordering, fence};
 use libfoddi::device::{port_in, port_in16, port_in32, port_out, port_out16, port_out32};
-use libfoddi::fs::{self, BUF_SIZE, Clients, Identity, Media, SECTOR};
+use libfoddi::fs::{self, BUF_SIZE, Clients, Identity, MAX_CLIENTS, Media, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::syscall::{EINVAL, EIO};
 use libfoddi::{println, syscall};
@@ -41,6 +41,11 @@ const REG_MAX_DISCARD_SEG: u16 = REG_CAPACITY + 40;
 /// VIRTIO_BLK_F_DISCARD (virtio 1.1, 5.2.3).
 const F_DISCARD: u32 = 1 << 13;
 
+/// VIRTIO_BLK_F_FLUSH: the device has a write cache and a request that
+/// empties it. A device whose driver does not take this feature may write
+/// everything through instead.
+const F_FLUSH: u32 = 1 << 9;
+
 const STATUS_ACKNOWLEDGE: u8 = 1;
 const STATUS_DRIVER: u8 = 2;
 const STATUS_DRIVER_OK: u8 = 4;
@@ -51,6 +56,7 @@ const DESC_WRITE: u16 = 2;
 
 const REQ_IN: u32 = 0;
 const REQ_OUT: u32 = 1;
+const REQ_FLUSH: u32 = 4;
 const REQ_DISCARD: u32 = 11;
 
 // Layout of the DMA region (physically contiguous).
@@ -78,6 +84,8 @@ struct Device {
     sectors: u64,
     /// Largest discard request in sectors; 0 without discard.
     max_discard: u64,
+    /// The device has a write cache to flush.
+    cached: bool,
 }
 
 impl Device {
@@ -103,14 +111,15 @@ impl Device {
             used_idx: 0,
             sectors: 0,
             max_discard: 0,
+            cached: false,
         };
         // Reset, then announce ourselves.
         port_out(PORTS, dev.reg(REG_STATUS), 0)?;
         port_out(PORTS, dev.reg(REG_STATUS), STATUS_ACKNOWLEDGE)?;
         port_out(PORTS, dev.reg(REG_STATUS), STATUS_ACKNOWLEDGE | STATUS_DRIVER)?;
-        // Discard is the only optional feature used.
         let offered = port_in32(PORTS, dev.reg(REG_HOST_FEATURES))?;
-        port_out32(PORTS, dev.reg(REG_GUEST_FEATURES), offered & F_DISCARD)?;
+        port_out32(PORTS, dev.reg(REG_GUEST_FEATURES), offered & (F_DISCARD | F_FLUSH))?;
+        dev.cached = offered & F_FLUSH != 0;
 
         port_out16(PORTS, dev.reg(REG_QUEUE_SELECT), 0)?;
         let size = port_in16(PORTS, dev.reg(REG_QUEUE_SIZE))?;
@@ -177,8 +186,14 @@ impl Device {
         Ok(())
     }
 
+    /// Empties the device's write cache.
+    fn flush(&mut self) -> Result<(), i64> {
+        if self.cached { self.request(REQ_FLUSH, 0, 0, true) } else { Ok(()) }
+    }
+
     /// Runs one request of type `kind` with `len` bytes of the data area,
-    /// read by the device when `out` is set, written by it otherwise.
+    /// read by the device when `out` is set, written by it otherwise
+    /// (none for a flush).
     fn request(&mut self, kind: u32, sector: u64, len: u32, out: bool) -> Result<(), i64> {
         let header = self.at::<u8>(HEADER_OFF);
         // SAFETY: the header and status bytes are in the DMA region.
@@ -189,9 +204,11 @@ impl Device {
             write_volatile(self.at::<u8>(STATUS_OFF), 0xff);
         }
         let phys = self.dma_phys;
-        self.set_desc(0, phys + HEADER_OFF as u64, 16, DESC_NEXT, 1);
-        let data_flags = if out { DESC_NEXT } else { DESC_NEXT | DESC_WRITE };
-        self.set_desc(1, phys + DATA_OFF as u64, len, data_flags, 2);
+        self.set_desc(0, phys + HEADER_OFF as u64, 16, DESC_NEXT, if len > 0 { 1 } else { 2 });
+        if len > 0 {
+            let data_flags = if out { DESC_NEXT } else { DESC_NEXT | DESC_WRITE };
+            self.set_desc(1, phys + DATA_OFF as u64, len, data_flags, 2);
+        }
         self.set_desc(2, phys + STATUS_OFF as u64, 1, DESC_WRITE, 0);
 
         let slot = (self.avail_idx % self.queue_size) as usize;
@@ -242,6 +259,9 @@ fn main() -> i32 {
     );
 
     let mut clients = Clients::new(CLIENTS_BASE);
+    // Clients that say when their writes must be safe. The writes of all
+    // others (the FAT server) are flushed one by one.
+    let mut flushes = [false; MAX_CLIENTS];
     let mut msg = Message::new(0);
     let mut stats = fs::IoStats::default();
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
@@ -249,7 +269,12 @@ fn main() -> i32 {
         let mut reply = Message::new(0);
         let result: Result<u64, i64> = match msg.label {
             fs::BLK_ATTACH if msg.cap != NO_CAP => {
-                clients.attach(badge, msg.cap as Handle).map(|_| 0)
+                clients.attach(badge, msg.cap as Handle).map(|_| {
+                    if let Some(i) = clients.index(badge) {
+                        flushes[i] = false;
+                    }
+                    0
+                })
             }
             // One disk per driver: `data[1]` = 1 disk, no model name.
             fs::BLK_INFO => Ok(dev.sectors),
@@ -262,6 +287,12 @@ fn main() -> i32 {
                 Ok(reply.data[0])
             }
             fs::BLK_TRIM => dev.discard(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
+            fs::BLK_FLUSH => {
+                if let Some(i) = clients.index(badge) {
+                    flushes[i] = true;
+                }
+                dev.flush().map(|_| 0)
+            }
             fs::BLK_STATS => {
                 stats.encode(&mut reply);
                 Ok(reply.data[0])
@@ -284,7 +315,10 @@ fn main() -> i32 {
                             dev.data()[..bytes].copy_from_slice(&buf[..bytes]);
                         }
                         let start = fs::tsc();
-                        let r = dev.transfer(write, sector, count);
+                        let mut r = dev.transfer(write, sector, count);
+                        if write && !clients.index(badge).is_some_and(|i| flushes[i]) {
+                            r = r.and_then(|_| dev.flush());
+                        }
                         if r.is_ok() {
                             stats.record(write, bytes, start);
                         }

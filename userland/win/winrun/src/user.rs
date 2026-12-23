@@ -1078,7 +1078,7 @@ pub fn set_focus(h: u64) -> u64 {
         return old;
     }
     s.focus = h;
-    // Input contexts follow the focus (ADR-0096): WM_IME_SETCONTEXT,
+    // Input contexts follow the focus (ADR-0126): WM_IME_SETCONTEXT,
     // inactive then active with the whole user interface shown.
     const ISC_SHOWUIALL: u64 = 0xc000_000f;
     if old != 0 && is_window(old) {

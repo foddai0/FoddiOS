@@ -14,6 +14,8 @@ pub const WINDOW: u64 = 0x100_0000;
 
 pub struct Volume {
     pub mount: Mount,
+    /// Its server never changes it (a Windows disk).
+    pub read_only: bool,
     vol: [u8; 8],
     vol_len: usize,
     label: [u8; 16],
@@ -127,7 +129,10 @@ impl<const N: usize> Volumes<N> {
             let text = mount.label(&mut raw_label).unwrap_or("");
             let label_len = text.len().min(16);
             label[..label_len].copy_from_slice(&text.as_bytes()[..label_len]);
-            self.list[slot] = Some(Volume { mount, vol: *raw, vol_len: *len, label, label_len });
+            let read_only = mount.read_only();
+            let vol_len = *len;
+            self.list[slot] =
+                Some(Volume { mount, read_only, vol: *raw, vol_len, label, label_len });
             if let Some(v) = self.list[slot].as_ref() {
                 changed(Change::Added(slot, v));
             }

@@ -750,7 +750,7 @@ extern "win64" fn GetExitCodeThread(handle: u64, code_out: *mut u32) -> BOOL {
 pub(super) extern "win64" fn ResumeThread(handle: u64) -> u32 {
     match object(handle).as_deref().map(Waitable::kind) {
         Some(Kind::Thread { id, .. }) => threads::resume(*id) as u32,
-        // The main thread of a child started suspended (ADR-0099): it was
+        // The main thread of a child started suspended (ADR-0129): it was
         // suspended once.
         Some(Kind::Process { pid, .. }) if crate::control::waiting(*pid) => {
             if crate::control::resume(*pid) {
@@ -796,7 +796,7 @@ pub(super) fn child_pid(handle: u64) -> Option<u32> {
 
 /// Another handle for the same object: in this process (events, mutexes,
 /// semaphores, threads, processes and sections), or in a child that waits
-/// at its start (sections and files, ADR-0099).
+/// at its start (sections and files, ADR-0129).
 pub(super) fn duplicate(
     source_process: u64,
     handle: u64,

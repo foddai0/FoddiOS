@@ -410,7 +410,7 @@ fn clusters(l: &TextLayout) -> Vec<Cluster> {
         } else {
             let c = char::from_u32(u as u32).unwrap_or('\u{fffd}');
             // A letter and a combining mark make one cluster, drawn with
-            // the precomposed letter (ADR-0095).
+            // the precomposed letter (ADR-0125).
             let mark = t.get(i + 1).and_then(|&m| char::from_u32(m as u32));
             match mark.and_then(|m| crate::text::compose(c, m)) {
                 Some(p) => (p, 2),
