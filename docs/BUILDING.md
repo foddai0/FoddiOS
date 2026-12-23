@@ -123,3 +123,7 @@ by itself when a line it waits for is 60 seconds late, and again when it
 gives up, so a failed boot test's log shows the dump between
 `[kernel] thread dump:` and `[kernel] thread dump end`. To turn an address
 into a function, run `addr2line -f -C -e userland/target/x86_64-unknown-none/release/<program> <address>`.
+The dump shows program and thread names, ids and memory addresses only,
+not file or memory contents. On a real machine the names can include the
+names of programs you ran: check a log before you attach it to a public
+issue.
