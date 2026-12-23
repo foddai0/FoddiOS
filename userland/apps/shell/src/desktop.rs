@@ -1876,6 +1876,8 @@ impl<'a> Desktop<'a> {
         let _ = d.show(&self.menu, open);
         if open {
             println!("shell: start menu open");
+        } else {
+            println!("shell: start menu closed");
         }
         self.draw_bar(d);
     }
@@ -2084,6 +2086,7 @@ impl<'a> Desktop<'a> {
             return self.open_app(d, CLAUDE_APP);
         }
         if e.is(EventKind::Dismissed) && e.surface == self.menu.id {
+            println!("shell: start menu closed by a click outside it");
             self.menu_open = false;
             self.draw_bar(d);
             return;
@@ -2134,6 +2137,8 @@ impl<'a> Desktop<'a> {
         } else if e.is(EventKind::ButtonDown) && e.code == 0 {
             if let Some(t) = target {
                 println!("shell: click at {},{} on {:?}", e.x, e.y, t);
+            } else if e.surface == self.menu.id {
+                println!("shell: click at {},{} in the start menu, on nothing", e.x, e.y);
             }
             self.pressed = target;
             self.redraw_target(d, target);

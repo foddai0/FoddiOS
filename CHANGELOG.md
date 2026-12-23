@@ -115,6 +115,11 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The desktop test no longer types into the Start menu before it opens:
+  `app:` waits for the shell's answer to its own Ctrl+Escape, not for an
+  older "start menu open" line. The shell now logs when the Start menu
+  closes and when a click in it hits nothing, to tell a missed click from
+  a stalled shell.
 - The kernel's log ring holds 256 KiB instead of 64 KiB: on a slow disk
   eventd could wait so long at boot that lines were overwritten before it
   read them, and an error went missing from the journal.
