@@ -852,6 +852,10 @@ impl Backupd {
                 for path in [PASSPHRASE, OLD_KEY, PLAN] {
                     self.remove_file(path);
                 }
+                // A save that failed half way may have left these.
+                for path in [PASSPHRASE, SECRETS] {
+                    self.remove_file(&format!("{path}.new"));
+                }
                 println!("backupd: plan forgotten");
                 // Last, because the network may be slow or away.
                 reply.data[1] = cloud::close(accounts);

@@ -19,7 +19,7 @@ release moves it under its version when `develop` is merged into `main`.
   and those of other AI services, the backup passphrase and the credentials
   of backup destinations (cloud sign-ins included) is itself encrypted with
   it (Argon2id). Files are not encrypted. After a restart scheduled backups
-  wait until the user has signed in. New service `authd`, which can also
+  and the background work of the AI agents wait until the user has signed in. New service `authd`, which can also
   keep the secrets of apps, each apart from the others
   (`docs/abi/auth.md`). Backups no longer contain
   the keys of AI services, but ones made before this version can: after setting a

@@ -150,12 +150,14 @@ network. Claude gets it as a message batch, which Anthropic keeps for up to 29
 days unless it is deleted: FoddiOS deletes it after reading the answer and
 tries again if that fails, but it cannot if you disconnect Claude first.
 FoddiOS does not send your name or settings anywhere by itself. Your name is
-also the name of your folder in `Users`, so Claude sees it when it lists or
-opens files there, and backups include it, encrypted. If you set a password, the
+also the name of your folder in `Users`, so the assistant you chose for the chat
+(Claude or another AI service) sees it when it lists or opens files there, and
+backups include it, encrypted. If you set a password, the
 keys of Claude and other AI services are encrypted with it on the disk. Your
 files are not. The backup passphrase and the passwords, keys and sign-in tokens
 of backup destinations, cloud accounts included, are encrypted the same way, so
-after a restart scheduled backups wait until you have signed in. Without a
+after a restart scheduled backups, and the AI work FoddiOS does in the
+background, wait until you have signed in. Without a
 password, whoever has the disk can read all of these too and open your backups.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content

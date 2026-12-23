@@ -41,8 +41,9 @@ a computer that nobody else touches does not need one, and nothing is
 hidden behind having one.
 
 ### Apps' secrets
-Apps and services that sign in somewhere (mail, calendar, Wi-Fi) keep their
-passwords and tokens with `authd` too: `FoddiOS/secrets/<app>.bin`, sealed
+Apps and services that sign in somewhere can keep their passwords and tokens
+with `authd` too (mail and calendar later; Wi-Fi does not use it yet, see
+ADR-0097): `FoddiOS/secrets/<app>.bin`, sealed
 under a key derived from the device key and the app. The badge of the
 capability says which app is asking, so an app reaches its own secrets and
 no others.
@@ -131,7 +132,7 @@ documented here.
 
 ## Consequences
 - `claude-d` starts without a key when there is a password and loads it at
-  the sign-in; background work with Claude waits until then.
+  the sign-in; background work with any AI agent waits until then.
 - `backupd` waits for the first sign-in too: until then no backup runs. One
   that was due in the meantime runs within a minute of the sign-in. A
   computer that restarts at night and that nobody signs in to makes no

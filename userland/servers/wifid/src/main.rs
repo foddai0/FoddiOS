@@ -5,7 +5,7 @@
 //!
 //! Passwords stay here and are wiped after use. They are kept in memory
 //! only, so the saved networks last until the computer is turned off:
-//! the encrypted store for secrets is not on `develop` yet.
+//! `wifid` does not use the encrypted store of `authd` (ADR-0096) yet.
 //! Neither passwords nor the names of networks are ever printed: the log
 //! can go into a report or to an AI service.
 //!

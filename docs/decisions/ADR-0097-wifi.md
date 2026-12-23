@@ -72,9 +72,9 @@ exists is firmware with a licence, and drivers whose source is public.
      protected is checked with the access point before it is believed;
    - SAE is written to take the same time whatever the password is (not
      measured or audited).
-7. **Passwords.** They stay in the Wi-Fi service and the encrypted store
-   for secrets that the account work is adding; until that store is on
-   `develop` they are kept in memory only. They never go to a log, to a
+7. **Passwords.** They stay in the Wi-Fi service, in memory only, so saved
+   networks last until the restart. The encrypted store of `authd`
+   (ADR-0096) exists now; `wifid` does not use it yet. They never go to a log, to a
    diagnosis or to an AI service. The names of networks nearby are
    personal data too (they can reveal a place): they are shown on the
    screen, and never logged or sent to an AI service.
