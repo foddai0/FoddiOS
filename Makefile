@@ -1826,7 +1826,7 @@ test-boot-vms: test-deps
 	      move:-2000,-2000 move:890,191 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
 	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,434 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
-	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
+	      move:-2000,-2000 move:506,528 press release until:settings:_page_devices wait:1 \
 	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm \
 	      move:-2000,-2000 move:894,342 press release until:devices_as_a_map wait:1 move:-2000,-2000 move:650,382 press release until:settings:_page_device wait:1 \
 	      s a l o t t o tab c a s a wait:0.5 ret until:0a:00:02:02_saved wait:1 dump:build/screen-device-$$fw.ppm \
