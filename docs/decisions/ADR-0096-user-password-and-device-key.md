@@ -56,7 +56,8 @@ no others.
 - The **display server enforces it** (`SCREEN_LOCK`): only the lock's
   surface is shown, every other screen is black, and no other program gets
   keys or the pointer. If the shell ends, the screens stay locked.
-- While the screen is locked, Claude cannot open or list windows.
+- While the screen is locked, Claude cannot open or list windows, and other
+  AI programs can use no tool at all (ADR-0101).
 - After five wrong passwords there is a pause of 30 seconds, which doubles
   up to five minutes. The count starts again when the machine restarts;
   against somebody with the disk Argon2id is what counts, not the pause.

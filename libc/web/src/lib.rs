@@ -14,7 +14,10 @@
 //! - [`layout`]: block and inline layout into a [`layout::Page`], a list of
 //!   rectangles and text runs with the link areas, which the browser draws.
 //!
-//! No JavaScript. Fonts are measured through [`layout::Metrics`], so the
+//! - [`script`]: page scripts on the foddi-js engine, with a DOM, events
+//!   and timers (ADR-0103).
+//!
+//! Fonts are measured through [`layout::Metrics`], so the
 //! engine does not depend on the drawing library and can be tested on the
 //! host.
 
@@ -28,6 +31,7 @@ pub mod entity;
 pub mod form;
 pub mod html;
 pub mod layout;
+pub mod script;
 pub mod style;
 pub mod text;
 pub mod url;

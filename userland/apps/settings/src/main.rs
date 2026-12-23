@@ -38,6 +38,7 @@ mod devices;
 mod events;
 mod graphics;
 mod health;
+mod programs;
 mod providers;
 mod security;
 mod sound;
@@ -357,6 +358,8 @@ enum Page {
     Taskbar,
     /// AI agents > Agents and tasks: other AI services and who does what.
     Providers,
+    /// AI agents > Other AI programs (ADR-0101).
+    Programs,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -485,6 +488,9 @@ enum Target {
     /// what that page offers.
     ProvidersLink,
     Agent(providers::Action),
+    /// The last row of the AI agents page, and what its page offers.
+    ProgramsLink,
+    Program(programs::Action),
     /// The Usage page: daily cap down (0) and up (1), monthly cap down
     /// (2) and up (3).
     BudgetStep(usize),
@@ -614,6 +620,7 @@ struct Settings<'a> {
     gpu: graphics::Page,
     usage: agents::Page,
     providers: providers::Page,
+    programs: programs::Page,
     wifi: wifi::Wireless,
     devices: devices::Page,
     device: device::Page,
@@ -705,7 +712,7 @@ impl Settings<'_> {
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
-            Page::Usage | Page::Providers => NAV_CLAUDE,
+            Page::Usage | Page::Providers | Page::Programs => NAV_CLAUDE,
             Page::SecurityLog => NAV_SECURITY,
             _ => NAV_SYSTEM,
         }
@@ -856,8 +863,14 @@ impl Settings<'_> {
                 if self.providers_link().contains(x, y) {
                     return Some(Target::ProvidersLink);
                 }
+                if self.programs_link().contains(x, y) {
+                    return Some(Target::ProgramsLink);
+                }
                 self.full_control_row().contains(x, y).then_some(Target::FullControl)
             }
+            Page::Programs => self
+                .programs_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Usage => self
                 .usage_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -956,13 +969,18 @@ impl Settings<'_> {
     /// Usage page.
     fn usage_link(&self) -> Rect {
         let half = (CONTENT_W - 12) / 2;
-        Rect::new(CONTENT_X + half + 12, self.full_control_row().bottom() + 76, half, ROW_H)
+        Rect::new(CONTENT_X + half + 12, self.full_control_row().bottom() + 66, half, ROW_H)
     }
 
     /// The left half of that row: opens Agents and tasks.
     fn providers_link(&self) -> Rect {
         let half = (CONTENT_W - 12) / 2;
-        Rect::new(CONTENT_X, self.full_control_row().bottom() + 76, half, ROW_H)
+        Rect::new(CONTENT_X, self.full_control_row().bottom() + 66, half, ROW_H)
+    }
+
+    /// The row below them: opens Other AI programs.
+    fn programs_link(&self) -> Rect {
+        Rect::new(CONTENT_X, self.providers_link().bottom() + 8, CONTENT_W, 40)
     }
 
     fn state(&self, t: Target) -> State {
@@ -1012,6 +1030,7 @@ impl Settings<'_> {
             Page::Graphics => self.draw_graphics(c),
             Page::Usage => self.draw_usage(c),
             Page::Providers => self.draw_providers(c),
+            Page::Programs => self.draw_programs(c),
             Page::History => self.draw_history(c),
             Page::Events => self.draw_events(c),
             Page::SecurityLog => self.draw_security_log(c),
@@ -1062,7 +1081,7 @@ impl Settings<'_> {
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
-            Page::Usage | Page::Providers => NAV_CLAUDE,
+            Page::Usage | Page::Providers | Page::Programs => NAV_CLAUDE,
             Page::SecurityLog => NAV_SECURITY,
         };
         // Pill-shaped rows with a Lucide icon, as in Maestrale's sidebar.
@@ -2299,9 +2318,10 @@ impl Settings<'_> {
         for (r, target, glyph, title) in [
             (self.providers_link(), Target::ProvidersLink, icons::SPARKLES, "settings.agents"),
             (self.usage_link(), Target::UsageLink, icons::SLIDERS_HORIZONTAL, "settings.usage"),
+            (self.programs_link(), Target::ProgramsLink, icons::CPU, "settings.programs"),
         ] {
             Self::card(c, r, self.state(target));
-            self.icon(c, r.x + 18, r.y + 16, glyph, true);
+            self.icon(c, r.x + 18, r.y + (r.h - 32) / 2, glyph, true);
             f.medium14.draw_centered_v(
                 c,
                 r.x + 66,
@@ -2528,6 +2548,10 @@ impl Settings<'_> {
             Page::Usage => {
                 self.load_usage();
                 "usage"
+            }
+            Page::Programs => {
+                self.load_programs();
+                "programs"
             }
             Page::Providers => {
                 self.load_providers();
@@ -2818,6 +2842,8 @@ impl Settings<'_> {
             Target::UsageLink => self.open(Page::Usage),
             Target::ProvidersLink => self.open(Page::Providers),
             Target::Agent(a) => self.providers_click(a),
+            Target::ProgramsLink => self.open(Page::Programs),
+            Target::Program(a) => self.programs_click(d, a),
             Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
             Target::SecurityLog => self.open(Page::SecurityLog),
@@ -3009,6 +3035,7 @@ impl Settings<'_> {
             return self.key_event(e.code)
                 || self.device_key(e.code)
                 || self.providers_key(e.code)
+                || self.programs_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
                 || self.wifi_key(e.code)
@@ -3177,6 +3204,7 @@ fn main() -> i32 {
         gpu: graphics::Page::new(),
         usage: agents::Page::new(),
         providers: providers::Page::new(),
+        programs: programs::Page::new(),
         devices: devices::Page::new(),
         device: device::Page::new(),
         wifi: wifi::Wireless::new(),

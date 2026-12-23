@@ -205,7 +205,11 @@ delete and your internet address, under its own privacy policy
 [Apple](https://www.apple.com/legal/privacy/en-ww/)). The site of a published
 calendar (for example Google's) gets the calendar's address and your internet
 address. FoddiOS sends your calendars to nobody else, except inside your own
-encrypted backups if you set them up. The copies on your disk are not
+encrypted backups if you set them up. A calendar you export (to `Calendars`)
+and an attachment you save (to `Downloads`) are ordinary files: the assistant
+can read them when it works for you, and so can another AI program if you
+allow it that folder. Neither can open your mailboxes or the calendars kept
+in the `FoddiOS` folder. The copies on your disk are not
 encrypted. Passwords, sign-in tokens and the private addresses of published
 calendars are kept there encrypted, so that you stay signed in, until you
 remove the account in the app. If you have not set a FoddiOS password, the
@@ -254,6 +258,19 @@ Sound takes the permission back or turns the microphone off for every program.
 FoddiOS itself does not send recordings anywhere, but a program you allow can
 also use the network, and what it does with a recording is up to that program.
 
+You can let other AI programs on this computer use FoddiOS's tools through the
+Model Context Protocol (Settings > AI agents > Other AI programs, off by
+default, at 127.0.0.1:11436, which cannot be reached from the network). Each
+program needs its own access key and gets only what you allow: the state of the
+computer and of your network's devices, the files in the folders you choose,
+the titles of the open windows. If those folders are in `Users`, it also sees
+your name, which is the name of your folder there. FoddiOS does not know who
+makes such a program or where it sends what it receives; many send it to a service on the internet, under their own terms.
+Every change waits for your answer, and before you sign in or while the screen
+is locked these programs can neither read nor change anything. The actions they run or ask you to allow, and
+their attempts to leave those folders, are recorded in
+`FoddiOS/claude-activity.log`.
+
 ## Security
 
 FoddiOS contains its own, unaudited implementations of cryptography (TLS,
@@ -299,6 +316,9 @@ Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; 
 endorsed by them and uses them only to name the services it can connect to.
 Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
 LLC. OneDrive is a trademark of the Microsoft group of companies.
+Model Context Protocol (MCP) is a project of LF Projects, LLC; FoddiOS
+implements its public specification and is not affiliated with, endorsed or
+certified by it.
 
 Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
 Apple and iCloud are trademarks of Apple Inc. Google Calendar and Gmail are

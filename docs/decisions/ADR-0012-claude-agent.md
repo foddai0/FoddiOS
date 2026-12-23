@@ -1,6 +1,6 @@
 # ADR-0012: The Claude agent (M17)
 
-- Status: accepted (2026-12-11, start of M17)
+- Status: accepted (2026-12-11, start of M17); confirmations extended by ADR-0100 (once the agent has read outside text, every change asks, even with full control)
 
 ## Context
 ADR-0011 plans an agent that acts on FoddiOS when asked: it reorganizes files, opens apps and changes settings. It sets the rules for permissions: reading runs freely, changes run and are logged, destructive actions ask first unless "full control" is on. M16 gave us `claude-d`, which holds the key and streams answers made of text and web searches. M17 adds client tools: tools that FoddiOS defines and runs itself.

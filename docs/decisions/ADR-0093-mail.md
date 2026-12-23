@@ -76,7 +76,8 @@ Checked on the services' own pages on 2026-12-21:
   at the price of private messages in clear on the disk. Waits for encrypted
   storage.
 - *Letting the Claude agent read the mailbox*: a message could then give
-  orders to an agent with tools. Not before A15.
+  orders to an agent with tools. Not done: it would need
+  its own decision and notice, also with the rule of A15 (ADR-0100).
 
 ## Consequences
 - Messages up to 40 MB are read. Attachments up to 18 MB can be sent, about
