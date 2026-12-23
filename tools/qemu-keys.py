@@ -78,8 +78,11 @@ def expand(action):
     keys = [KEY_NAMES.get(c, c) for c in app]
     # The menu can open later than any fixed pause under a loaded emulator,
     # and letters typed before that go to the window in use: wait for it.
+    # The shell's answer to this Ctrl+Escape comes first, so an older
+    # "start menu open" (a click on Start since the last until) can't match.
     return [
         "ctrl-esc",
+        "until:shell:_Ctrl+Escape,_start_menu",
         "until:shell:_start_menu_open",
         *keys,
         "ret",
