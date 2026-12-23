@@ -53,7 +53,16 @@ pub struct Startup {
     pub flags: u32,
     pub show: u16,
     pub title: Option<String>,
+    /// `lpDesktop`: "station\desktop" or "desktop" (ADR-0131).
+    pub desktop: Option<String>,
+    /// The token the parent started the program with, encoded
+    /// (`security::Token::encode`).
+    pub token: Option<String>,
 }
+
+/// When winrun started, in milliseconds since boot (the process's
+/// creation time for `NtQueryInformationProcess` and friends).
+pub static STARTED_MS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 pub struct Process {
     /// File name of the program ("hello.exe").
@@ -87,6 +96,9 @@ pub struct Process {
     pub mounts: Vec<(String, libfoddi::fs::Mount)>,
     /// Objects behind file and search handles.
     pub handles: Vec<Option<crate::files::Object>>,
+    /// The handles a child process inherits (`bInheritHandle`,
+    /// `SetHandleInformation`), ADR-0129.
+    pub inheritable: Vec<u64>,
     /// DLL files loaded (`modules`), and those whose `DllMain` still has to
     /// be called, dependencies first.
     pub dlls: Vec<crate::modules::Module>,
@@ -147,6 +159,7 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         cwd: String::from(cwd),
         mounts: Vec::new(),
         handles: Vec::new(),
+        inheritable: Vec::new(),
         std: [None; 3],
         console_out: None,
         console_err: None,

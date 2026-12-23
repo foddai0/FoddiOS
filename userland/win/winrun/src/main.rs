@@ -28,6 +28,7 @@ mod cc32;
 mod clipboard;
 mod comctl;
 mod console;
+mod control;
 mod controls;
 mod cxx32;
 mod env;
@@ -36,6 +37,7 @@ mod gdi;
 mod gui32;
 mod icons;
 mod input;
+mod jobs;
 mod layout;
 mod lists;
 mod loader;
@@ -52,6 +54,7 @@ mod registry;
 mod resources;
 mod screen;
 mod scroll;
+mod security;
 mod seh32;
 mod sync;
 mod text;
@@ -71,7 +74,7 @@ libfoddi::entry!(main);
 
 pub const VFS: Handle = 0;
 const PATH_MEMORY: Handle = 1;
-const DISPLAY: Handle = 2;
+pub const DISPLAY: Handle = 2;
 /// The shell (`libfoddi::shell`, apps' badge), right after the display
 /// when bit 63 of start argument 3 is set: ShellExecute opens documents
 /// and folders through it.
@@ -118,7 +121,8 @@ const MAX_LAUNCH: u64 = 128 << 10;
 ///
 /// - `env` starts the environment; each `env=NAME=value` part adds a
 ///   variable (without `env`, the program gets the default variables);
-/// - `flags=N`, `show=N`, `title=T`: `STARTUPINFO` fields;
+/// - `flags=N`, `show=N`, `title=T`, `desktop=D`: `STARTUPINFO` fields;
+/// - `token=T`: the token the program runs with (ADR-0131);
 /// - `stdfile=I|R|W|POS|PATH`: standard handle I (0 input, 1 output,
 ///   2 error) is the file at PATH, opened for reading (R = 1) and/or
 ///   writing (W = 1) at position POS.
@@ -166,6 +170,10 @@ fn launch_block() -> Launch {
             launch.startup.show = n.parse().unwrap_or(0);
         } else if let Some(t) = part.strip_prefix("title=") {
             launch.startup.title = Some(t.into());
+        } else if let Some(d) = part.strip_prefix("desktop=") {
+            launch.startup.desktop = Some(d.into());
+        } else if let Some(t) = part.strip_prefix("token=") {
+            launch.startup.token = Some(t.into());
         } else if let Some(f) = part.strip_prefix("stdfile=") {
             let mut it = f.splitn(5, '|');
             let mut num = || it.next().and_then(|x| x.parse::<u64>().ok());
@@ -210,6 +218,7 @@ fn read_file(path: &str) -> Result<Vec<u8>, String> {
 fn main() -> i32 {
     // Start-up time (ADR-0087): from here to the program's entry point.
     let t0 = libfoddi::syscall::uptime_ms();
+    process::STARTED_MS.store(t0, core::sync::atomic::Ordering::Relaxed);
     let launch = launch_block();
     let path = launch.path;
     let Some((mount, file)) = split_path(&path) else {
@@ -229,16 +238,33 @@ fn main() -> i32 {
     let shell = (start[3] & SHELL_FLAG != 0) as Handle;
     let net = (start[3] & NET_FLAG != 0) as Handle;
     let audio = (start[3] & AUDIO_FLAG != 0) as Handle;
-    api::procapi::adopt_std_handles(
-        start[3] & !(SHELL_FLAG | NET_FLAG | AUDIO_FLAG),
-        DISPLAY + (start[2] == 1) as Handle + shell + net + audio,
-    );
+    let control = (start[3] & control::CONTROL_FLAG != 0) as Handle;
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");
         return 3;
     }
+    // The parent's set-up (handles it passes on, views it maps), before
+    // this process opens handles of its own (its standard pipes too), so
+    // inherited handles keep their values (ADR-0129).
+    control::gate();
+    // Standard handles the parent passed as pipes take free values after
+    // the inherited ones are in place.
+    api::procapi::adopt_std_handles(
+        start[3] & !(SHELL_FLAG | NET_FLAG | AUDIO_FLAG | control::CONTROL_FLAG),
+        DISPLAY + (start[2] == 1) as Handle + shell + net + audio + control,
+    );
     api::msvcrt::init();
     // The rest of the launch block needs the TEB (last errors) and files.
+    // The token and desktop the parent gave (ADR-0131).
+    if let Some(t) = &launch.startup.token {
+        match security::Token::decode(t) {
+            Some(token) => security::start_with(token),
+            None => println!("winrun: {name}: the token from the parent could not be read"),
+        }
+    }
+    if let Some(d) = &launch.startup.desktop {
+        api::winsta::start_on(d);
+    }
     process::get().startup = launch.startup;
     env::init(launch.env);
     for (i, read, write, pos, file) in launch.std_files {

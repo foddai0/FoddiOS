@@ -198,7 +198,7 @@ fn shell_execute(
             0,
             None,
             startup.as_ptr(),
-            None,
+            crate::process::Startup::default(),
             &mut info,
         );
         if ok == FALSE {

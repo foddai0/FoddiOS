@@ -22,7 +22,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 use libfoddi::syscall;
 
 exports! {
-    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, fputwc, fputws, putwc, putwchar, vwprintf, vfwprintf, wprintf, fwprintf, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, _wsetlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp, _wgetenv, _putenv, _wputenv, _putenv_s, _wputenv_s, getenv_s, _wgetenv_s, _dupenv_s, _wdupenv_s, __p__environ, __p__wenviron;
+    __C_specific_handler, ___lc_codepage_func, ___mb_cur_max_func, __getmainargs, __iob_func, __p__commode, __p__fmode, __pctype_func, __set_app_type, __setusermatherr, __wgetmainargs, _XcptFilter, _amsg_exit, _ismbblead, _beginthread, _beginthreadex, _endthread, _endthreadex, fclose, feof, ferror, fgetc, fgets, fopen, fread, fseek, ftell, getc, remove, rename, rewind, _c_exit, _cexit, _errno, _exit, _initterm, _initterm_e, _lock, _msize, _onexit, _snprintf, _strdup, _stricmp, _strnicmp, _unlock, _vsnprintf, abort, atexit, atoi, atol, calloc, clock, exit, fflush, fprintf, fputc, fputs, fputwc, fputws, putwc, putwchar, vwprintf, vfwprintf, wprintf, fwprintf, free, fwrite, getchar, getenv, _read, isalnum, isalpha, isdigit, islower, isprint, isspace, isupper, isxdigit, localeconv, malloc, memchr, memcmp, memcpy, memmove, memset, printf, putc, putchar, puts, qsort, rand, realloc, setlocale, _wsetlocale, signal, snprintf, sprintf, srand, strcat, strchr, strcmp, strcpy, strcspn, strpbrk, strspn, strdup, strerror, strlen, strncat, strncmp, strncpy, strrchr, strstr, strtol, strtoul, _strtoi64, _strtoui64, strtoll, strtoull, tolower, toupper, vfprintf, vprintf, vsnprintf, vsprintf, wcscat, wcschr, wcscmp, wcscpy, wcslen, wcsncmp, wcsncpy, wcsrchr, wcsstr, _wcsicmp, _wcsnicmp, towlower, towupper, _getch, _getwch, _getche, _getwche, _kbhit, _ungetch, _ungetwch, _cputs, _setjmp, _setjmpex, longjmp, _wgetenv, _putenv, _wputenv, _putenv_s, _wputenv_s, getenv_s, _wgetenv_s, _dupenv_s, _wdupenv_s, __p__environ, __p__wenviron;
     data: __initenv, __mb_cur_max, __winitenv, _environ, _wenviron, _acmdln, _commode, _fmode, _iob, _pctype, _wcmdln,
 }
 
@@ -1073,6 +1073,39 @@ extern "win64" fn strtoul(s: *const u8, end: *mut *const u8, base: i32) -> u32 {
         return u32::MAX;
     }
     if neg { (v as u32).wrapping_neg() } else { v as u32 }
+}
+
+extern "win64" fn _strtoi64(s: *const u8, end: *mut *const u8, base: i32) -> i64 {
+    // SAFETY: see above.
+    let (v, neg, used, overflow) = parse_integer(unsafe { cstr(s) }, base as u32);
+    // SAFETY: optional out pointer.
+    unsafe { put(end, s.wrapping_add(used)) };
+    let limit = if neg { 1u64 << 63 } else { (1u64 << 63) - 1 };
+    if overflow || v > limit {
+        set_errno(34);
+        return if neg { i64::MIN } else { i64::MAX };
+    }
+    if neg { (v as i64).wrapping_neg() } else { v as i64 }
+}
+
+extern "win64" fn _strtoui64(s: *const u8, end: *mut *const u8, base: i32) -> u64 {
+    // SAFETY: see above.
+    let (v, neg, used, overflow) = parse_integer(unsafe { cstr(s) }, base as u32);
+    // SAFETY: optional out pointer.
+    unsafe { put(end, s.wrapping_add(used)) };
+    if overflow {
+        set_errno(34);
+        return u64::MAX;
+    }
+    if neg { v.wrapping_neg() } else { v }
+}
+
+extern "win64" fn strtoll(s: *const u8, end: *mut *const u8, base: i32) -> i64 {
+    _strtoi64(s, end, base)
+}
+
+extern "win64" fn strtoull(s: *const u8, end: *mut *const u8, base: i32) -> u64 {
+    _strtoui64(s, end, base)
 }
 
 extern "win64" fn atoi(s: *const u8) -> i32 {

@@ -42,7 +42,7 @@ fn name_of(name: Option<String>) -> Option<String> {
     name.filter(|n| !n.is_empty()).map(|n| crate::named::canonical(&n).into())
 }
 
-fn create(file: u64, protect: u32, high: u32, low: u32, name: Option<String>) -> u64 {
+pub(super) fn create(file: u64, protect: u32, high: u32, low: u32, name: Option<String>) -> u64 {
     let name = name_of(name);
     if let Some(n) = &name {
         // An existing mapping of that name, in this process or another
@@ -122,24 +122,30 @@ fn create(file: u64, protect: u32, high: u32, low: u32, name: Option<String>) ->
 
 extern "win64" fn CreateFileMappingA(
     file: u64,
-    _sec: u64,
+    sec: u64,
     protect: u32,
     high: u32,
     low: u32,
     name: *const u8,
 ) -> u64 {
-    create(file, protect, high, low, (!name.is_null()).then(|| a(name)))
+    super::kernel32::inheriting(
+        sec,
+        create(file, protect, high, low, (!name.is_null()).then(|| a(name))),
+    )
 }
 
 extern "win64" fn CreateFileMappingW(
     file: u64,
-    _sec: u64,
+    sec: u64,
     protect: u32,
     high: u32,
     low: u32,
     name: *const u16,
 ) -> u64 {
-    create(file, protect, high, low, (!name.is_null()).then(|| w(name)))
+    super::kernel32::inheriting(
+        sec,
+        create(file, protect, high, low, (!name.is_null()).then(|| w(name))),
+    )
 }
 
 fn open(name: Option<String>) -> u64 {

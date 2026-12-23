@@ -276,6 +276,55 @@ pub fn insert(o: Object) -> u64 {
     HANDLE_BASE + i as u64 * 4
 }
 
+/// Puts `o` at handle `value` when that slot is free (a handle a parent
+/// passes on keeps its value, ADR-0129); false if it is taken.
+pub fn insert_at(value: u64, o: Object) -> Result<(), Object> {
+    let Some(i) = index(value) else { return Err(o) };
+    let h = &mut process::get().handles;
+    if i >= h.len() {
+        if i > 0xffff {
+            return Err(o);
+        }
+        h.resize_with(i + 1, || None);
+    }
+    if h[i].is_some() {
+        return Err(o);
+    }
+    h[i] = Some(o);
+    Ok(())
+}
+
+/// Takes the object out of a handle without closing it (it moves to
+/// another handle).
+pub fn take(handle: u64) -> Option<Object> {
+    let i = index(handle)?;
+    let o = process::get().handles.get_mut(i)?.take();
+    if o.is_some() {
+        process::get().inheritable.retain(|&h| h != handle);
+    }
+    o
+}
+
+/// Marks a handle as inherited by child processes, or not.
+pub fn set_inheritable(handle: u64, on: bool) {
+    let list = &mut process::get().inheritable;
+    list.retain(|&h| h != handle);
+    if on && get(handle).is_some() {
+        list.push(handle);
+    }
+}
+
+/// Whether child processes inherit the handle.
+pub fn inheritable(handle: u64) -> bool {
+    process::get().inheritable.contains(&handle)
+}
+
+/// Every open handle of the files table, lowest first.
+pub fn open_handles() -> alloc::vec::Vec<u64> {
+    let h = &process::get().handles;
+    (0..h.len()).filter(|&i| h[i].is_some()).map(|i| HANDLE_BASE + i as u64 * 4).collect()
+}
+
 fn index(handle: u64) -> Option<usize> {
     let off = handle.checked_sub(HANDLE_BASE)?;
     off.is_multiple_of(4).then_some((off / 4) as usize)
@@ -297,7 +346,11 @@ pub fn file(handle: u64) -> Option<&'static mut OpenFile> {
 pub fn close(handle: u64) -> bool {
     let Some(i) = index(handle) else { return false };
     let Some(slot) = process::get().handles.get_mut(i) else { return false };
-    match slot.take() {
+    let taken = slot.take();
+    if taken.is_some() {
+        process::get().inheritable.retain(|&h| h != handle);
+    }
+    match taken {
         Some(Object::File(f)) => {
             if let Ok(m) = mount(f.mount) {
                 m.close(f.info);
@@ -349,7 +402,11 @@ pub fn open_shared(
         return Err(werr::ACCESS_DENIED);
     }
     let read_only_mount = r.mount != "disk";
-    if read_only_mount && (write || disposition != OPEN_EXISTING && disposition != OPEN_ALWAYS) {
+    let changes = write || disposition != OPEN_EXISTING && disposition != OPEN_ALWAYS;
+    if read_only_mount && changes {
+        return Err(werr::ACCESS_DENIED);
+    }
+    if changes && !may_change(path) {
         return Err(werr::ACCESS_DENIED);
     }
     let m = mount(r.mount)?;
@@ -498,10 +555,23 @@ pub fn stat(path: &str) -> Result<(bool, u64, u32, bool), u32> {
 
 fn writable(path: &str) -> Result<Resolved, u32> {
     let r = resolve(path)?;
-    if r.mount != "disk" || r.path.is_empty() {
+    if r.mount != "disk" || r.path.is_empty() || !may_change(path) {
         return Err(werr::ACCESS_DENIED);
     }
     Ok(r)
+}
+
+/// Whether this process may change the file at `path`: a process below
+/// medium integrity only writes under its user's `AppData\LocalLow`, as
+/// files elsewhere carry the medium label ("no write up", ADR-0131).
+fn may_change(path: &str) -> bool {
+    if !crate::security::below_medium() {
+        return true;
+    }
+    let low = alloc::format!("C:\\Users\\{}\\AppData\\LocalLow", crate::env::user_name());
+    let full = full_path(path).unwrap_or_default();
+    let (f, l) = (full.to_ascii_lowercase(), low.to_ascii_lowercase());
+    f == l || f.strip_prefix(&l).is_some_and(|rest| rest.starts_with('\\'))
 }
 
 /// A path that a program may remove or give another name: not the system

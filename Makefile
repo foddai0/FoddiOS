@@ -43,7 +43,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/usp10.exe build/win/ime.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/usp10.exe build/win/ime.exe build/win/ntquery.exe build/win/sections.exe build/win/jobs.exe build/win/sandbox.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -339,6 +339,26 @@ build/win/dwlayout.exe: userland/win/fixtures/mingw/dwlayout.cpp
 build/win/ime.exe: userland/win/fixtures/mingw/ime.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -limm32 -lole32 -luser32
+
+# ntdll, part 1: the query functions' information classes (ADR-0128).
+build/win/ntquery.exe: userland/win/fixtures/mingw/ntquery.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lntdll
+
+# ntdll, part 2: sections across processes and inherited handles (ADR-0129).
+build/win/sections.exe: userland/win/fixtures/mingw/sections.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lntdll
+
+# Job objects and completion ports (ADR-0130).
+build/win/jobs.exe: userland/win/fixtures/mingw/jobs.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+
+# Tokens, integrity levels, window stations and desktops (ADR-0131).
+build/win/sandbox.exe: userland/win/fixtures/mingw/sandbox.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
 
 # Uniscribe and composed text (ADR-0125).
 build/win/usp10.exe: userland/win/fixtures/mingw/usp10.cpp
@@ -1645,8 +1665,31 @@ test-boot-desktop: test-deps
 	      "ime.exe: ime.exe: keys: SendInput and keybd_event reach WM_CHAR through TranslateMessage" \
 	      "ime.exe: ime.exe: IMM32: a composition of 2 characters gives WM_IME_CHAR and WM_CHAR" \
 	      "ime.exe: ime.exe: All text input checks passed" \
-	      "winrun: ime.exe exited with code 81" || exit 1; \
-	  ! grep -aq "ime.exe: FAILED\|usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "winrun: ime.exe exited with code 81" \
+	      "ntquery.exe: ntquery.exe: process: basic, counters, times, debugging, handles, session, names answered" \
+	      "ntquery.exe: ntquery.exe: thread: basic, start address, last thread, times answered" \
+	      "ntquery.exe: ntquery.exe: system: basic, performance, time, processes, processors, handles, debugger, code integrity answered" \
+	      "ntquery.exe: ntquery.exe: object: basic, type, name, handle flags answered" \
+	      "ntquery.exe: ntquery.exe: All " "winrun: ntquery.exe exited with code 82" \
+	      "sections.exe: sections.exe: sections and handle flags in this process work" \
+	      "sections.exe: sections.exe: the suspended child has a view and a duplicated handle" \
+	      "winrun: 2 inherited handle(s) passed on, 0 of other kinds not yet" "winrun: set up by the parent (4 request(s))" \
+	      "sections.exe: sections.exe: the child read its inherited, mapped and duplicated handles and answered" \
+	      "sections.exe: sections.exe: All section and handle inheritance checks passed" "winrun: sections.exe exited with code 83" \
+	      "jobs.exe: jobs.exe: completion ports work" \
+	      "jobs.exe: jobs.exe: the limited child could not pass its memory limit and ended" \
+	      "jobs.exe: jobs.exe: the active process limit held" \
+	      "jobs.exe: jobs.exe: TerminateJobObject ended the job's child" \
+	      "jobs.exe: jobs.exe: a crash was reported as an abnormal exit" \
+	      "winrun: job closed, 1 process(es) in it ended" \
+	      "jobs.exe: jobs.exe: closing the job ended its child" \
+	      "jobs.exe: jobs.exe: All job object checks passed" "winrun: jobs.exe exited with code 84" \
+	      "sandbox.exe: sandbox.exe: the broker's token and SIDs read as Windows gives them" \
+	      "sandbox.exe: sandbox.exe: a restricted low-integrity token was made" \
+	      "sandbox.exe: sandbox.exe: the window station and a new desktop answer" \
+	      "sandbox.exe: sandbox.exe: the restricted child ran on the new desktop" \
+	      "sandbox.exe: sandbox.exe: All token and desktop checks passed" "winrun: sandbox.exe exited with code 85" || exit 1; \
+	  ! grep -aq "sandbox.exe: FAILED\|jobs.exe: FAILED\|sections.exe: FAILED\|ntquery.exe: FAILED\|ime.exe: FAILED\|usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \

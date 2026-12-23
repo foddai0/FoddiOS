@@ -175,6 +175,18 @@ extern "win64" fn SetStdHandle(which: u32, handle: u64) -> BOOL {
     TRUE
 }
 
+/// Marks `handle` inheritable when the SECURITY_ATTRIBUTES at `sec` ask
+/// for it (`bInheritHandle`), and returns it.
+pub(super) fn inheriting(sec: u64, handle: u64) -> u64 {
+    if sec != 0 && handle != 0 && handle != u64::MAX {
+        // SAFETY: the program passed a SECURITY_ATTRIBUTES (length,
+        // descriptor, then bInheritHandle at offset 16).
+        let inherit = unsafe { ((sec + 16) as *const i32).read_unaligned() };
+        crate::files::set_inheritable(handle, inherit != 0);
+    }
+    handle
+}
+
 pub(super) fn store(out: *mut u32, value: u32) {
     if !out.is_null() {
         // SAFETY: the program passed a pointer to a DWORD.
@@ -549,6 +561,7 @@ const MEM_RESERVE: u32 = 0x2000;
 const MEM_DECOMMIT: u32 = 0x4000;
 const MEM_RELEASE: u32 = 0x8000;
 const ERROR_INVALID_ADDRESS: u32 = 487;
+const ERROR_COMMITMENT_LIMIT: u32 = 1455;
 
 /// Reserves address space, commits pages in it, or both. A chosen address
 /// is only accepted inside a region reserved earlier (to commit there).
@@ -576,6 +589,14 @@ extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) 
     };
     if kind & MEM_COMMIT != 0 {
         let length = if existing { size as u64 + (addr - start) } else { size as u64 };
+        // A job's committed memory limit (ADR-0130); counts the whole
+        // range, even pages that were committed already.
+        if crate::jobs::over_memory(v.committed(), length) {
+            if !existing {
+                v.release(start);
+            }
+            return fail(ERROR_COMMITMENT_LIMIT, 0);
+        }
         if !v.commit(start, length, protect) {
             if !existing {
                 v.release(start);

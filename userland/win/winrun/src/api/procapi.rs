@@ -39,8 +39,125 @@ const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
 exports! {
-    CreatePipe, CreateProcessA, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
-    TerminateProcess,
+    CreatePipe, CreateProcessA, CreateProcessAsUserW, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
+    DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ProcessIdToSessionId,
+    TerminateProcess, UpdateProcThreadAttribute, WTSGetActiveConsoleSessionId,
+}
+
+// ---- Attribute lists (STARTUPINFOEX) ----------------------------------------
+
+// An attribute list is opaque to programs; winrun lays it out as a count
+// of room, a count of entries, then entries of (attribute, value pointer,
+// size), 24 bytes each.
+
+/// `PROC_THREAD_ATTRIBUTE_HANDLE_LIST`.
+const ATTRIBUTE_HANDLE_LIST: u64 = 0x2_0002;
+/// Where `lpAttributeList` is in a STARTUPINFOEX (after the STARTUPINFO).
+const STARTUP_ATTRIBUTES: usize = 104;
+
+extern "win64" fn InitializeProcThreadAttributeList(
+    list: *mut u8,
+    count: u32,
+    _flags: u32,
+    size: *mut usize,
+) -> BOOL {
+    if size.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let need = 8 + 24 * count as usize;
+    // SAFETY: the program passed a SIZE_T for the size.
+    let have = unsafe { size.read_unaligned() };
+    // SAFETY: as above.
+    unsafe { size.write_unaligned(need) };
+    if list.is_null() || have < need {
+        return fail(error::INSUFFICIENT_BUFFER, FALSE);
+    }
+    // SAFETY: the program's buffer holds `need` bytes.
+    unsafe {
+        (list as *mut u32).write_unaligned(count);
+        (list.add(4) as *mut u32).write_unaligned(0);
+    }
+    TRUE
+}
+
+/// Records an attribute. Only the handle list changes what winrun does;
+/// the others (parent process, mitigation policies, ...) are kept and
+/// have no effect.
+extern "win64" fn UpdateProcThreadAttribute(
+    list: *mut u8,
+    _flags: u32,
+    attribute: usize,
+    value: u64,
+    size: usize,
+    _previous: u64,
+    _returned: u64,
+) -> BOOL {
+    if list.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: an attribute list InitializeProcThreadAttributeList made.
+    let (room, used) = unsafe {
+        ((list as *const u32).read_unaligned(), (list.add(4) as *const u32).read_unaligned())
+    };
+    if used >= room {
+        return fail(error::INSUFFICIENT_BUFFER, FALSE);
+    }
+    // SAFETY: entry `used` is inside the list's `room` entries.
+    unsafe {
+        let e = list.add(8 + 24 * used as usize) as *mut u64;
+        e.write_unaligned(attribute as u64);
+        e.add(1).write_unaligned(value);
+        e.add(2).write_unaligned(size as u64);
+        (list.add(4) as *mut u32).write_unaligned(used + 1);
+    }
+    TRUE
+}
+
+extern "win64" fn DeleteProcThreadAttributeList(_list: *mut u8) {}
+
+/// The handles of a handle list attribute, when the STARTUPINFOEX has one.
+fn handle_list(flags: u32, startup: *const u8) -> Option<Vec<u64>> {
+    if flags & EXTENDED_STARTUPINFO_PRESENT == 0 || startup.is_null() {
+        return None;
+    }
+    // SAFETY: with EXTENDED_STARTUPINFO_PRESENT, a STARTUPINFOEX.
+    let list = unsafe { (startup.add(STARTUP_ATTRIBUTES) as *const u64).read_unaligned() };
+    if list == 0 {
+        return None;
+    }
+    let list = list as *const u8;
+    // SAFETY: an attribute list InitializeProcThreadAttributeList made.
+    let used = unsafe { (list.add(4) as *const u32).read_unaligned() };
+    for i in 0..used as usize {
+        // SAFETY: entry `i` is one UpdateProcThreadAttribute wrote.
+        let (attribute, value, size) = unsafe {
+            let e = list.add(8 + 24 * i) as *const u64;
+            (e.read_unaligned(), e.add(1).read_unaligned(), e.add(2).read_unaligned())
+        };
+        if attribute == ATTRIBUTE_HANDLE_LIST && value != 0 {
+            let n = size as usize / 8;
+            // SAFETY: the program's array of `n` handles.
+            let handles = unsafe { core::slice::from_raw_parts(value as *const u64, n) };
+            return Some(handles.to_vec());
+        }
+    }
+    None
+}
+
+/// Every Windows program runs in the signed-in user's session, 1 (as
+/// `NtQueryInformationProcess` reports it).
+const SESSION_ID: u32 = 1;
+
+extern "win64" fn ProcessIdToSessionId(_pid: u32, session: *mut u32) -> BOOL {
+    if session.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    store(session, SESSION_ID);
+    TRUE
+}
+
+extern "win64" fn WTSGetActiveConsoleSessionId() -> u32 {
+    SESSION_ID
 }
 
 /// The longest command line Windows accepts (in characters).
@@ -135,6 +252,12 @@ fn launch(
     if let Some(t) = &startup.title {
         part(&alloc::format!("title={t}"));
     }
+    if let Some(d) = &startup.desktop {
+        part(&alloc::format!("desktop={d}"));
+    }
+    if let Some(t) = &startup.token {
+        part(&alloc::format!("token={t}"));
+    }
     for (i, h) in std.iter().enumerate() {
         if let Some(Object::File(f)) = h.and_then(files::get) {
             let (r, w) = (f.can_read as u8, f.can_write as u8);
@@ -169,6 +292,12 @@ fn launch(
     if let Some(cap) = audio {
         grants.push(Grant::only(cap, rights::SEND | rights::GRANT));
     }
+    // The set-up channel (bit 60), after sound: the child waits there for
+    // the handles it inherits and the parent's go (ADR-0129).
+    let control = crate::control::endpoint();
+    if let Some(ep) = control {
+        grants.push(Grant::only(ep, rights::RECV));
+    }
     // Standard handles that are pipes: capabilities 2, 3... and two bits
     // each in start argument 3 (see `adopt_std_handles`).
     let mut passed = alloc::vec::Vec::new();
@@ -191,11 +320,17 @@ fn launch(
     if audio.is_some() {
         bits |= crate::AUDIO_FLAG;
     }
+    if control.is_some() {
+        bits |= crate::control::CONTROL_FLAG;
+    }
     let result = process::spawn("winrun", &grants, [block.len() as u64, lang, 0, bits]);
     let _ = ipc::cap_close(mem);
     let child = match result {
         Ok(c) => c,
         Err(_) => {
+            if let Some(ep) = control {
+                let _ = ipc::cap_close(ep);
+            }
             for h in passed {
                 if let Some(Object::Pipe(end)) = files::get(h) {
                     end.undo_pass_on();
@@ -204,18 +339,25 @@ fn launch(
             return Err(error::NOT_ENOUGH_MEMORY);
         }
     };
-    Ok((child, process::pid(child) as u32))
+    let pid = process::pid(child) as u32;
+    if let Some(ep) = control {
+        crate::control::started(pid, ep);
+    }
+    Ok((child, pid))
 }
 
 /// The largest launch block a child reads (see `main::MAX_LAUNCH`).
 const MAX_LAUNCH: u64 = 128 << 10;
 
 /// `CreateProcess` flags.
+const CREATE_SUSPENDED: u32 = 0x4;
+const EXTENDED_STARTUPINFO_PRESENT: u32 = 0x8_0000;
 const DETACHED_PROCESS: u32 = 0x8;
 const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
 
 /// Offsets in `STARTUPINFOA/W`.
+const STARTUP_DESKTOP: usize = 16;
 const STARTUP_TITLE: usize = 24;
 const STARTUP_SHOW: usize = 64;
 
@@ -229,7 +371,7 @@ pub(crate) fn create_process(
     flags: u32,
     environment: Option<Vec<String>>,
     startup: *const u8,
-    title: Option<String>,
+    strings: Startup,
     info: *mut ProcessInformation,
 ) -> BOOL {
     let line = match (&command_line, &application) {
@@ -263,7 +405,9 @@ pub(crate) fn create_process(
             *s = None;
         }
     }
-    let mut startup_data = Startup { title, ..Startup::default() };
+    // A child gets its parent's token unless it is given one.
+    let token = strings.token.clone().or_else(crate::security::inherited);
+    let mut startup_data = Startup { token, ..strings };
     if !startup.is_null() {
         // SAFETY: a STARTUPINFO from the program.
         unsafe {
@@ -300,6 +444,14 @@ pub(crate) fn create_process(
         Ok(c) => c,
         Err(e) => return fail(e, FALSE),
     };
+    // Inherited handles, then the go unless the child starts suspended.
+    if inherit != 0 {
+        let list = handle_list(flags, startup);
+        crate::control::pass_inherited(pid, list.as_deref());
+    }
+    if flags & CREATE_SUSPENDED == 0 {
+        crate::control::resume(pid);
+    }
     let object = Arc::new(Waitable::new(Kind::Process { process: child, pid, code: None }));
     // The thread handle stands for the main thread: waiting on it waits
     // for the process.
@@ -512,14 +664,17 @@ extern "win64" fn CreateProcessA(
     let (a, l, c) = (narrow(application), narrow(command_line), narrow(cwd));
     let env = environment_block(environment, flags);
     // SAFETY: null or a STARTUPINFOA.
-    let title = (!startup_info.is_null())
-        .then(|| {
-            narrow(unsafe {
-                (startup_info.add(STARTUP_TITLE) as *const *const u8).read_unaligned()
-            })
-        })
-        .flatten();
-    create_process(a, l, c, inherit_handles, flags, env, startup_info, title, info)
+    let string = |at: usize| {
+        (!startup_info.is_null())
+            .then(|| narrow(unsafe { (startup_info.add(at) as *const *const u8).read_unaligned() }))
+            .flatten()
+    };
+    let strings = Startup {
+        title: string(STARTUP_TITLE),
+        desktop: string(STARTUP_DESKTOP),
+        ..Startup::default()
+    };
+    create_process(a, l, c, inherit_handles, flags, env, startup_info, strings, info)
 }
 
 /// The `lpEnvironment` block: UTF-16 with `CREATE_UNICODE_ENVIRONMENT`,
@@ -550,13 +705,53 @@ extern "win64" fn CreateProcessW(
 ) -> BOOL {
     let (a, l, c) = (wide(application), wide(command_line), wide(cwd));
     let env = environment_block(environment, flags);
+    create_process(
+        a,
+        l,
+        c,
+        inherit_handles,
+        flags,
+        env,
+        startup_info,
+        wide_strings(startup_info),
+        info,
+    )
+}
+
+/// The title and desktop of a STARTUPINFOW.
+fn wide_strings(startup_info: *const u8) -> Startup {
     // SAFETY: null or a STARTUPINFOW.
-    let title = (!startup_info.is_null())
-        .then(|| {
-            wide(unsafe { (startup_info.add(STARTUP_TITLE) as *const *const u16).read_unaligned() })
-        })
-        .flatten();
-    create_process(a, l, c, inherit_handles, flags, env, startup_info, title, info)
+    let string = |at: usize| {
+        (!startup_info.is_null())
+            .then(|| wide(unsafe { (startup_info.add(at) as *const *const u16).read_unaligned() }))
+            .flatten()
+    };
+    Startup { title: string(STARTUP_TITLE), desktop: string(STARTUP_DESKTOP), ..Startup::default() }
+}
+
+/// `CreateProcessAsUser`: `CreateProcess` with the token the child gets
+/// (ADR-0131).
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn CreateProcessAsUserW(
+    token: u64,
+    application: *const u16,
+    command_line: *mut u16,
+    _process_attributes: u64,
+    _thread_attributes: u64,
+    inherit_handles: BOOL,
+    flags: u32,
+    environment: u64,
+    cwd: *const u16,
+    startup_info: *const u8,
+    info: *mut ProcessInformation,
+) -> BOOL {
+    let Some(encoded) = super::advsec::for_child(token) else {
+        return fail(error::INVALID_HANDLE, FALSE);
+    };
+    let (a, l, c) = (wide(application), wide(command_line), wide(cwd));
+    let env = environment_block(environment, flags);
+    let strings = Startup { token: Some(encoded), ..wide_strings(startup_info) };
+    create_process(a, l, c, inherit_handles, flags, env, startup_info, strings, info)
 }
 
 fn process_object(handle: u64) -> Option<Arc<Waitable>> {

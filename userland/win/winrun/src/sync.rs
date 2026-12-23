@@ -1,5 +1,6 @@
 //! Objects a thread can wait for: events, mutexes, semaphores, threads and
-//! processes.
+//! processes; and the job objects and I/O completion ports that live with
+//! them (`jobs`).
 //!
 //! All of them change only under the winrun lock. A waiting thread checks
 //! its objects, and if none is ready sleeps (without the lock) on one
@@ -51,6 +52,19 @@ pub enum Kind {
         id: u64,
         kind: u64,
     },
+    /// A job object (`jobs`). Never signaled: winrun has no end-of-job
+    /// time limit, the only thing that signals one.
+    Job(alloc::boxed::Box<crate::jobs::Job>),
+    /// An I/O completion port: its packets, oldest first. Taken with
+    /// `wait_port`, not by the wait functions.
+    Port(alloc::collections::VecDeque<crate::jobs::Packet>),
+    /// An access token (`security`).
+    Token(alloc::boxed::Box<crate::security::Token>),
+    /// A window station or a desktop (`api::winsta`), by name.
+    Station {
+        name: alloc::string::String,
+        desktop: bool,
+    },
 }
 
 /// How often a wait that includes a running process looks again.
@@ -67,7 +81,7 @@ unsafe impl Send for Waitable {}
 static CHANGES: AtomicU32 = AtomicU32::new(0);
 
 /// Something became ready: wakes every waiting thread to look again.
-fn changed() {
+pub fn changed() {
     CHANGES.fetch_add(1, Ordering::Release);
     syscall::futex_wake(CHANGES.as_ptr(), u64::MAX);
 }
@@ -131,7 +145,12 @@ impl Waitable {
             Kind::Semaphore { count, .. } => *count > 0,
             Kind::Thread { ended, .. } => *ended,
             // Asked of the server, in `wait`.
-            Kind::Process { .. } | Kind::Named { .. } => false,
+            Kind::Process { .. }
+            | Kind::Named { .. }
+            | Kind::Job(_)
+            | Kind::Port(_)
+            | Kind::Token(_)
+            | Kind::Station { .. } => false,
         }
     }
 
@@ -150,7 +169,13 @@ impl Waitable {
                 return core::mem::take(abandoned);
             }
             Kind::Semaphore { count, .. } => *count -= 1,
-            Kind::Thread { .. } | Kind::Process { .. } | Kind::Named { .. } => {}
+            Kind::Thread { .. }
+            | Kind::Process { .. }
+            | Kind::Named { .. }
+            | Kind::Job(_)
+            | Kind::Port(_)
+            | Kind::Token(_)
+            | Kind::Station { .. } => {}
         }
         false
     }
@@ -216,6 +241,7 @@ impl Drop for Waitable {
                 let _ = ipc::cap_close(*process);
             }
             Kind::Named { id, .. } => crate::named::close(*id),
+            Kind::Job(job) => job.closed(),
             _ => {}
         }
     }
@@ -323,6 +349,34 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<Wok
             poll = (poll * 2).min(NAMED_POLL_MAX_MS);
             l
         };
+        let seen = CHANGES.load(Ordering::Acquire);
+        threads::call_out(|| syscall::futex_wait(CHANGES.as_ptr(), seen, left));
+    }
+}
+
+/// Takes the oldest packet of completion port `port`, waiting at most
+/// `timeout_ms` milliseconds for one. Job objects post their events from
+/// here (`jobs::poll`): their processes end without waking anybody, so
+/// while a job has running processes the wait looks again every
+/// `PROCESS_POLL_MS` milliseconds. Called with the winrun lock held.
+pub fn wait_port(port: &Waitable, timeout_ms: u32) -> Option<crate::jobs::Packet> {
+    let start = syscall::uptime_ms();
+    loop {
+        crate::jobs::poll();
+        let Kind::Port(packets) = port.kind() else { return None };
+        if let Some(p) = packets.pop_front() {
+            return Some(p);
+        }
+        let left = if timeout_ms == INFINITE {
+            syscall::FOREVER
+        } else {
+            let passed = syscall::uptime_ms() - start;
+            if passed >= timeout_ms as u64 {
+                return None;
+            }
+            timeout_ms as u64 - passed
+        };
+        let left = if crate::jobs::watching() { left.min(PROCESS_POLL_MS) } else { left };
         let seen = CHANGES.load(Ordering::Acquire);
         threads::call_out(|| syscall::futex_wait(CHANGES.as_ptr(), seen, left));
     }

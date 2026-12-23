@@ -136,24 +136,24 @@ extern "win64" fn CreateFileA(
     path: *const u8,
     access: u32,
     share: u32,
-    _sec: u64,
+    sec: u64,
     disp: u32,
     flags: u32,
     _template: u64,
 ) -> u64 {
-    open(a(path), access, share, disp, flags)
+    super::kernel32::inheriting(sec, open(a(path), access, share, disp, flags))
 }
 
 pub(super) extern "win64" fn CreateFileW(
     path: *const u16,
     access: u32,
     share: u32,
-    _sec: u64,
+    sec: u64,
     disp: u32,
     flags: u32,
     _template: u64,
 ) -> u64 {
-    open(w(path), access, share, disp, flags)
+    super::kernel32::inheriting(sec, open(w(path), access, share, disp, flags))
 }
 
 pub(super) extern "win64" fn ReadFile(
