@@ -161,7 +161,8 @@ impl State {
         let at = now();
         let date = (at.year, at.month, at.day);
         if date != self.day_date {
-            // The lines of the day before go to its own file, all of them.
+            // The lines of the day before go to its own file, all of them
+            // (to the new day's file if the disk cannot be written now).
             while self.flush() {}
         }
         self.day_date = date;

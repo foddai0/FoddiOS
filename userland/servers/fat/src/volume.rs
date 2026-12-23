@@ -1,7 +1,8 @@
 //! The FAT32 volume: boot sector, allocation table and clusters.
 //!
-//! Every change goes straight to the disk (write-through): a FAT entry is
-//! written to every copy of the table as soon as it changes, so a crash
+//! Every change goes straight to the disk (write-through): FAT entries are
+//! written to every copy of the table before the operation goes on (the
+//! ones of one sector that change together are written once), so a crash
 //! can lose at most the operation in progress.
 
 use libfoddi::fs::{self, BUF_SIZE, SECTOR};

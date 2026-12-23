@@ -13,7 +13,7 @@ self-repair and the security center (A2–A4) all start from it.
 
 ## Decision
 - **The kernel keeps its log in a ring.** Every byte written to the serial port, the kernel's own
-  lines and every program's `debug_write`, also goes into a 64 KiB ring inside the serial driver's
+  lines and every program's `debug_write`, also goes into a 256 KiB ring inside the serial driver's
   lock. Positions count bytes since boot, so a reader knows when it fell behind and how much it
   lost. A new system call, `log_read` (52), copies from a position; it needs the system control
   capability, because the log shows what every program does.
@@ -35,7 +35,7 @@ self-repair and the security center (A2–A4) all start from it.
     the previous mark and prints them (`eventd: previous boot recorded 0 critical, 7 errors, 3
     warnings`), so the next layer (A2) and the user can see that the last session went wrong.
   Until the disk can be reached, lines wait in memory (64 KiB; the ring itself keeps the first
-  64 KiB of a boot). eventd prints `eventd: recorded error from <source>: <text>` for errors and
+  256 KiB of a boot). eventd prints `eventd: recorded error from <source>: <text>` for errors and
   critical events and never classifies its own lines, so it cannot feed itself. The events are
   written before the day file, and the day file in parts of 16 KiB: on a slow disk a long log
   must not hold the errors back.
