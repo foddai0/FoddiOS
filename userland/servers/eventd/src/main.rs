@@ -105,6 +105,10 @@ struct State {
     line_len: usize,
     /// Events seen in this boot, by severity.
     counts: [u32; 5],
+    /// The sources of the errors in `events` not yet on the disk, one a
+    /// line: once written, eventd says so (the boot tests wait for it
+    /// before they stop the machine and read the journal).
+    unsaved: Pending,
 }
 
 static mut STATE: State = State {
@@ -117,6 +121,7 @@ static mut STATE: State = State {
     line: [0; LINE_MAX],
     line_len: 0,
     counts: [0; 5],
+    unsaved: Pending::new(),
 };
 
 fn now() -> Stamp {
@@ -167,6 +172,7 @@ impl State {
         let _ = foddi_events::write_event(&mut self.events, at, &e);
         if e.severity >= Severity::Error {
             report(&e);
+            let _ = writeln!(self.unsaved, "{}", e.source);
         }
     }
 
@@ -207,6 +213,11 @@ impl State {
         }
         if self.events.len > 0 && append(disk, EVENTS, self.events.bytes()).is_ok() {
             self.events.len = 0;
+            let sources = core::str::from_utf8(self.unsaved.bytes()).unwrap_or("");
+            for source in sources.lines() {
+                println!("eventd: saved the error from {source}");
+            }
+            self.unsaved.len = 0;
         }
         if self.security.len > 0 && append(disk, SECURITY, self.security.bytes()).is_ok() {
             self.security.len = 0;
