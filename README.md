@@ -266,7 +266,8 @@ bytes) are sent to Anthropic, a US company, also when you chose another agent
 for the chat, with your API key, under your
 agreement with Anthropic and its privacy policy. They can hold personal data
 of the person who wrote the message and of others: do not send messages you
-may not share, such as confidential ones from work. The permission of a
+may not share, such as confidential ones from work. "Ask Claude"
+is not offered for messages of Microsoft accounts. The permission of a
 Microsoft account is withdrawn as for Calendar.
 If you download a model in the Local models app, FoddiOS fetches it from the
 publisher's repository on Hugging Face (huggingface.co, a US company, and its

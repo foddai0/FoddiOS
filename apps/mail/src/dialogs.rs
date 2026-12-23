@@ -356,7 +356,12 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let inner = w - 2 * PAD;
     let how = p.tr("mail.code.how");
     let kept = p.tr(if app.secrets.lasting() { "mail.code.kept" } else { "mail.code.not_kept" });
-    let company = alloc::format!("{}\n{kept}", p.tr("mail.code.company"));
+    let company = alloc::format!(
+        "{}\n{kept}\n{}\n{}",
+        p.tr("mail.code.company"),
+        p.tr("mail.code.privacy"),
+        p.tr("mail.code.terms")
+    );
     let company = company.as_str();
     let h = height(p, how, inner)
         + 12

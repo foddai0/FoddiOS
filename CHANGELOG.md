@@ -42,6 +42,10 @@ release moves it under its version when `develop` is merged into `main`.
   Whisper-type encoder-decoder on the CPU with greedy decoding, written
   from the paper; the host tests check it against an independent Python
   reference on tiny random models (`tools/speech/mktiny.py`).
+- Mail does not offer "Make an event" with Claude for messages of Microsoft
+  accounts, until it is clear that Microsoft's terms allow it; invitations
+  still open in Calendar. The Microsoft sign-in dialogs of Mail and Calendar
+  name the privacy notice and the terms of use.
 - Mail tells about new messages on the desktop, if you say yes when it asks
   (ADR-0093): who wrote and the subject, and a click opens the message. It
   looks every 5 minutes, also while Mail is closed; while the screen is

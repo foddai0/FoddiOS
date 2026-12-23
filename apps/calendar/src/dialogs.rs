@@ -587,7 +587,12 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let how = p.tr("calendar.code.how");
     let kept =
         p.tr(if app.secrets.lasting() { "calendar.code.kept" } else { "calendar.code.not_kept" });
-    let company = alloc::format!("{}\n{kept}", p.tr("calendar.code.company"));
+    let company = alloc::format!(
+        "{}\n{kept}\n{}\n{}",
+        p.tr("calendar.code.company"),
+        p.tr("calendar.code.privacy"),
+        p.tr("calendar.code.terms")
+    );
     let company = company.as_str();
     let h = 2 * PAD
         + 36

@@ -62,7 +62,8 @@ Checked on the services' own pages on 2026-12-21:
   chat (ADR-0064). What comes back only
   fills the form of a new event in Calendar, which the user checks and
   saves. A message that tries to give orders can at worst fill the form with
-  nonsense.
+  nonsense. The question is not offered for messages of Microsoft accounts
+  until it is clear that Microsoft's API terms allow passing them on.
 - **From Mail to Calendar**: Mail leaves `FoddiOS/calendar/incoming.ics` and
   asks the shell to open Calendar, with a badge that can open nothing else;
   Calendar reads the file once and deletes it. FoddiOS does not answer the

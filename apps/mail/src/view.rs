@@ -556,7 +556,7 @@ impl Painter<'_, '_> {
         let label = self.tr("mail.to_event");
         let w = ui::button_width(&f.medium14, label) + 22;
         let b = Rect::new(r.right() - 16 - w, y - 1, w, 36);
-        if b.x > x {
+        if b.x > x && self.app.may_ask_claude() {
             let t = Target::ToEvent;
             ui::button(self.c, &f.medium14, b, "", ButtonKind::Secondary, self.state(t));
             icon::draw(self.c, icons::SPARKLES, b.x + 14, b.y + 10, 16, color::primary());
