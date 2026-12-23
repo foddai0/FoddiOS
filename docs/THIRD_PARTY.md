@@ -16,6 +16,8 @@ FoddiOS code is written from scratch. The following third-party components are u
 | [Cacophony](https://github.com/haskell-cryptography/cacophony) test vectors | One `Noise_XX_25519_ChaChaPoly_SHA256` vector, copied as hex strings into `libc/talk/src/test_vectors.rs`, used only by the host tests of `libc/talk/src/noise.rs` (test code only, not in the images) | Public domain (Unlicense) |
 | [hostapd](https://w1.fi/hostapd/) `src/common/common_module_tests.c` | The SAE test values of IEEE 802.11-2020 annex J.10, read from this file and written as hex strings in the tests of `libc/wifi/src/sae.rs` (test code only, not in the images); no hostapd code is used | BSD-3-Clause (Copyright (c) 2014-2019, Jouni Malinen), text in `assets/licenses/hostapd.txt` |
 
+Whisper models and tokenizer ([OpenAI](https://github.com/openai/whisper), MIT, Copyright (c) 2022 OpenAI): `libc/speech` reads converted checkpoints and `tools/speech/convert-whisper.py` reads the user's own downloaded checkpoints and tokenizer files (ADR-0109); no Whisper code, weights or vocabulary are stored in the repository or the images. Whisper is a model of OpenAI; FoddiOS is not affiliated with OpenAI.
+
 The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the ggml weight formats defined by the ggml/llama.cpp project (MIT). It contains no code from that project.
 
 `libc/mcp` (ADR-0101) implements the Model Context Protocol from its public specification (Apache-2.0). It contains no code from that project.

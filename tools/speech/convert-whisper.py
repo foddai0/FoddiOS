@@ -133,7 +133,8 @@ def main():
         raise SystemExit(f"vocabulary {len(toks)} != {dims['n_vocab']}")
     sot = eot + 1
     meta = [("general.architecture", "whisper"), ("general.name", os.path.basename(ckpt)),
-            ("general.license", "MIT")]
+            ("general.author", "OpenAI"), ("general.license", "MIT"),
+            ("general.license.name", "MIT License, Copyright (c) 2022 OpenAI")]
     for k in ("n_mels", "n_audio_ctx", "n_audio_state", "n_audio_head", "n_audio_layer",
               "n_text_ctx", "n_text_state", "n_text_head", "n_text_layer", "n_vocab"):
         meta.append((f"whisper.{k}", int(dims[k])))

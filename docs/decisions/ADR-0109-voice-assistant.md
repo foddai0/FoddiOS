@@ -48,6 +48,13 @@ Facts that shape the decision (checked on 2026-12-23):
   to speech run locally. What reaches the AI service is the transcript,
   exactly as if the user had typed it. Audio is never written to disk and
   never sent anywhere. No second account or key is needed.
+- **Transcripts are sent like typed text.** They go to the AI service
+  under the same first-use notice and the provider's terms and privacy
+  policy as typed requests. The voice switch in Settings says so: what the
+  user says after the assistant starts listening is turned into text and
+  sent to the AI service, and other voices in the room may be included.
+  The bubble and the side panel show the transcript while it is sent, and
+  the hands-free follow-up listening can be turned off in Settings.
 - **A new service, `voiced`,** owns the voice pipeline. It is the only
   program that opens the microphone for the assistant, under its own badge
   and the same yes-once permission as any program (ADR-0090), so the red
@@ -65,14 +72,30 @@ Facts that shape the decision (checked on 2026-12-23):
   app offers them like the language models (the "base" size first, about
   74 M parameters; "small", about 244 M, on machines with enough memory),
   with the licence shown and the SHA-256 checked. Italian and English,
-  following the system language.
+  following the system language. FoddiOS has no Python, so the device
+  cannot convert OpenAI's checkpoints itself: the Models app downloads
+  files converted with `tools/speech/convert-whisper.py`, from a source
+  decided in step 1. Each catalog entry records the source, the licence
+  (MIT, Copyright (c) 2022 OpenAI), the date it was checked and the
+  SHA-256; the MIT notice is shown with the licence and kept next to the
+  file, and is also written into the file's metadata. If FoddiOS hosts
+  converted files itself, the MIT notice is published with them. Entries
+  are named factually, e.g. "Whisper base (OpenAI, MIT)"; no FoddiOS
+  component or app is named "Whisper". Wherever the voice feature is
+  described, the text says that Whisper is a model of OpenAI and FoddiOS
+  is not affiliated with OpenAI.
 - **Text to speech: chosen in step 2, after legal review of the weights.**
   The engine is our own; the voice model must be openly licensed for
   commercial use, have an Italian and an English voice, and come with a
-  clear account of its training data. The first candidate is an
-  Apache-2.0 model with Italian voices whose model card says part of its
-  training audio was synthesised with closed commercial voices; the legal
-  reviewer decides whether that is acceptable before we use it. Until a
+  clear account of its training data. The first candidate is
+  Kokoro-82M (Apache-2.0), whose model card says part of its training
+  audio was synthesised with closed commercial voices and part comes from
+  two CC BY data sets. Before step 2 this ADR records: whether that
+  training data is acceptable (an open question for a lawyer; until it is
+  answered the most conservative choice applies and Kokoro is not
+  shipped), how the CC BY attributions travel with the voice, that
+  Italian voices exist (checked in its voice list), and that its GPL
+  espeak-ng fallback is not used. Until a
   voice is chosen, answers are shown and not spoken. Pronunciation: Italian
   from our own spelling rules (Italian spelling is regular); English from
   a permissively licensed lexicon chosen in that step. No GPL
@@ -82,8 +105,13 @@ Facts that shape the decision (checked on 2026-12-23):
   and a small convolutional network, a few hundred kilobytes, trained by
   us. Training data: recordings made for the purpose with consent, speech
   synthesised by our own voice engine, and public-domain (CC0) speech for
-  the negative examples; the data set and its sources are listed in the
-  repository. While armed, `voiced` keeps only the last two seconds of
+  the negative examples; the list of sources is in the repository. Raw
+  recordings of people are never committed, only the trained detector
+  and that list. Contributors are adults who give written consent naming
+  the purpose and whether the recording is published; the consent records
+  are kept outside the repository. No recordings of children. CC0 sets
+  such as Common Voice are used under their terms, including the rule not
+  to try to identify speakers. While armed, `voiced` keeps only the last two seconds of
   sound in memory and runs the detector; nothing else happens with the
   sound until the word is heard. Settings explains this when the switch
   is turned on, and the red sign stays on while it is armed.
@@ -150,8 +178,8 @@ Facts that shape the decision (checked on 2026-12-23):
    bubble, the Foddi button, `voiced` with capture and the engine (base
    model), the converter from the published weights to GGUF, typed
    fallback. Test:
-   in test mode `voiced` reads a recorded WAV of "apri File" from the
-   initrd instead of the microphone; Files must open, and the host checks
+   in test mode `voiced` reads a WAV of "apri File" (synthetic, never a
+   recording of another person) from the initrd instead of the microphone; Files must open, and the host checks
    the transcript against the reference implementation's tokens.
 2. **Spoken answers.** Text to speech after the legal review; test: the
    samples spoken for a fixed sentence match a reference within a bound.
@@ -159,7 +187,9 @@ Facts that shape the decision (checked on 2026-12-23):
    test: a recording with the phrase in noise wakes the assistant, one
    without it does not.
 4. **Polish.** Barge-in, echo cancellation, the English voice, the wake
-   word on the lock screen (off by default).
+   word on the lock screen (off by default; there only questions and
+   actions that read no private data and change no files are allowed,
+   anything else needs the user to unlock).
 
 ## Alternatives
 - **A cloud speech service** (speech to text and voice from another
