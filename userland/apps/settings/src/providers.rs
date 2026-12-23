@@ -770,7 +770,8 @@ impl Settings<'_> {
             card.x + 20,
             card.y + 50,
             card.w - 40,
-            18,
+            // The longest notice (Moonshot) is 17 lines, all of them shown.
+            17,
             text.as_str(),
             color::foreground(),
         );

@@ -6,7 +6,7 @@ says what it may ask; everything else is refused with `EPERM` and logged.
 | Badge | Who | May ask |
 |---|---|---|
 | 0 | the shell | status, sign-in, set, change, remove, recover |
-| 1 | Settings | status, set, change, remove |
+| 1 | Settings | status, set, change, remove, encryption of the files |
 | 2, 3 | `claude-d`, `backupd` | the device key, watch |
 | bit 62 and a hash of the program's name | an app or service (`auth::app_badge("mail")`) | its own secrets, watch |
 
@@ -17,13 +17,14 @@ second, which follows it. The reply's label is 0 or a negative error code.
 
 | Label | Name | Parts | Reply |
 |---|---|---|---|
-| 1 | `AUTH_STATUS` | – | `data[0]` bit 0 there is a password, bit 1 the device key is open; `data[1]` how long sign-in is still paused (ms); `data[2]` 1 when there is a disk to keep a password on |
+| 1 | `AUTH_STATUS` | – | `data[0]` bit 0 there is a password, bit 1 the device key is open; `data[1]` how long sign-in is still paused (ms); `data[2]` 1 when there is a disk to keep a password on; `data[3]` 1 when the user's files are encrypted (known after the sign-in) |
 | 2 | `AUTH_SIGN_IN` | password | `EACCES` wrong (`data[1]` the pause it brought, ms), `EBUSY` paused (`data[1]`) |
 | 3 | `AUTH_SET` | password there is (empty without one), new password | the new recovery code, `data[1]` its length |
 | 4 | `AUTH_REMOVE` | password | |
 | 5 | `AUTH_RECOVER` | recovery code, new password | the new recovery code; also signs in |
 | 6 | `AUTH_KEY` | – | `data[0..4]` the device key; `EAGAIN` before the first sign-in |
 | 7 | `AUTH_WATCH` | `cap` a notification, `data[0]` bits | signals the bits at the sign-in that opens the device key; `data[0]` 1 if it is open already. One for each badge |
+| 8 | `AUTH_ENCRYPT_FILES` | `data[0]` 1 on, 0 off; no object | `ENOENT` on without a password, `EAGAIN` before the sign-in, `EACCES` when the files' key does not open (ADR-0112) |
 | 16 | `SECRET_PUT` | name (at most 64 bytes), value (at most 8 KiB) | `ENOSPC` past 32 secrets |
 | 17 | `SECRET_GET` | name | the value, `data[1]` its length; `ENOENT` |
 | 18 | `SECRET_DELETE` | name | `ENOENT` |
@@ -42,6 +43,10 @@ All in `FoddiOS/` on the disk; numbers are little endian.
   32-bit numbers, then two copies of the key, the password's and the
   recovery code's: salt (16 bytes), sealed key (32), tag (16). The header
   and which copy it is are authenticated.
+- `user-keys.copy`: a second copy, used when the first is damaged.
+- `files-key` and `files-key.copy`: the key of the encrypted files
+  (ADR-0112): `FFK1`, nonce (12), the sealed key (32) and switch (1, 1 for
+  on), tag (16).
 - `secrets/<16 hex digits>.bin`: `FVS1`, then for each secret the length of
   the name (1 byte) and of the value (2 bytes), nonce (12), the sealed name
   and value, tag (16).

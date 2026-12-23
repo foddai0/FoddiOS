@@ -168,6 +168,18 @@ pub const ACTION_BACKUP_STATUS: u64 = 16;
 /// Had a model on this computer do a piece of work (first path: the file
 /// it worked on, if any).
 pub const ACTION_LOCAL_MODEL: u64 = 17;
+/// Play music (first text: the name asked for, if any; ADR-0110).
+pub const ACTION_PLAY_MUSIC: u64 = 18;
+/// Pause, resume, stop or change the song (first text: which).
+pub const ACTION_MUSIC_CONTROL: u64 = 19;
+/// List playlists, artists or songs.
+pub const ACTION_LIST_MUSIC: u64 = 20;
+
+/// Actions whose names stay out of the system's journal: what somebody
+/// listens to is theirs (ADR-0110).
+pub fn private_action(action: u64) -> bool {
+    matches!(action, ACTION_PLAY_MUSIC | ACTION_LIST_MUSIC)
+}
 
 /// The text in the system's catalog that asks the user about an action:
 /// `{}` stands for its first path, a second `{}` for the other one.
@@ -181,6 +193,8 @@ pub fn confirm_key(action: u64) -> &'static str {
         ACTION_OPEN_APP => "claude.confirm.open_app",
         ACTION_FOCUS => "claude.confirm.focus",
         ACTION_NAME_DEVICE => "claude.confirm.name_device",
+        ACTION_PLAY_MUSIC => "claude.confirm.play_music",
+        ACTION_MUSIC_CONTROL => "claude.confirm.music_control",
         _ => "claude.confirm.other",
     }
 }

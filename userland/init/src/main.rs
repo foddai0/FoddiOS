@@ -232,6 +232,14 @@ fn main() -> i32 {
     let audio_plain =
         ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
 
+    // The music player's service (ADR-0110), under its own audiod badge.
+    let musicd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let musicd_audio =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
+    let musicd_claude =
+        ipc::cap_mint(musicd_ep, rights::SEND | rights::GRANT, libfoddi::music::BADGE_CLAUDE)
+            .expect("init: mint");
+
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
     let nic_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -301,6 +309,9 @@ fn main() -> i32 {
     let authd_claude =
         ipc::cap_mint(authd_ep, rights::SEND | rights::GRANT, libfoddi::auth::BADGE_CLAUDE)
             .expect("init: mint");
+    // authd hands the key of the encrypted files to the server of /disk.
+    let authd_fat =
+        ipc::cap_mint(fat_ep, rights::SEND | rights::GRANT, fs::KEYS_BADGE).expect("init: mint");
     // vmmd's endpoint: the Virtual machines app (through the shell) lists,
     // creates, starts and stops machines.
     let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -667,7 +678,11 @@ fn main() -> i32 {
         // The user's password and the key it protects (ADR-0096).
         Service::new(
             "authd",
-            &[Grant::only(authd_ep, rights::RECV), Grant::only(vfs_ep, rights::SEND)],
+            &[
+                Grant::only(authd_ep, rights::RECV),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(authd_fat, rights::SEND),
+            ],
             [0; 4],
             true,
         ),
@@ -707,6 +722,7 @@ fn main() -> i32 {
                 Grant::only(llmd_claude, rights::SEND),
                 Grant::only(authd_claude, rights::SEND),
                 Grant::only(consent_asker, rights::SEND),
+                Grant::only(musicd_claude, rights::SEND),
             ],
             [0; 4],
             false,
@@ -904,6 +920,8 @@ fn main() -> i32 {
                 // Containers, unbadged: the shell mints a badge for each
                 // Terminal (ADR-0056).
                 Grant::only(containersd_ep, rights::SEND | rights::GRANT),
+                // The music player next to the taskbar.
+                Grant::only(musicd_ep, rights::SEND),
             ],
             [slot, 0, 0, 0],
             true,
@@ -944,6 +962,17 @@ fn main() -> i32 {
         Service::new(
             "audiod",
             &[Grant::only(audio_dev_client, rights::SEND), Grant::only(audiod_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
+        // The music player's service: library, queue and playback.
+        Service::new(
+            "musicd",
+            &[
+                Grant::only(musicd_ep, rights::RECV),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(musicd_audio, rights::SEND),
+            ],
             [0; 4],
             true,
         ),
@@ -1494,8 +1523,9 @@ fn main() -> i32 {
         {
             continue;
         }
-        // One of the two takes the screen; a server runs no Windows demos.
-        if (server_mode && matches!(s.name, "shell" | "winrun"))
+        // One of the two takes the screen; a server runs no Windows demos
+        // and plays no music.
+        if (server_mode && matches!(s.name, "shell" | "winrun" | "musicd"))
             || (!server_mode && s.name == "srvcon")
         {
             s.keep_alive = false;

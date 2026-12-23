@@ -2,8 +2,8 @@
 # Writes the licence notices that travel with every FoddiOS image: the
 # FoddiOS licence, the third-party list and the licence texts of the
 # third-party code and data inside the ISO and the update package (Limine,
-# Geist, Lucide, DejaVu, and the MinGW-w64 runtime in the Windows test
-# programs). MIT, BSD, ISC and OFL require these notices in binary copies.
+# Geist, Lucide, DejaVu, the MinGW-w64 runtime in the Windows test
+# programs, and the Broadcom BCM5709 firmware in the bnx2 driver). MIT, BSD, ISC and OFL require these notices in binary copies.
 # Usage: tools/mknotices.sh <output file>
 set -euo pipefail
 
@@ -32,4 +32,5 @@ section() {
     section "Lucide icons (ISC, parts MIT)" "$ROOT/assets/icons/LICENSE"
     section "MinGW-w64 runtime, linked into the Windows test programs" "$ROOT/assets/licenses/mingw-w64-runtime.txt"
     section "NVIDIA register definitions in the nvgpu driver (MIT)" "$ROOT/assets/licenses/nvidia-open-gpu-kernel-modules.txt"
+    section "Broadcom BCM5709 firmware in the bnx2 driver" "$ROOT/userland/drivers/bnx2/firmware/NOTICE"
 } > "$OUT"

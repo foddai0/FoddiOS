@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Security
+- Programs without system control get a coarse performance record (SEC7,
+  ADR-0072): no APERF/MPERF, temperatures in whole degrees and times in
+  whole milliseconds, since fine-grained values can be used as side
+  channels. The event counters stay exact, so this narrows the leak but
+  does not close it. The Task Manager still gets the exact values.
 - An AI agent that has read a file, a web page, the system's events or what
   other devices say now asks before every change, even with full control on,
   and the question names the file or the page (ADR-0100). Hidden
@@ -26,6 +31,7 @@ release moves it under its version when `develop` is merged into `main`.
   calendar addresses are kept encrypted by `authd`, for each app apart and
   only for the server they were given for. Without a FoddiOS password the
   key is on the same disk. Removing an account deletes them.
+- Network on the Dell PowerEdge R710's built-in ports (ADR-0102): a `bnx2` driver for the Broadcom NetXtreme II BCM5709 (first port, polled) with Broadcom's on-chip firmware, its chip logic tested on the host against a model of the controller; `make test-r710` now boots the installer from a USB stick on a USB 2 controller.
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and
@@ -48,10 +54,23 @@ release moves it under its version when `develop` is merged into `main`.
   menu; the display server shows nothing else on any screen meanwhile.
   Wrong passwords bring growing pauses. A recovery code, shown once, sets a
   new password when the old one is forgotten.
+- Encryption of the files in your folder (ADR-0112), off until you turn it
+  on in Settings > Accounts; it needs a password. The contents of the files
+  in `Users` can then be opened only after the sign-in. Names, sizes, dates
+  and files outside `Users` (the attachments Mail saves in `Downloads`,
+  exported calendars, restored backups) stay readable, and traces of older
+  contents can remain on the disk. After the sign-in every program can open the files,
+  also while the screen is locked. If you lose both the password and the
+  recovery code, the files are lost: make a backup first. Older FoddiOS
+  versions and other systems cannot open the encrypted files and can damage
+  them if they write to the disk or defragment it: turn the encryption off,
+  and wait until it has finished, before you use one. The code has not been
+  audited.
 - Secrets on the disk: with a password, the key that seals the Claude key
-  and those of other AI services, the backup passphrase and the credentials
-  of backup destinations (cloud sign-ins included) is itself encrypted with
-  it (Argon2id). Files are not encrypted. After a restart scheduled backups
+  and those of other AI services, the sign-ins of Calendar and Mail, the
+  backup passphrase and the credentials of backup destinations (cloud
+  sign-ins included) is itself encrypted with it (Argon2id). The password
+  alone does not encrypt files (see the entry above). After a restart scheduled backups
   and the background work of the AI agents wait until the user has signed in. New service `authd`, which can also
   keep the secrets of apps, each apart from the others
   (`docs/abi/auth.md`). Backups no longer contain
@@ -80,6 +99,14 @@ release moves it under its version when `develop` is merged into `main`.
   Everyone.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
+- Music player (ADR-0110): a small glass to the right of the taskbar plays
+  the MP3, FLAC and WAV files of the disk's `Music` folder, with their
+  titles and covers. A click makes it grow into a panel with the position
+  in the song, a search and the list of songs. Playlists (`.m3u`, `.m3u8`)
+  and artists start by name when you ask the assistant ("play the playlist
+  ..."). The music goes on while windows are closed; the journal never says
+  which songs were played. With a docked taskbar the player is a button
+  among the system icons.
 - Quick panel (ADR-0095): a new button in the taskbar opens a small panel
   with the network, Do not disturb, the dark mode, the animations, the
   volume, Settings and Shut down, and a field to ask the assistant.

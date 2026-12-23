@@ -288,7 +288,8 @@ fn note_result(origins: &mut Origins, plan: &Plan) {
         ACTION_NETWORK_DEVICES => origins.add(origin::Kind::Network, ""),
         ACTION_SYSTEM_EVENTS => origins.add(origin::Kind::Journal, ""),
         ACTION_SECURITY_STATUS => origins.add(origin::Kind::Security, ""),
-        ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_HEALTH | ACTION_BACKUP_STATUS => {
+        ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_HEALTH | ACTION_BACKUP_STATUS
+        | ACTION_LIST_MUSIC => {
             origins.add_names();
         }
         _ => {}
@@ -650,7 +651,7 @@ impl core::fmt::Display for Logged<'_> {
     }
 }
 
-pub const ACTION_NAMES: [&str; 18] = [
+pub const ACTION_NAMES: [&str; 21] = [
     "?",
     "list",
     "read",
@@ -669,6 +670,9 @@ pub const ACTION_NAMES: [&str; 18] = [
     "name device",
     "backup status",
     "local model",
+    "play music",
+    "music",
+    "list music",
 ];
 
 /// The word of the activity log for an action the user said no to.
@@ -833,7 +837,7 @@ pub fn next_piece(
                             if confirm == Confirm::None {
                                 println!(
                                     "claude-d: asking the user to confirm {} (origin: {})",
-                                    Plain(plan.a.as_str()),
+                                    Plain(tools::journal_name(&plan)),
                                     Logged(&s.origins)
                                 );
                             }
@@ -886,11 +890,12 @@ pub fn next_piece(
                     }
                     None => tools::run(disk, shell, &call, &plan, &mut out),
                 };
+                let why = if tools::private(&plan) { "failed" } else { out.as_str() };
                 println!(
                     "claude-d: tool {} {} ({})",
                     ACTION_NAMES.get(plan.action as usize).unwrap_or(&"?"),
-                    Plain(plan.a.as_str()),
-                    if ok { "ok" } else { out.as_str() }
+                    Plain(tools::journal_name(&plan)),
+                    if ok { "ok" } else { why }
                 );
                 if plan.effect != Effect::Reads {
                     log_action(disk, &plan, &s.origins, ran(ok));

@@ -243,6 +243,9 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_LOCAL_MODEL, _) => "claude.action.local_model",
         (ACTION_NETWORK_DEVICES, _) => "claude.action.network_devices",
         (ACTION_NAME_DEVICE, _) => "claude.action.name_device",
+        (ACTION_PLAY_MUSIC, _) => "claude.action.play_music",
+        (ACTION_MUSIC_CONTROL, _) => "claude.action.music_control",
+        (ACTION_LIST_MUSIC, _) => "claude.action.list_music",
         _ => "claude.action.other",
     }
 }
@@ -662,7 +665,8 @@ impl<'f> App<'f> {
                     let a = if a.is_empty() { tr(self.lang, "claude.disk") } else { a };
                     let line = fill(tr_key(self.lang, key), a, b);
                     println!(
-                        "claude: action {code} {a} ({})",
+                        "claude: action {code} {} ({})",
+                        if private_action(code) { "" } else { a },
                         if ok { "done" } else { "not done" }
                     );
                     self.chat.push_action(line.as_str());
@@ -682,7 +686,8 @@ impl<'f> App<'f> {
                     self.confirm = Some(Question { action, origin });
                     self.decision = None;
                     self.hover = None;
-                    println!("claude: asking to confirm {a}");
+                    let shown = if private_action(code) { "music" } else { a };
+                    println!("claude: asking to confirm {shown}");
                     self.present(d);
                     // Wait for the user's answer.
                     while self.decision.is_none() {

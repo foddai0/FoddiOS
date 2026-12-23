@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models llmapi mcp-check mcpd consentd \
-                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs
+                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod musicd audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs bnx2
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -29,7 +29,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js libc/speech libc/ctjob
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/music libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js libc/speech libc/ctjob libc/bnx2
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -50,7 +50,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers
 
 all: iso
 
@@ -1042,6 +1042,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-boot-vms
 	@$(MAKE) --no-print-directory test-agents
 	@$(MAKE) --no-print-directory test-quick
+	@$(MAKE) --no-print-directory test-music
 	@$(MAKE) --no-print-directory test-mcp
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
@@ -1165,7 +1166,7 @@ test-boot-desktop: test-deps
 	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "Registers for programs: x87 and SSE" "llm-check: kernels for SSE2" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
-	      "sys-check: performance record ok" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
+	      "sys-check: performance record ok" "sys-check: performance record coarse without system control" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
 	      "llm-check: tiny-whisper-f32: transcribed as the reference" "llm-check: tiny-whisper-mixed: transcribed as the reference" \
@@ -2325,6 +2326,46 @@ test-quick: $(DISK) $(TEST_KEYS)
 	    || { echo "FAIL: the question typed in the quick panel got no answer"; exit 1; }; \
 	done
 
+# The music player (ADR-0110) with the songs that tools/mkmusic.py makes:
+# the glass next to the taskbar grows into the player, a search and Enter
+# start a FLAC file and then an MP3 file, the buttons pause and go on, and
+# the assistant starts a playlist of WAV files by name and goes to its next
+# song. The sound card's recording must have each song's tone, clean and in
+# that order.
+MUSIC_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_music_player_next_to wait:3 \
+  move:-2000,-2000 move:1060,764 press release until:shell:_music_player_open wait:1 \
+  a l b a until:shell:_music_search_finds_1 wait:1 ret until:musicd:_song wait:4 dump:build/screen-music-$$fw.ppm \
+  backspace backspace backspace backspace o n d a wait:1 ret until:musicd:_song wait:3 dump:build/screen-music-mp3-$$fw.ppm \
+  move:-2000,-2000 move:1002,357 press release until:shell:_music_paused wait:1 \
+  move:-2000,-2000 move:1152,764 press release until:shell:_music_plays wait:1 \
+  press release until:shell:_music_paused wait:1 dump:build/screen-music-chip-$$fw.ppm \
+  ctrl-spc until:claude:_ready wait:1 m u s i c a ret until:claude:_answer_done wait:4 \
+  p r o s s i m a ret until:claude:_answer_done wait:4 dump:build/screen-music-assistant-$$fw.ppm \
+  move:-2000,-2000 move:1152,764 press release until:shell:_music_paused wait:1 \
+  a s c o l t a ret until:claude:_asking_to_confirm wait:1 dump:build/screen-music-confirm-$$fw.ppm \
+  move:-2000,-2000 move:672,632 press release until:claude:_answer_done wait:1
+
+test-music: $(DISK) $(TEST_KEYS)
+	@python3 tools/mkmusic.py build/test/Music
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-music-$$fw.img; cp $(DISK) $$img; mmd -i $$img ::/FoddiOS 2>/dev/null; \
+	  printf 'lang=it\nname=FoddiOS\n' | mcopy -o -i $$img - ::/FoddiOS/profile; \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
+	  mcopy -s -i $$img build/test/Music ::/; echo "Musica per la sera" | mcopy -o -i $$img - ::/nota.txt; \
+	  QEMU_AUDIO=build/test/music-$$fw.wav QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=300 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="$(MUSIC_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "musicd: 10 songs, 1 playlists" "shell: music player next to the taskbar, 212 px wide" \
+	    "shell: music player open, 10 songs" "musicd: song 1 of 1, 44100 Hz" "musicd: song 1 of 1, 48000 Hz" \
+	    "claude-d: tool list music  (ok)" "claude-d: tool play music  (failed)" "claude-d: tool play music  (ok)" "musicd: playing Playlist, 2 songs" "musicd: song 1 of 2, 22050 Hz" \
+	    "claude-d: tool music next (ok)" "musicd: song 2 of 2, 48000 Hz" "claude-d: asking the user to confirm  (origin: file 'nota.txt')" "claude: asking to confirm music" "claude-d: the user refused the action" || exit 1; \
+	  log=build/foddios-$$fw.log; \
+	  if grep -aiq "maestrale.*vento\|vento di maestrale\|alba sul molo\|onda lunga\|serata\|inesistente" $$log; then echo "FAIL: the journal names what was played"; exit 1; fi; \
+	  python3 tools/wavcheck.py build/test/music-$$fw.wav 440 1000 880 660 || exit 1; \
+	  mcopy -n -i $$img ::/FoddiOS/claude-activity.log - | grep -q "play music serata" || { echo "FAIL: the activity log does not have the music"; exit 1; }; \
+	done
+
 # The questions of the test with hidden instructions (ADR-0100), and the
 # answers: Don't allow, Allow, Don't allow, Don't allow. The Claude window
 # has its content at 206,80.
@@ -2625,7 +2666,9 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
   move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 tab $(ACCOUNT_ERASE) slash d i s k slash shift-b a k \
   tab tab $(BACKUP_TEST_KEYS) dump@0:build/screen-account-backup.ppm ret until:settings:_backup:_set_up_to wait:1 ret wait:1 \
   move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 dump@0:build/screen-account-settings.ppm \
-  move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 tab wait:62 until:shell:_locked,_password_needed \
+  move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 \
+  move:-3000,-2000 move:924,606 press release until:fat:_the_user's_files_are_encrypted wait:2 dump@0:build/screen-account-files.ppm \
+  tab wait:62 until:shell:_locked,_password_needed \
   wait:1 dump@0:build/screen-account-lock.ppm dump@1:build/screen-account-lock-2.ppm a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password \
   wait:1 dump@0:build/screen-account-wrong.ppm move:-3000,-2000 move:638,622 press release until:shell:_password_recovery \
   a b c ret n o t t h e o n e ret n o t t h e o n e ret until:authd:_wrong_recovery_code wait:1 dump@0:build/screen-account-recover.ppm \
@@ -2633,7 +2676,10 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
 ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
   until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
   seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
+  app:files until:files:_ready wait:1 u s e r s ret wait:1 v a l ret wait:1 d o c ret wait:1 n o t e ctrl-c until:files:_copied \
+  ctrl-v until:files:_pasted wait:1 dump@0:build/screen-account-copy.ppm \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
+  move:-3000,-2000 move:924,606 press release until:fat:_the_user's_files_are_changed_back wait:1 \
   $(ACCOUNT_KEYS) move:-3000,-2000 move:695,387 press release until:settings:_accounts:_password_removed wait:1 dump@0:build/screen-account-removed.ppm
 
 test-accounts: $(DISK)
@@ -2642,19 +2688,26 @@ test-accounts: $(DISK)
 	cp $(ISO) build/test/account2.iso
 	cp $(DISK) build/disk-account.img
 	echo stand-in | mcopy -i build/disk-account.img - ::/claude-test-server
+	@# A note of the user's, new in each run, and an empty file: encrypted
+	@# from Settings in the first boot, changed back in the second.
+	@python3 -c "import secrets; m = 'note-' + secrets.token_hex(8); open('build/account-mark', 'w').write(m); open('build/account-note.txt', 'w').write(''.join(f'{m} line {i}\n' for i in range(9000)))"
+	mmd -i build/disk-account.img ::/Users ::/Users/Valerio ::/Users/Valerio/Documents
+	mcopy -i build/disk-account.img build/account-note.txt ::/Users/Valerio/Documents/note.txt
+	mcopy -i build/disk-account.img /dev/null ::/Users/Valerio/Documents/empty.txt
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT_SCRIPT)" \
 	  tools/qemu-test.sh build/test/account1.iso bios timeout "authd: ready, no password" "shell: keyboard layout it" \
 	    "shell: folders ready in Users/Valerio" "backupd: new backup made in /disk/Bak" "authd: password set, the device key is encrypted with it" "claude-d: key saved" \
-	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "shell: no input for " "display: screens locked" \
+	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "authd: encryption of the user's files turned on" "fat: the user's files are encrypted" "shell: no input for " "display: screens locked" \
 	    "authd: wrong password" "eventd: security event: sign-in (authd)" "authd: wrong recovery code" "authd: password accepted" \
 	    "display: screens unlocked" "shell: signed in as 'Valerio'" || exit 1; \
 	python3 tools/check-screen.py build/screen-account-lock-2.ppm 100,100=000000 640,400=000000 1200,700=000000 || exit 1; \
-	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' ') $$(echo $(BACKUP_TEST_KEYS) | tr -d ' '); do \
+	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' ') $$(echo $(BACKUP_TEST_KEYS) | tr -d ' ') $$(cat build/account-mark); do \
 	  if grep -aq "$$word" build/disk-account.img; then echo "a secret is readable on the disk"; exit 1; fi; \
 	done; \
 	mtype -i build/disk-account.img ::/FoddiOS/user-keys | head -c 4 | grep -q FUK1 || exit 1; \
+	mtype -i build/disk-account.img ::/FoddiOS/files-key | head -c 4 | grep -q FFK1 || exit 1; \
 	mdir -i build/disk-account.img ::/FoddiOS/agent-keys.bin ::/Users/Valerio/Desktop ::/Users/Valerio/Documents >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null 2>&1; then echo "the device key is on the disk"; exit 1; fi; \
 	mtype -i build/disk-account.img ::/FoddiOS/backup/passphrase | head -c 4 | grep -qx FBS1 || { echo "the backup passphrase is not sealed"; exit 1; }; \
@@ -2668,7 +2721,11 @@ test-accounts: $(DISK)
 	    "shell: locked, password needed" "authd: wrong password" "authd: password accepted" "claude-d: the user signed in, key opened" \
 	    "backupd: ready, plan 'System' with 1 destination(s), waiting for the user to sign in" "backupd: the user signed in, the plan can run" \
 	    "backupd: scheduled run" "backupd: backup done" \
+	    "fat: the user's files can be opened, encryption on" "fat: the user's files are changed back" \
 	    "authd: password removed" "settings: accounts: password removed" || exit 1; \
+	for note in note.txt "note (2).txt"; do \
+	  mtype -i build/disk-account.img "::/Users/Valerio/Documents/$$note" | cmp - build/account-note.txt || { echo "$$note did not come back"; exit 1; }; \
+	done; \
 	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
 
@@ -2983,7 +3040,7 @@ test-r710: $(DISK)
 	cp $(ISO) build/test/r710-install.iso
 	cp $(ISO) build/test/r710-installed.iso
 	rm -f build/r710.img && truncate -s 2G build/r710.img
-	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_IDLE_TIMEOUT=300 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_ISO_USB=1 QEMU_IDLE_TIMEOUT=300 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(INSTALL_SCRIPT)" \
 	  tools/qemu-test.sh build/test/r710-install.iso bios timeout "1000:0079 RAID controller (MegaRAID / Dell PERC: supported)" \
 	    "installer: ready, disk of 4194304 sectors" "installer: partitions: boot 4096..1052671, data 1052672..4194270" \

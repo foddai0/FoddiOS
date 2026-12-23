@@ -9,7 +9,7 @@ use crate::cluster_buf;
 use crate::volume::{Volume, le16, le32};
 use libfoddi::fs::SECTOR;
 use libfoddi::syscall::{
-    self, EEXIST, EINVAL, EIO, EISDIR, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, ENOTEMPTY,
+    self, EACCES, EEXIST, EINVAL, EIO, EISDIR, ENAMETOOLONG, ENOENT, ENOSPC, ENOTDIR, ENOTEMPTY,
 };
 
 pub const ATTR_DIRECTORY: u8 = 0x10;
@@ -19,6 +19,10 @@ const ATTR_LONG_NAME: u8 = 0x0f;
 /// Name bytes 12 flags (Windows NT): base or extension shown in lower case.
 const LOWER_BASE: u8 = 0x08;
 const LOWER_EXT: u8 = 0x10;
+/// FoddiOS's own flag in the same byte: the contents are encrypted
+/// (ADR-0112). Windows leaves this bit alone; it uses the two lowest for
+/// encryption of its own.
+pub const ENCRYPTED: u8 = 0x40;
 /// Where the 13 UTF-16 characters of a long-name entry are stored.
 const LFN_OFFSETS: [usize; 13] = [1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30];
 /// A directory holds at most this many entries (FAT specification).
@@ -42,6 +46,8 @@ pub struct Node {
     pub entry: Option<Slot>,
     /// Last modification: FAT date in the high 16 bits, time in the low.
     pub modified: u32,
+    /// Its contents are encrypted.
+    pub encrypted: bool,
 }
 
 impl libfoddi::openfiles::OpenNode for Node {
@@ -130,6 +136,29 @@ fn edit_slot(vol: &mut Volume, s: Slot, f: impl FnOnce(&mut [u8])) -> Result<(),
     vol.write_sector(sector, &data)
 }
 
+/// What a short entry says.
+fn node(e: &[u8], slot: Slot) -> Node {
+    let is_dir = e[11] & ATTR_DIRECTORY != 0;
+    Node {
+        cluster: le16(e, 20) << 16 | le16(e, 26),
+        size: le32(e, 28),
+        is_dir,
+        entry: Some(slot),
+        modified: le16(e, 24) << 16 | le16(e, 22),
+        encrypted: !is_dir && e[12] & ENCRYPTED != 0,
+    }
+}
+
+/// The file or directory whose short entry is at `slot`, if one still is.
+pub fn node_at(vol: &mut Volume, slot: Slot) -> Result<Option<Node>, i64> {
+    let byte = slot.index as usize * 32;
+    let mut data = [0u8; SECTOR];
+    vol.read_sector(vol.cluster_sector(slot.cluster) + (byte / SECTOR) as u64, &mut data)?;
+    let e = &data[byte % SECTOR..][..32];
+    let used = !matches!(e[0], 0x00 | 0xe5 | b'.') && e[11] & ATTR_VOLUME_ID == 0;
+    Ok(used.then(|| node(e, slot)))
+}
+
 /// Calls `visit` for each entry of the directory starting at `first` until
 /// it returns true. Returns the entry it stopped at.
 pub fn scan_dir(
@@ -189,13 +218,7 @@ pub fn scan_dir(
                 continue;
             }
             let mut found = Found {
-                node: Node {
-                    cluster: le16(e, 20) << 16 | le16(e, 26),
-                    size: le32(e, 28),
-                    is_dir: attr & ATTR_DIRECTORY != 0,
-                    entry: Some(slot),
-                    modified: le16(e, 24) << 16 | le16(e, 22),
-                },
+                node: node(e, slot),
                 name: [0; 255],
                 name_len: 0,
                 first: slot,
@@ -226,7 +249,14 @@ pub fn scan_dir(
 
 /// The root directory as a node.
 pub fn root(vol: &Volume) -> Node {
-    Node { cluster: vol.root_cluster, size: 0, is_dir: true, entry: None, modified: 0 }
+    Node {
+        cluster: vol.root_cluster,
+        size: 0,
+        is_dir: true,
+        entry: None,
+        modified: 0,
+        encrypted: false,
+    }
 }
 
 /// Finds `name` (ignoring ASCII case) in the directory at `dir`.
@@ -499,6 +529,15 @@ pub fn set_first_cluster(vol: &mut Volume, slot: Slot, cluster: u32) -> Result<(
     edit_slot(vol, slot, |e| set_cluster(e, cluster))
 }
 
+/// Points the entry at `slot` to its contents in another form: the first
+/// cluster and the flag change together, in one sector write.
+pub fn switch(vol: &mut Volume, slot: Slot, cluster: u32, encrypted: bool) -> Result<(), i64> {
+    edit_slot(vol, slot, |e| {
+        set_cluster(e, cluster);
+        e[12] = (e[12] & !ENCRYPTED) | if encrypted { ENCRYPTED } else { 0 };
+    })
+}
+
 /// Writes a node's first cluster, size and modification time to its entry.
 fn update_entry(vol: &mut Volume, node: &Node) -> Result<(), i64> {
     let Some(slot) = node.entry else { return Ok(()) };
@@ -527,8 +566,9 @@ fn dotdot_value(vol: &Volume, parent: u32) -> u32 {
     if parent == vol.root_cluster { 0 } else { parent }
 }
 
-/// Creates a file or a directory at `path`.
-pub fn create(vol: &mut Volume, path: &[u8], is_dir: bool) -> Result<Node, i64> {
+/// Creates a file or a directory at `path`; a file can be an encrypted one.
+pub fn create(vol: &mut Volume, path: &[u8], is_dir: bool, encrypted: bool) -> Result<Node, i64> {
+    let encrypted = encrypted && !is_dir;
     let (parent, name) = split(path);
     let name = valid_name(name)?;
     let dir = parent_dir(vol, parent)?;
@@ -538,6 +578,7 @@ pub fn create(vol: &mut Volume, path: &[u8], is_dir: bool) -> Result<Node, i64> 
     let (date, time) = now();
     let mut e = [0u8; 32];
     e[11] = if is_dir { ATTR_DIRECTORY } else { ATTR_ARCHIVE };
+    e[12] = if encrypted { ENCRYPTED } else { 0 };
     for at in [14, 22] {
         e[at..at + 2].copy_from_slice(&time.to_le_bytes());
     }
@@ -581,6 +622,7 @@ pub fn create(vol: &mut Volume, path: &[u8], is_dir: bool) -> Result<Node, i64> 
         is_dir,
         entry: Some(slot),
         modified: (date as u32) << 16 | time as u32,
+        encrypted,
     })
 }
 
@@ -650,6 +692,9 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
     if data.is_empty() {
         return Ok(0);
     }
+    if node.encrypted && vol.key.is_none() {
+        return Err(EACCES);
+    }
     let csize = vol.cluster_bytes();
     if node.cluster == 0 {
         node.cluster = vol.alloc(None)?;
@@ -688,13 +733,21 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
                 count += 1;
             }
             let n = count * csize;
-            vol.write_run(c, &data[done..done + n])?;
+            vol.write_run(c, &data[done..done + n], node.encrypted)?;
             done += n;
         } else {
             let n = (csize - within).min(left);
             let buf = cluster_buf();
-            vol.read_cluster(c, buf)?;
+            if n < csize {
+                vol.read_cluster(c, buf)?;
+                if node.encrypted {
+                    vol.crypt(c, &mut buf[..csize], false)?;
+                }
+            }
             buf[within..within + n].copy_from_slice(&data[done..done + n]);
+            if node.encrypted {
+                vol.crypt(c, &mut buf[..csize], true)?;
+            }
             vol.write_cluster(c, &buf[..csize])?;
             done += n;
             within = 0;
@@ -773,9 +826,13 @@ pub fn read(vol: &mut Volume, node: Node, offset: u64, out: &mut [u8]) -> Result
             count += 1;
             after = vol.next(last)?;
         }
-        let data = vol.read_run(c, count)?;
         let n = (count * csize - skip).min(want - done);
-        out[done..done + n].copy_from_slice(&data[skip..skip + n]);
+        let data = if node.encrypted {
+            vol.read_run_plain(c, count, skip, skip + n)?
+        } else {
+            &vol.read_run(c, count)?[skip..skip + n]
+        };
+        out[done..done + n].copy_from_slice(data);
         done += n;
         skip = 0;
         cluster = after;

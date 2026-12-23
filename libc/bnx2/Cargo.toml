@@ -1,0 +1,8 @@
+[package]
+name = "foddi-bnx2"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Broadcom NetXtreme II BCM5709 support: firmware image and controller bring-up (ADR-0102)"
+publish = false
+
+[dependencies]
