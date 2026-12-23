@@ -22,6 +22,12 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Voice service (ADR-0109): `voiced` listens for one sentence through the
+  microphone permission, lowers the music meanwhile, finds the end of the
+  sentence from the silence after it and turns it into text on the
+  computer; the sound is never stored or sent. Nothing uses it from the
+  desktop yet: the microphone permission for it comes with the assistant's
+  panel, and it needs a speech model in `FoddiOS/models`.
 - Speech to text engine, first step of the voice assistant (ADR-0109):
   `libc/speech` turns 16 kHz sound into a log-mel spectrogram and runs a
   Whisper-type encoder-decoder on the CPU with greedy decoding, written

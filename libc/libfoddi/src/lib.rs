@@ -43,6 +43,7 @@ pub mod timesvc;
 pub mod update;
 pub mod vm;
 pub mod vmsvc;
+pub mod voice;
 pub mod volumes;
 pub mod wifi;
 pub mod winobj;
