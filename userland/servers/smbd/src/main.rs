@@ -21,6 +21,7 @@ mod pipe;
 mod session;
 mod shares;
 
+use foddi_accounts::Access;
 use foddi_smb::le;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
@@ -139,6 +140,17 @@ impl Open {
 pub const MAX_OPENS: usize = 24;
 pub const MAX_TREES: usize = 4;
 
+/// A share a client connected to.
+#[derive(Clone, Copy)]
+pub struct Tree {
+    pub id: u32,
+    /// The share's index, or `shares::IPC`.
+    pub share: u8,
+    /// Which folder the share was then.
+    pub at: Option<shares::At>,
+    pub writable: bool,
+}
+
 pub struct Conn {
     pub used: bool,
     pub socket: u64,
@@ -155,8 +167,7 @@ pub struct Conn {
     pub cipher: bool,
     pub gcm: bool,
     pub session: session::Session,
-    /// Trees: (id, share index or `shares::IPC`, writable).
-    pub trees: [Option<(u32, u8, bool)>; MAX_TREES],
+    pub trees: [Option<Tree>; MAX_TREES],
     pub opens: [Option<Open>; MAX_OPENS],
     pub next_id: u64,
     /// The answer waiting to be read from a named pipe.
@@ -189,18 +200,24 @@ impl Conn {
         }
     }
 
-    /// Drops the trees and files on the shares in `gone` (a bit per
-    /// share index): their volume is no longer mounted.
-    fn forget(&mut self, gone: u32) {
-        let on = |share: u8| share != shares::IPC && gone & 1 << share != 0;
+    /// Brings the trees in line with the accounts as they are now: a tree
+    /// ends, with its files, when its share is another folder, is gone, or
+    /// is not for this user any more, and becomes read only when the
+    /// user may only read.
+    fn check_trees(&mut self, shares: &mut shares::Shares) {
         for t in self.trees.iter_mut() {
-            if t.is_some_and(|t| on(t.1)) {
-                *t = None;
+            let Some(tree) = t.as_mut().filter(|t| t.share != shares::IPC) else { continue };
+            let access = shares.access(&self.session.who, tree.share);
+            if tree.at.is_some() && tree.at == shares.at(tree.share) && access != Access::None {
+                tree.writable = access == Access::Write;
+                continue;
             }
-        }
-        for o in self.opens.iter_mut() {
-            if o.is_some_and(|o| on(o.share)) {
-                *o = None;
+            let (id, at) = (tree.id, tree.at);
+            *t = None;
+            for o in self.opens.iter_mut().filter(|o| o.is_some_and(|o| o.tree == id)) {
+                if let (Some(open), Some(at)) = (o.take(), at) {
+                    shares.close(at, open.file);
+                }
             }
         }
     }
@@ -310,8 +327,9 @@ impl Server {
             if !c.session.ready() || h.session_id != c.session.id {
                 return r.error(status::USER_SESSION_DELETED);
             }
+            c.check_trees(&mut self.shares);
             let needs_tree = !matches!(h.command, LOGOFF | TREE_CONNECT | CANCEL);
-            if needs_tree && !c.trees.iter().flatten().any(|t| t.0 == h.tree_id) {
+            if needs_tree && !c.trees.iter().flatten().any(|t| t.id == h.tree_id) {
                 return r.error(status::NETWORK_NAME_DELETED);
             }
         }
@@ -344,7 +362,7 @@ impl Server {
                     }
                 }
                 for t in c.trees.iter_mut() {
-                    if t.is_some_and(|t| t.0 == h.tree_id) {
+                    if t.is_some_and(|t| t.id == h.tree_id) {
                         *t = None;
                     }
                 }
@@ -446,8 +464,9 @@ impl Server {
             // NEGOTIATE, SESSION_SETUP and CANCEL must carry a valid
             // signature. Encrypted requests are authenticated by their
             // encryption instead, and a session that encrypts takes no
-            // others.
-            let signed_ok = if encrypted {
+            // others. An ECHO outside any session, which asks only whether
+            // the server is there, has nothing to sign it with.
+            let signed_ok = if encrypted || h.command == ECHO && h.session_id == 0 {
                 true
             } else if c.session.ready() && c.session.encrypts() {
                 matches!(h.command, NEGOTIATE | SESSION_SETUP)
@@ -673,13 +692,7 @@ fn main() -> i32 {
         let now = uptime_ms();
         if now.saturating_sub(refreshed) >= REFRESH_MS {
             refreshed = now;
-            let mut gone = 0u32;
-            server.shares.refresh(VFS, |i| gone |= 1 << i);
-            if gone != 0 {
-                for c in conns.iter_mut().filter(|c| c.used) {
-                    c.forget(gone);
-                }
-            }
+            server.shares.refresh(VFS);
         }
         for c in conns.iter_mut().filter(|c| c.used) {
             let bit = 1u64 << c.socket;
@@ -714,6 +727,7 @@ fn main() -> i32 {
                 c.used = false;
             }
             if !c.used {
+                c.check_trees(&mut server.shares);
                 let who = c.session.who;
                 for o in c.opens.iter_mut() {
                     if let Some(open) = o.take()

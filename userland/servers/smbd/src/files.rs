@@ -137,7 +137,7 @@ pub fn create(
         return r.error(status::OBJECT_NAME_INVALID);
     };
     let Some((share, writable)) =
-        c.trees.iter().flatten().find(|t| t.0 == h.tree_id).map(|t| (t.1, t.2))
+        c.trees.iter().flatten().find(|t| t.id == h.tree_id).map(|t| (t.share, t.writable))
     else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
@@ -305,7 +305,7 @@ pub fn with_file(
         return pipe_op(&server.shares, c, slot, h, body, r);
     }
     let share = c.opens[slot].map_or(IPC, |o| o.share);
-    let writable = c.trees.iter().flatten().any(|t| t.0 == h.tree_id && t.2);
+    let writable = c.trees.iter().flatten().any(|t| t.id == h.tree_id && t.writable);
     if !writable && matches!(h.command, WRITE | SET_INFO) {
         return r.error(status::ACCESS_DENIED);
     }

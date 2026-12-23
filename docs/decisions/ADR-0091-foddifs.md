@@ -114,8 +114,10 @@ volume a folder inside a share can also have its own access.
 - **What they are not.** Administrators, and every program on the computer
   itself (Files, backups, an AI agent, Windows programs), are not limited:
   the desktop has one user. The contents are not encrypted: whoever has
-  the disk can read them. A file that is open stays open with the rights it
-  was opened with (over NFS for 3 seconds at most). The names of closed
+  the disk can read them. When a folder's own access changes, a file that
+  is open stays open with the rights it was opened with (over NFS for 3
+  seconds at most); when somebody loses the share itself, smbd closes their
+  files (ADR-0067). The names of closed
   folders are still listed. Backups and copies on FAT32 do not keep
   permissions.
 - Who made a file is not recorded: nothing needs it, and it is personal data.

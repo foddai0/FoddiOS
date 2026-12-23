@@ -141,6 +141,8 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The SMB server answers the pings (ECHO) that idle clients send outside
+  their session.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.
@@ -176,6 +178,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security
+- Open SMB connections follow, within about two seconds, the changes an
+  administrator makes to a shared folder and to who may use it; files open
+  through a connection that loses its access are closed. In FoddiOS 1.1.0
+  and earlier a connection keeps its access until the client connects
+  again: after taking access away there, restart the computer.
 - A virtual machine's guest can no longer hang the computer with debug or
   alignment check exceptions that raise each other without end
   (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are

@@ -524,11 +524,11 @@ pub fn tree_connect(server: &mut Server, c: &mut Conn, body: &[u8], r: &mut Repl
     let path = body.get(off..off + len).and_then(|p| util::utf16_decode(p, &mut pb)).unwrap_or("");
     let share = path.rsplit('\\').next().unwrap_or("");
     let ipc = share.eq_ignore_ascii_case("IPC$");
+    server.shares.reload(false);
     let index = if ipc { Some(crate::shares::IPC) } else { server.shares.find(share) };
     let Some(index) = index else {
         return r.error(status::BAD_NETWORK_NAME);
     };
-    server.shares.reload(false);
     let access = if ipc { Access::Read } else { server.shares.access(&c.session.who, index) };
     if access == Access::None {
         println!("smbd: '{}' may not open share '{share}'", c.session.who.name.as_str());
@@ -539,7 +539,12 @@ pub fn tree_connect(server: &mut Server, c: &mut Conn, body: &[u8], r: &mut Repl
     };
     let id = (slot as u32) + 1 + (c.next_id as u32 & 0xff) * MAX_TREES as u32;
     c.next_id += 1;
-    c.trees[slot] = Some((id, index, access == Access::Write));
+    c.trees[slot] = Some(crate::Tree {
+        id,
+        share: index,
+        at: server.shares.at(index),
+        writable: access == Access::Write,
+    });
     r.tree_id = Some(id);
     let b = r.body();
     b[..16].fill(0);

@@ -20,6 +20,10 @@ Uses the clients of webadmin-check.py, smb-check.py and nfs-check.py.
 
 import importlib
 import os
+import pty
+import re
+import select
+import subprocess
 import sys
 import tempfile
 import time
@@ -158,6 +162,76 @@ def check_nfs(panel_port, pm_port, port, admin):
     check(rc != 0 and b"Prima" not in out, "NFS: Comune is closed now")
 
 
+class SmbSession:
+    """One smbclient kept connected to a share, on a terminal of its own:
+    it shows its prompt only there."""
+
+    def __init__(self, port, user, password, share):
+        self.tty, side = pty.openpty()
+        self.p = subprocess.Popen(
+            ["smbclient", "//127.0.0.1/" + share, "-p", str(port), "-U", user + "%" + password, "-m", "SMB3_11",
+             "--option=client min protocol=SMB2_02", "--option=client signing=required"],
+            stdin=side, stdout=side, stderr=side, env=dict(os.environ, TERM="dumb"))
+        os.close(side)
+        self.answer("")
+
+    def answer(self, command):
+        """What smbclient prints after `command`, up to its next prompt."""
+        out, end = "", time.time() + 30
+        done = re.compile(re.escape(command) + r".*smb: [^\n]*> $", re.S)
+        while not done.search(out) and time.time() < end:
+            if select.select([self.tty], [], [], 1)[0]:
+                try:
+                    out += os.read(self.tty, 4096).decode(errors="replace")
+                except OSError:  # smbclient ended
+                    break
+        return out
+
+    def run(self, command):
+        os.write(self.tty, command.encode() + b"\n")
+        return self.answer(command)
+
+    def end(self):
+        self.p.kill()
+        self.p.wait()
+        os.close(self.tty)
+
+
+def check_open_connections(admin, users, port):
+    """A connection that is already there follows the changes of a share."""
+    for name in ("Uno", "Due"):
+        status, _, _ = admin.request("POST", "/manage/?op=add", form(name=name, on="Archivio", path=name))
+        check(status == 303, f"folder {name} shared")
+    admin.request("PUT", "/shares/Uno/uno.txt", b"Uno\n", headers=UPLOAD)
+    admin.request("PUT", "/shares/Due/due.txt", b"Due\n", headers=UPLOAD)
+
+    def sign_in():
+        rc, _ = smb.smb(port, "ls", share="Casa")
+        check(rc == 0, "the administrator connects")
+
+    admin.request("POST", "/manage/Uno?op=save", form(u2="write"))
+    s = SmbSession(port, "bruno", users["bruno"], "Uno")
+    check("uno.txt" in s.run("ls") and "NT_STATUS" not in s.run("mkdir prima"), "SMB: bruno reads and writes in Uno")
+    admin.request("POST", "/manage/Uno?op=save", form(u2="read"))
+    sign_in()
+    check("ACCESS_DENIED" in s.run("mkdir dopo") and "uno.txt" in s.run("ls"), "SMB: his open connection only reads now")
+    # Uno is no longer shared; the list of shares changes.
+    admin.request("POST", "/manage/Uno?op=remove", "")
+    admin.request("POST", "/manage/?op=add", form(name="Tre", on="Archivio", path="Due"))
+    sign_in()
+    out = s.run("ls")
+    check("due.txt" not in out and "NT_STATUS" in out, "SMB: his connection to Uno ended with the share")
+    s.end()
+    admin.request("POST", "/manage/Due?op=save", form(u2="write"))
+    s = SmbSession(port, "bruno", users["bruno"], "Due")
+    check("due.txt" in s.run("ls"), "SMB: bruno opens Due")
+    admin.request("POST", "/manage/Due?op=save", form(u2="none"))
+    sign_in()
+    out = s.run("ls")
+    check("due.txt" not in out and "NT_STATUS" in out, "SMB: his connection ended with his access")
+    s.end()
+
+
 def check_change(admin, panels, users, port):
     """Numbers are not reused, and a folder can follow the one above again."""
     pw = os.urandom(9).hex()
@@ -185,6 +259,7 @@ def main():
     check_panel(panels)
     check_smb(smb_port, users)
     check_nfs(panel_port, pm_port, nfs_port, admin)
+    check_open_connections(admin, users, smb_port)
     check_change(admin, panels, users, panel_port)
     status, _, page = admin.request("GET", "/manage/Casa?folder=Ricordi", lang="it-IT,it;q=0.9")
     check(status == 200 and "Questa cartella ha un accesso proprio".encode() in page, "the page in Italian")

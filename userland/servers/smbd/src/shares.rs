@@ -108,21 +108,29 @@ impl Who {
     pub const NOBODY: Who = Who { name: foddi_accounts::Name::EMPTY, id: NOBODY };
 }
 
-/// The mount behind volume `on` (`disk` or a label).
-fn place<'a>(
-    disk: &'a mut Option<Mount>,
-    vols: &'a mut Volumes<MAX_VOLUMES>,
-    on: &str,
-) -> Option<&'a mut Mount> {
+/// The volume `on` (`disk` or a label): 0 for the disk, else its index
+/// among the volumes plus one, as in the share indexes.
+fn place(vols: &Volumes<MAX_VOLUMES>, on: &str) -> Option<usize> {
     if on.eq_ignore_ascii_case("disk") {
-        return disk.as_mut();
+        return Some(0);
     }
     let i = (0..MAX_VOLUMES).find(|&i| {
         vols.peek(i).is_some_and(|v| {
             v.label().eq_ignore_ascii_case(on) || v.share_name().eq_ignore_ascii_case(on)
         })
     })?;
-    vols.get(i).map(|v| &mut v.mount)
+    Some(i + 1)
+}
+
+/// Which folder a share is at a given time: another one, or the same one
+/// on a volume mounted again, compares different.
+#[derive(Clone, Copy, PartialEq)]
+pub struct At {
+    /// How many folders the share's slot in the accounts has had.
+    folder: u32,
+    /// The volume, as [`place`] counts them, and how many that place has had.
+    place: usize,
+    volume: u32,
 }
 
 pub struct Shares {
@@ -131,14 +139,24 @@ pub struct Shares {
     pub accounts: Accounts,
     /// The hash of the accounts file when last read.
     stamp: u64,
+    /// How many folders each slot of the accounts' shares has had, and how
+    /// many volumes each place: see [`At`].
+    folders: [u32; MAX_SHARES],
+    volumes: [u32; FOLDERS],
 }
 
 impl Shares {
     /// `disk` is the `Disk` share's mount, if there is one; volume mounts
     /// get buffers from `vol_base` on.
     pub fn new(disk: Option<Mount>, vol_base: u64) -> Shares {
-        let mut s =
-            Shares { disk, vols: Volumes::new(vol_base), accounts: Accounts::new(), stamp: 0 };
+        let mut s = Shares {
+            disk,
+            vols: Volumes::new(vol_base),
+            accounts: Accounts::new(),
+            stamp: 0,
+            folders: [0; MAX_SHARES],
+            volumes: [0; FOLDERS],
+        };
         s.reload(true);
         s
     }
@@ -154,7 +172,7 @@ impl Shares {
         let n = match m.read_file(ACCOUNTS_FILE, buf) {
             Ok(n) => n,
             Err(_) => {
-                self.accounts = Accounts::new();
+                self.set_accounts(Accounts::new());
                 self.stamp = 0;
                 return;
             }
@@ -163,7 +181,7 @@ impl Shares {
         if force || stamp != self.stamp {
             match core::str::from_utf8(&buf[..n]).ok().and_then(Accounts::parse) {
                 Some(a) => {
-                    self.accounts = a;
+                    self.set_accounts(a);
                     self.stamp = stamp;
                     let count = self.accounts.shares.iter().flatten().count();
                     println!("smbd: accounts read ({count} shared folders)");
@@ -174,6 +192,37 @@ impl Shares {
             }
         }
         buf[..n].fill(0);
+    }
+
+    /// Every change of the accounts comes through here, whoever noticed it.
+    fn set_accounts(&mut self, new: Accounts) {
+        let old = self.accounts.shares.iter().zip(new.shares.iter());
+        for ((old, new), count) in old.zip(self.folders.iter_mut()) {
+            let same = match (old, new) {
+                (Some(a), Some(b)) => a.name == b.name && a.on == b.on && a.path() == b.path(),
+                (None, None) => true,
+                _ => false,
+            };
+            if !same {
+                *count = count.wrapping_add(1);
+            }
+        }
+        self.accounts = new;
+    }
+
+    /// Which folder share `index` is now, to compare later.
+    pub fn at(&self, index: u8) -> Option<At> {
+        let i = index as usize;
+        let (folder, place) = if i < FOLDERS {
+            (0, i)
+        } else {
+            let share = self.accounts.shares.get(i - FOLDERS)?.as_ref()?;
+            (self.folders[i - FOLDERS], place(&self.vols, share.on.as_str())?)
+        };
+        if place > 0 {
+            self.vols.peek(place - 1)?;
+        }
+        Some(At { folder, place, volume: self.volumes[place] })
     }
 
     /// The NT hash of user `name`, for NTLM.
@@ -250,16 +299,34 @@ impl Shares {
         Some(root)
     }
 
+    /// Closes a file of a share that was `at`, whatever the share is now.
+    /// The files of a volume that went are gone with it.
+    pub fn close(&mut self, at: At, file: FileInfo) {
+        if self.volumes[at.place] == at.volume
+            && let Some(mount) = self.mount_of(at.place)
+        {
+            mount.close(file);
+        }
+    }
+
+    /// The mount of a place ([`place`]).
+    fn mount_of(&mut self, place: usize) -> Option<&mut Mount> {
+        match place {
+            0 => self.disk.as_mut(),
+            i => self.vols.get(i - 1).map(|v| &mut v.mount),
+        }
+    }
+
     fn root(&mut self, index: u8) -> Option<Root<'_>> {
         let i = index as usize;
-        if i == 0 {
-            return self.disk.as_mut().map(|mount| Root { mount, prefix: "" });
-        }
         if i < FOLDERS {
-            return self.vols.get(i - 1).map(|v| Root { mount: &mut v.mount, prefix: "" });
+            return self.mount_of(i).map(|mount| Root { mount, prefix: "" });
         }
         let share = self.accounts.shares.get(i - FOLDERS)?.as_ref()?;
-        let mount = place(&mut self.disk, &mut self.vols, share.on.as_str())?;
+        let mount = match place(&self.vols, share.on.as_str())? {
+            0 => self.disk.as_mut()?,
+            i => &mut self.vols.get(i - 1)?.mount,
+        };
         Some(Root { mount, prefix: share.path() })
     }
 
@@ -321,16 +388,16 @@ impl Shares {
     }
 
     /// Brings the volume shares in line with vfs and the shared folders
-    /// with the accounts. Calls `gone` with the index of each share that
-    /// was dropped, so connections can forget their trees and files on
-    /// it.
-    pub fn refresh(&mut self, vfs: Handle, mut gone: impl FnMut(u8)) {
+    /// with the accounts. The connections compare their trees with them at
+    /// each request (`Conn::check_trees`).
+    pub fn refresh(&mut self, vfs: Handle) {
+        let volumes = &mut self.volumes;
         let mut added = 0u32;
         self.vols.refresh(vfs, |change| match change {
             Change::Added(i, _) => added |= 1 << i,
             Change::Removed(i) => {
                 println!("smbd: volume share {} removed", i + 1);
-                gone(i as u8 + 1);
+                volumes[i + 1] = volumes[i + 1].wrapping_add(1);
             }
         });
         for i in 0..MAX_VOLUMES {
@@ -340,18 +407,6 @@ impl Shares {
                 println!("smbd: sharing /{} as '{}'", v.vol(), name);
             }
         }
-        let before = self.accounts.shares;
         self.reload(false);
-        for (i, (old, new)) in before.iter().zip(self.accounts.shares.iter()).enumerate() {
-            // A folder that changed place or went away: its trees end.
-            let same = match (old, new) {
-                (Some(a), Some(b)) => a.name == b.name && a.on == b.on && a.path() == b.path(),
-                (None, _) => true,
-                (Some(_), None) => false,
-            };
-            if !same {
-                gone((FOLDERS + i) as u8);
-            }
-        }
     }
 }
