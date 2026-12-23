@@ -1043,6 +1043,37 @@ fn s3_store_holds_a_repository() {
 }
 
 #[test]
+fn the_keys_of_the_computer_are_never_in_a_backup() {
+    // FAT does not tell "foddios" from "FoddiOS".
+    for (root, system) in [
+        ("/disk", "FoddiOS"),
+        ("/disk/", "FoddiOS"),
+        ("/disk/FoddiOS", "FoddiOS"),
+        ("/disk/foddios", "foddios"),
+    ] {
+        let mut store = MemStore::default();
+        let mut rng = TestRng(11);
+        new_repo(&mut store, &mut rng);
+        let mut fs = sample();
+        for k in crate::repo::NEVER.iter().filter_map(|k| k.strip_prefix("FoddiOS/")) {
+            // These two are folders.
+            let name =
+                if matches!(k, "secrets" | "backup") { format!("{k}/one.bin") } else { k.into() };
+            fs.add(&format!("/disk/{system}/{name}"), b"key".to_vec(), 3000);
+        }
+        fs.add(&format!("/disk/{system}/lock"), b"after=10".to_vec(), 3000);
+        let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+        let (id, _) = repo.backup(&mut fs, &opts(&[root], &[], 100), &mut rng).unwrap();
+        let mut out = MemFs::default();
+        repo.restore(&id, "", &mut out, "/r").unwrap();
+        let folder = format!("{system}/");
+        let kept: Vec<&String> = out.files.keys().filter(|p| p.contains(&folder)).collect();
+        assert_eq!(kept.len(), 1, "{root}: {kept:?}");
+        assert!(kept[0].ends_with("/lock"));
+    }
+}
+
+#[test]
 fn credentials_stay_out_of_a_backup_of_their_folder() {
     let mut rng = TestRng(5);
     let mut store = MemStore::default();

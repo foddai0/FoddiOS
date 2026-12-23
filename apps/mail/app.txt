@@ -1,0 +1,9 @@
+id mail
+version 1.0.0
+name.en Mail
+name.it Posta
+icon MAIL
+color 0d9488
+service mail
+order 61
+pinned no

@@ -1,0 +1,8 @@
+[package]
+name = "foddi-efiboot"
+version = "0.1.0"
+edition = "2024"
+description = "UEFI boot entries (Boot####, BootOrder), without a heap"
+publish = false
+
+[dependencies]

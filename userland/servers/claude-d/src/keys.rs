@@ -1,8 +1,8 @@
 //! The agents' keys on the disk: the encrypted store of ADR-0064.
 //!
 //! `FoddiOS/agent-keys.bin` holds every key sealed under the device key
-//! (`FoddiOS/device-key`, 32 random bytes made at the first use); slot 0
-//! is Claude's. A key found as plain text (`FoddiOS/claude-key` from
+//! that `authd` keeps (ADR-0096): when the user has a password, it can be
+//! had only after the first sign-in. Slot 0 is Claude's. A key found as plain text (`FoddiOS/claude-key` from
 //! before the store, or `FoddiOS/agent-keys/N` put there by hand) is
 //! taken into the store at start and its file removed. Keys are never
 //! logged.
@@ -12,14 +12,16 @@ use core::fmt::Write;
 use foddi_agents::keys::{DEVICE_KEY, KEY_MAX, STORE_MAX, Store};
 use foddi_agents::route::PROVIDERS;
 use libfoddi::fs::Mount;
+use libfoddi::ipc::Handle;
 use libfoddi::println;
-use libfoddi::syscall::{self, EINVAL, ENODEV, ENOENT};
+use libfoddi::syscall::{self, EAGAIN, EINVAL, ENODEV, ENOENT};
 
 use crate::tools::Out;
 use crate::{account, ensure_dir, wipe};
 
 const STORE_PATH: &str = "FoddiOS/agent-keys.bin";
-const DEVICE_PATH: &str = "FoddiOS/device-key";
+/// `authd`, with the badge that may ask for the device key.
+pub const AUTHD: Handle = 8;
 /// The Claude key as text, as it was kept before the store.
 const OLD_CLAUDE_PATH: &str = "FoddiOS/claude-key";
 const PLAIN_DIR: &str = "FoddiOS/agent-keys";
@@ -34,37 +36,15 @@ fn store() -> &'static mut Store {
     unsafe { &mut *core::ptr::addr_of_mut!(STORE) }
 }
 
-/// The device key: read from the disk, or made and saved now. `None`
-/// when it can be neither read nor saved (no disk): keys then live in
-/// memory only.
-fn device(disk: &mut Mount) -> Option<&'static [u8; DEVICE_KEY]> {
+/// The device key, asked of `authd` once. `EAGAIN` before the user has
+/// signed in.
+fn device() -> Result<&'static [u8; DEVICE_KEY], i64> {
     // SAFETY: one thread; the key is written once, here.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(DEVICE) };
     if slot.is_none() {
-        let mut key = [0u8; DEVICE_KEY + 1];
-        let n = account::read_file(disk, DEVICE_PATH, &mut key);
-        if n != DEVICE_KEY {
-            if n != 0 {
-                println!("claude-d: the device key is damaged: saved keys cannot be read");
-                return None;
-            }
-            syscall::random(&mut key[..DEVICE_KEY]);
-            match ensure_dir(disk).and_then(|()| disk.save(DEVICE_PATH, &key[..DEVICE_KEY])) {
-                Ok(()) => {}
-                // Without a disk the keys work until the next start.
-                Err(ENODEV) => {}
-                Err(e) => {
-                    println!("claude-d: cannot save the device key: error {e}");
-                    return None;
-                }
-            }
-        }
-        let mut k = [0u8; DEVICE_KEY];
-        k.copy_from_slice(&key[..DEVICE_KEY]);
-        wipe(&mut key);
-        *slot = Some(k);
+        *slot = Some(libfoddi::auth::device_key(AUTHD)?);
     }
-    slot.as_ref()
+    slot.as_ref().ok_or(EAGAIN)
 }
 
 fn save(disk: &mut Mount) -> Result<(), i64> {
@@ -78,7 +58,8 @@ fn save(disk: &mut Mount) -> Result<(), i64> {
     }
 }
 
-/// Loads the store and takes in the keys found as plain text.
+/// Loads the store and takes in the keys found as plain text (again after
+/// the sign-in, when they could not be sealed before it).
 pub fn load(disk: &mut Mount) {
     let mut bytes = [0u8; STORE_MAX + 1];
     let n = account::read_file(disk, STORE_PATH, &mut bytes);
@@ -120,7 +101,7 @@ pub fn load(disk: &mut Mount) {
 }
 
 fn set_quiet(disk: &mut Mount, slot: u8, key: &[u8]) -> Result<(), i64> {
-    let Some(dev) = device(disk) else { return Err(ENODEV) };
+    let dev = device()?;
     let mut nonce = [0u8; 12];
     syscall::random(&mut nonce);
     if !store().set(dev, slot, key, nonce) {
@@ -146,6 +127,12 @@ pub fn remove(disk: &mut Mount, slot: u8) -> Result<(), i64> {
     }
 }
 
+/// Whether saved keys can be opened: the user has signed in, or has no
+/// password.
+pub fn open() -> bool {
+    device().is_ok()
+}
+
 /// Whether an agent has a key in the store.
 pub fn has(slot: u8) -> bool {
     store().has(slot)
@@ -153,11 +140,21 @@ pub fn has(slot: u8) -> bool {
 
 /// Opens the key of an agent into `out`; its length, 0 when there is
 /// none. The caller wipes `out` after use.
-pub fn get(disk: &mut Mount, slot: u8, out: &mut [u8]) -> usize {
+pub fn get(slot: u8, out: &mut [u8]) -> usize {
     if !store().has(slot) {
         return 0;
     }
-    let Some(dev) = device(disk) else { return 0 };
+    let dev = match device() {
+        Ok(d) => d,
+        Err(EAGAIN) => {
+            println!("claude-d: the saved keys open when the user signs in");
+            return 0;
+        }
+        Err(e) => {
+            println!("claude-d: no device key: error {e}");
+            return 0;
+        }
+    };
     match store().get(dev, slot, out) {
         Some(n) => n,
         None => {

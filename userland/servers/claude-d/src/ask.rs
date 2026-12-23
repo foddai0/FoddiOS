@@ -263,7 +263,7 @@ impl Job {
         let request = compatible_request(agent, self.request.system, self.request.max_tokens, "");
         // SAFETY: one thread, no session running: CHAT is free.
         let answer = unsafe { &mut *core::ptr::addr_of_mut!(CHAT) };
-        let mut tls = open_compatible(disk, ctx, slot, agent, &request, &turn, &[], answer)?;
+        let mut tls = open_compatible(ctx, slot, agent, &request, &turn, &[], answer)?;
         println!("claude-d: asking {name} for {} ({} bytes of context)", self.what, question.len());
         loop {
             let event = answer.next(&mut tls);
@@ -461,9 +461,7 @@ pub fn compatible_request<'a>(
 
 /// Sends a request to a service with an OpenAI-compatible API, with the
 /// user's key for it, and starts reading `answer`.
-#[allow(clippy::too_many_arguments)]
 pub fn open_compatible(
-    disk: &mut Mount,
     ctx: &Ctx,
     slot: usize,
     agent: &Agent,
@@ -484,7 +482,7 @@ pub fn open_compatible(
     // "Bearer " and the key, wiped on every way out.
     let mut auth = [0u8; 7 + KEY_MAX];
     auth[..7].copy_from_slice(b"Bearer ");
-    let key_len = keys::get(disk, slot as u8, &mut auth[7..]);
+    let key_len = keys::get(slot as u8, &mut auth[7..]);
     let result = (|| {
         // A service on the user's own network may need no key.
         let auth = match key_len {

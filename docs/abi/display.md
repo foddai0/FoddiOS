@@ -18,7 +18,7 @@ badge identifies it:
 | Badge | Who | Extra rights |
 |-------|-----|--------------|
 | 1 | PS/2 driver (from init) | `INPUT_*` |
-| 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE` |
+| 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE`, `SCREEN_LOCK`, `INPUT_IDLE` |
 | 3 | GPU driver (from init through devmgr) | `GPU_REGISTER` |
 | 4 | Remote desktop server (from init; its test `remote-check` until the server exists) | `REMOTE_*`, `INPUT_POINTER`, `INPUT_KEY`, `INPUT_CODE` |
 | 16+ | Apps, minted by the server on `CLIENT_NEW` and handed to the app by the shell | – |
@@ -164,7 +164,9 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 19 | `CLIENT_GONE` | `data[0]` badge | – (its surfaces are destroyed) |
 | 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer, bit 2 not a screen of this machine (a remote session's) |
 | 29 | `DISPLAY_STATS` | – | `data[0]` frames composed since start, `data[1]` pixels composed, `data[2]` time spent composing (time-stamp counter ticks), `data[3]` 1 when a GPU driver drives the screens, `data[4]` number of screens (any client, ADR-0072) |
-| 21 | `OUTPUT_CONFIGURE` | `data[0]` index, `data[1]` x,y, `data[2]` bit 0 make it the main screen | – (`EINVAL` if screens would overlap or not all touch) |
+| 30 | `SCREEN_LOCK` | `data[0]` surface, 0 to unlock (shell only, ADR-0096). While locked, only that surface is shown and gets input; the other screens are black, also after the surface or the shell is gone | – |
+| 31 | `INPUT_IDLE` | – (shell only) | `data[0]` ms since the last key, pointer movement or remote input |
+| 21 | `OUTPUT_CONFIGURE` | `data[0]` index, `data[1]` x,y, `data[2]` bit 0 make it the main screen, bit 1 more screens follow (nothing changes until the call without it, which places them all at once) | – (`EINVAL` if screens would overlap or not all touch) |
 | 22 | `POINTER_EASE` | `data[0]` bit 0 on/off | – |
 | 24 | `GPU_REGISTER` | `cap` = the driver's endpoint (`SEND`) | – (the server then drives the GPU protocol) |
 | 25 | `CLIPBOARD_SET` | `cap` = memory holding the text, `data[0]` its length in bytes (≤ 4 MiB; 0 without `cap` empties the clipboard) | `data[0]` new sequence number |

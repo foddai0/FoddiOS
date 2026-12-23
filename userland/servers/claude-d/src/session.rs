@@ -14,11 +14,13 @@
 use core::fmt::Write;
 
 use foddi_agents::Provider;
-use foddi_agents::origin::{self, Effect, Kind, Origins, Plain};
-use foddi_agents::route::{Agent, Task};
+use foddi_agents::origin::{self, Effect, Origins, Plain};
+use foddi_agents::route::{Agent, PER_TASK, Task};
 use foddi_agents::usage::Feature;
 use foddi_chatapi as chatapi;
-use foddi_claude::{Answer, Event, MODEL_BALANCED, Request, Stop, Turn, build_request};
+use foddi_claude::{
+    Answer, Event, MODEL_BALANCED, MODEL_SMALL, Request, Stop, Turn, build_request,
+};
 use foddi_json as json;
 use foddi_locale::time;
 use foddi_tls::Error;
@@ -34,8 +36,8 @@ use crate::ask::{self, Ctx};
 use crate::local;
 use crate::tools::{self, Call, Out, Plan};
 use crate::{
-    BODY, CALLS, LOG_PATH, OPT_DEFINITIONS, OPT_SYSTEM, OPT_SYSTEM_OTHER, RESULT, SYSTEM,
-    SYSTEM_LOCAL, SYSTEM_OTHER, TAIL, TAIL_SIZE, Tcp, account, connect,
+    BODY, CALLS, LOG_PATH, MAIL_SYSTEM, OPT_DEFINITIONS, OPT_SYSTEM, OPT_SYSTEM_OTHER, RESULT,
+    SYSTEM, SYSTEM_LOCAL, SYSTEM_OTHER, TAIL, TAIL_SIZE, Tcp, account, connect,
 };
 
 /// Tool rounds allowed for one question.
@@ -62,6 +64,20 @@ pub enum Confirm {
     Waiting,
     Allowed,
     Refused,
+}
+
+/// What a session is for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// The user talks to the assistant.
+    Chat { web: bool },
+    /// The storage optimization: its own prompt and tools, run by the
+    /// client.
+    Optimize,
+    /// A question of Mail's, about text from a stranger: no tools and no
+    /// web search, whatever the text says. Mail told the user that it goes
+    /// to Claude, so it goes to no other agent (ADR-0093).
+    Mail,
 }
 
 /// Where the answer comes from.
@@ -98,12 +114,10 @@ pub struct Session {
     /// conversation does not fit, but only before the first round: after
     /// that the history only grows, as the services require.
     first: usize,
-    web: bool,
+    pub kind: Kind,
     tail_len: usize,
     rounds: u32,
     pub phase: Phase,
-    /// An optimization session: its own prompt and tools, run by the client.
-    pub optimize: bool,
     /// Tokens of the question, as a local model counted them.
     prompt: u64,
     /// A local model's answer ended with the text just handed over.
@@ -161,17 +175,23 @@ pub fn first_ready(task: Task, claude_key: bool) -> Option<Agent> {
 /// one starts to answer; a chat question goes to the first ready one only.
 /// `ENOENT`: none is ready.
 pub fn start(
-    disk: &mut Mount,
     ctx: &Ctx,
     turns: [Turn<'static>; MAX_TURNS],
     count: usize,
-    web: bool,
-    optimize: bool,
+    kind: Kind,
     origins: Origins,
 ) -> Result<Session, i64> {
-    let task = if optimize { Task::Optimization } else { Task::Chat };
+    let task = if kind == Kind::Optimize { Task::Optimization } else { Task::Chat };
+    let agents = if kind == Kind::Mail {
+        // Slot 0 is Claude, always and alone.
+        let mut only = [None; PER_TASK];
+        only[0] = account::agent(0).filter(|a| a.kind == Provider::Anthropic).map(|a| (0, a));
+        only
+    } else {
+        account::agents_for(task)
+    };
     let mut last = ENOENT;
-    for (slot, agent) in account::agents_for(task).into_iter().flatten() {
+    for (slot, agent) in agents.into_iter().flatten() {
         if !ready(task, &agent, !ctx.key.is_empty()) {
             continue;
         }
@@ -186,11 +206,10 @@ pub fn start(
             turns,
             count,
             first: 0,
-            web,
+            kind,
             tail_len: 0,
             rounds: 0,
             phase: Phase::Stream,
-            optimize,
             prompt: 0,
             ended: None,
             helper: None,
@@ -198,14 +217,14 @@ pub fn start(
             searched: false,
             asked: 0,
         };
-        match s.send(disk, ctx) {
+        match s.send(ctx) {
             Ok(()) => return Ok(s),
             Err(e) => {
                 println!("claude-d: {} did not answer: error {e}", agent.name.as_str());
                 last = e;
                 // The window and the terminal named this agent before the
                 // question was sent: it never goes on to another one.
-                if !optimize {
+                if kind != Kind::Optimize {
                     break;
                 }
             }
@@ -262,13 +281,13 @@ pub fn nth_call(content: &[u8], n: usize) -> Option<Call<'_>> {
 /// The outside text a tool's result brings into the conversation.
 fn note_result(origins: &mut Origins, plan: &Plan) {
     match plan.action {
-        ACTION_READ => origins.add(Kind::File, plan.a.as_str()),
+        ACTION_READ => origins.add(origin::Kind::File, plan.a.as_str()),
         ACTION_LOCAL_MODEL if !plan.a.as_str().is_empty() => {
-            origins.add(Kind::File, plan.a.as_str());
+            origins.add(origin::Kind::File, plan.a.as_str());
         }
-        ACTION_NETWORK_DEVICES => origins.add(Kind::Network, ""),
-        ACTION_SYSTEM_EVENTS => origins.add(Kind::Journal, ""),
-        ACTION_SECURITY_STATUS => origins.add(Kind::Security, ""),
+        ACTION_NETWORK_DEVICES => origins.add(origin::Kind::Network, ""),
+        ACTION_SYSTEM_EVENTS => origins.add(origin::Kind::Journal, ""),
+        ACTION_SECURITY_STATUS => origins.add(origin::Kind::Security, ""),
         ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_HEALTH | ACTION_BACKUP_STATUS => {
             origins.add_names();
         }
@@ -282,7 +301,7 @@ impl Session {
         let mut o = self.origins;
         if self.searched {
             // The answer broke off before it named its pages.
-            o.add(Kind::Web, "");
+            o.add(origin::Kind::Web, "");
         }
         o
     }
@@ -293,7 +312,7 @@ impl Session {
             return;
         }
         if !self.answer.content().is_some_and(|c| self.origins.add_web(c)) {
-            self.origins.add(Kind::Web, "");
+            self.origins.add(origin::Kind::Web, "");
         }
     }
 
@@ -309,19 +328,26 @@ impl Session {
     /// the same tools and system prompt again in every round, so both use
     /// the prompt cache.
     fn request(&self) -> Request<'static> {
-        if self.optimize {
-            Request {
+        match self.kind {
+            Kind::Optimize => Request {
                 model: MODEL_BALANCED,
                 effort: Some("low"),
                 ..Request::chat(OPT_SYSTEM, false, OPT_DEFINITIONS)
-            }
-        } else {
-            Request::chat(SYSTEM, self.web, tools::DEFINITIONS)
+            },
+            // A short answer from the data it is given, as a diagnosis.
+            Kind::Mail => Request {
+                model: MODEL_SMALL,
+                max_tokens: 2048,
+                effort: Some("low"),
+                cache: false,
+                ..Request::chat(MAIL_SYSTEM, false, "")
+            },
+            Kind::Chat { web } => Request::chat(SYSTEM, web, tools::DEFINITIONS),
         }
     }
 
     fn feature(&self) -> Feature {
-        if self.optimize { Feature::Optimization } else { Feature::Chat }
+        if self.kind == Kind::Optimize { Feature::Optimization } else { Feature::Chat }
     }
 
     /// Leaves out the oldest turns, down to the next one of the user's.
@@ -342,7 +368,7 @@ impl Session {
     }
 
     /// Sends the question (and the tool loop so far) and starts reading.
-    fn send(&mut self, disk: &mut Mount, ctx: &Ctx) -> Result<(), i64> {
+    fn send(&mut self, ctx: &Ctx) -> Result<(), i64> {
         // The connections share their buffers: the old one goes first.
         self.link = Link::None;
         while self.first < self.count && !self.turns[self.first].from_user {
@@ -354,7 +380,7 @@ impl Session {
         self.link = match self.agent.kind {
             Provider::Anthropic => self.send_claude(ctx)?,
             Provider::Local => self.send_local()?,
-            _ => self.send_compatible(disk, ctx)?,
+            _ => self.send_compatible(ctx)?,
         };
         self.phase = Phase::Stream;
         Ok(())
@@ -382,7 +408,7 @@ impl Session {
             println!("claude-d: the API answered {status}: {text}");
             return Err(if status == 401 { EACCES } else { EIO });
         }
-        let web = if self.web { ", web search on" } else { "" };
+        let web = if self.kind == (Kind::Chat { web: true }) { ", web search on" } else { "" };
         println!(
             "claude-d: asking ({} turns{web}, round {})",
             self.count - self.first,
@@ -391,9 +417,9 @@ impl Session {
         Ok(Link::Claude(tls))
     }
 
-    fn send_compatible(&mut self, disk: &mut Mount, ctx: &Ctx) -> Result<Link, i64> {
+    fn send_compatible(&mut self, ctx: &Ctx) -> Result<Link, i64> {
         let agent = self.agent;
-        let (system, tools) = if self.optimize {
+        let (system, tools) = if self.kind == Kind::Optimize {
             (OPT_SYSTEM_OTHER, OPT_DEFINITIONS)
         } else {
             (SYSTEM_OTHER, tools::DEFINITIONS)
@@ -406,8 +432,7 @@ impl Session {
         let tls = loop {
             let turns = &turns[self.first..self.count];
             let tail = &tail()[..self.tail_len];
-            match ask::open_compatible(disk, ctx, self.slot, &agent, &request, turns, tail, chat())
-            {
+            match ask::open_compatible(ctx, self.slot, &agent, &request, turns, tail, chat()) {
                 Err(ENOMEM) => self.drop_oldest()?,
                 r => break r?,
             }
@@ -747,10 +772,10 @@ pub fn next_piece(
                         reply.data[1] = STOP_OTHER;
                         return Ok(false);
                     }
-                    s.send(disk, ctx)?;
+                    s.send(ctx)?;
                     continue;
                 };
-                if s.optimize {
+                if s.kind == Kind::Optimize {
                     // The client runs it and answers with TOOL_RESULT.
                     let (name, input) = (call.name, call.input);
                     let mut n = name.len().min(buf.len());

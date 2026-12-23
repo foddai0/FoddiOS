@@ -483,6 +483,179 @@ pub fn ecdsa_sign(secret: &[u8; 32], digest: &[u8; 32]) -> ([u8; 32], [u8; 32]) 
     }
 }
 
+// --------------------------------- group operations for password sign-in
+
+/// Operations on the P-256 group that password-authenticated key
+/// exchanges need (SAE, the WPA3 sign-in: IEEE 802.11-2020 section 12.4,
+/// used by `foddi-wifi`). Everything here runs in time independent of
+/// the values, which come from the password.
+pub mod group {
+    use super::*;
+
+    /// A point of the curve, possibly the point at infinity.
+    #[derive(Clone, Copy)]
+    pub struct Element(Point);
+
+    /// 1 if a is zero, else 0.
+    fn is_zero(a: &Fe) -> u64 {
+        let v = a[0] | a[1] | a[2] | a[3];
+        ((v | v.wrapping_neg()) >> 63) ^ 1
+    }
+
+    /// 1 if a = b, else 0 (both reduced).
+    fn equal(a: &Fe, b: &Fe) -> u64 {
+        is_zero(&[a[0] ^ b[0], a[1] ^ b[1], a[2] ^ b[2], a[3] ^ b[3]])
+    }
+
+    /// `b` if `pick` is 1, else `a`.
+    fn choose(a: &Fe, b: &Fe, pick: u64) -> Fe {
+        let m = pick.wrapping_neg();
+        let mut o = [0u64; 4];
+        for i in 0..4 {
+            o[i] = (a[i] & !m) | (b[i] & m);
+        }
+        o
+    }
+
+    /// a^e for a public exponent (most significant word first).
+    fn pow(a: &Fe, e: [u64; 4]) -> Fe {
+        let mut r = to_mont(&[1, 0, 0, 0]);
+        for w in e {
+            for bit in (0..64).rev() {
+                r = square(&r);
+                if (w >> bit) & 1 == 1 {
+                    r = mul(&r, a);
+                }
+            }
+        }
+        r
+    }
+
+    /// a^((p+1)/4): a square root of a when it has one (p = 3 mod 4).
+    fn sqrt(a: &Fe) -> Fe {
+        // (p + 1) / 4 = 2^254 - 2^222 + 2^190 + 2^94.
+        pow(a, [0x3fff_ffff_c000_0000, 0x4000_0000_0000_0000, 0x0000_0000_4000_0000, 0])
+    }
+
+    /// x^3 - 3x + b.
+    fn curve(x: &Fe) -> Fe {
+        let x3 = mul(&square(x), x);
+        let three_x = add(&add(x, x), x);
+        add(&sub(&x3, &three_x), &B)
+    }
+
+    impl Element {
+        /// Reads x and y (big-endian) and checks that the point is on the
+        /// curve.
+        pub fn from_xy(xy: &[u8; 64]) -> Option<Element> {
+            let mut b = [4u8; 65];
+            b[1..].copy_from_slice(xy);
+            decode_point(&b).map(Element)
+        }
+
+        /// x and y, or `None` for the point at infinity.
+        pub fn to_xy(&self) -> Option<[u8; 64]> {
+            let (x, y) = affine(&self.0)?;
+            let mut out = [0u8; 64];
+            out[..32].copy_from_slice(&x);
+            out[32..].copy_from_slice(&y);
+            Some(out)
+        }
+
+        /// Overwrites the point, for one that depends on a password.
+        pub fn wipe(&mut self) {
+            for w in [&mut self.0.x, &mut self.0.y, &mut self.0.z].into_iter().flatten() {
+                // SAFETY: `w` is a valid, exclusive reference.
+                unsafe { core::ptr::write_volatile(w, 0) };
+            }
+        }
+
+        pub fn add(&self, other: &Element) -> Element {
+            Element(point_add(&self.0, &other.0))
+        }
+
+        pub fn negate(&self) -> Element {
+            Element(Point { x: self.0.x, y: sub(&[0; 4], &self.0.y), z: self.0.z })
+        }
+
+        /// `k` times the point (big-endian scalar).
+        pub fn times(&self, k: &[u8; 32]) -> Element {
+            Element(scalar_mul(k, &self.0))
+        }
+
+        /// The point with this x whose y has the parity `odd` (0 or 1).
+        /// Only for an x that [`on_curve_x`] accepted.
+        pub fn lift_x(x: &[u8; 32], odd: u8) -> Element {
+            let x = to_mont(&reduce(from_be(x), 0));
+            let y = sqrt(&curve(&x));
+            let flip = (from_mont(&y)[0] & 1) ^ (odd & 1) as u64;
+            let y = choose(&y, &sub(&[0; 4], &y), flip);
+            Element(Point { x, y, z: to_mont(&[1, 0, 0, 0]) })
+        }
+
+        /// The simplified Shallue-van de Woestijne-Ulas map (RFC 9380
+        /// section 6.6.2, Z = -10) of a 48-byte number reduced modulo p.
+        pub fn map(u: &[u8; 48]) -> Element {
+            // u mod p, in Montgomery form: high * 2^256 + low.
+            let mut hi = [0u8; 32];
+            hi[16..].copy_from_slice(&u[..16]);
+            let u = to_mont(&add(&to_mont(&from_be(&hi)), &reduce(from_be(&u[16..]), 0)));
+            let one = to_mont(&[1, 0, 0, 0]);
+            let small = |v: u64| to_mont(&[v, 0, 0, 0]);
+            let z = sub(&[0; 4], &small(10));
+            let a = sub(&[0; 4], &small(3));
+            let zu2 = mul(&z, &square(&u));
+            // t = 1 / (z^2 u^4 + z u^2), or 0.
+            let m = add(&square(&zu2), &zu2);
+            let t = invert(&m);
+            // x1 = (-b / a) (1 + t), or b / (z a) when m = 0.
+            let minus_b_a = mul(&sub(&[0; 4], &B), &invert(&a));
+            let general = mul(&minus_b_a, &add(&one, &t));
+            let special = mul(&B, &invert(&mul(&z, &a)));
+            let x1 = choose(&general, &special, is_zero(&m));
+            let gx1 = curve(&x1);
+            let x2 = mul(&zu2, &x1);
+            let gx2 = curve(&x2);
+            let y1 = sqrt(&gx1);
+            let first = equal(&square(&y1), &gx1);
+            let x = choose(&x2, &x1, first);
+            let y = choose(&sqrt(&gx2), &y1, first);
+            let flip = (from_mont(&u)[0] ^ from_mont(&y)[0]) & 1;
+            let y = choose(&y, &sub(&[0; 4], &y), flip);
+            Element(Point { x, y, z: one })
+        }
+    }
+
+    /// 1 if `x` is below p and is the x coordinate of a point, else 0.
+    pub fn on_curve_x(x: &[u8; 32]) -> u8 {
+        let v = from_be(x);
+        let mut borrow = 0;
+        for i in 0..4 {
+            (_, borrow) = sbb(v[i], P[i], borrow);
+        }
+        let y2 = curve(&to_mont(&reduce(v, 0)));
+        (borrow & equal(&square(&sqrt(&y2)), &y2)) as u8
+    }
+
+    /// (a + b) mod n, for a and b below n.
+    pub fn scalar_add(a: &[u8; 32], b: &[u8; 32]) -> [u8; 32] {
+        to_be(&add_n(&from_be(a), &from_be(b)))
+    }
+
+    /// (v mod (n - 1)) + 1: any 32 bytes to a scalar from 1 to n - 1.
+    pub fn scalar_from(v: &[u8; 32]) -> [u8; 32] {
+        let v = from_be(v);
+        let mut m = N;
+        m[0] -= 1;
+        let mut d = [0u64; 4];
+        let mut borrow = 0;
+        for i in 0..4 {
+            (d[i], borrow) = sbb(v[i], m[i], borrow);
+        }
+        to_be(&add_n(&choose(&d, &v, borrow), &[1, 0, 0, 0]))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -570,6 +743,53 @@ mod tests {
                 &ss
             ));
         }
+    }
+
+    /// The curve map against RFC 9380 appendix J.1.1 (the message "abc" of
+    /// P256_XMD:SHA-256_SSWU_RO_): Q0 and Q1 from u[0] and u[1], and P.
+    #[test]
+    fn sswu_rfc9380() {
+        use group::Element;
+        let wide = |s: &str| -> [u8; 48] {
+            let mut w = [0u8; 48];
+            w[16..].copy_from_slice(&hex(s));
+            w
+        };
+        let q0 =
+            Element::map(&wide("afe47f2ea2b10465cc26ac403194dfb68b7f5ee865cda61e9f3e07a537220af1"));
+        let q1 =
+            Element::map(&wide("379a27833b0bfe6f7bdca08e1e83c760bf9a338ab335542704edcd69ce9e46e0"));
+        let x = |e: &Element| e.to_xy().unwrap()[..32].to_vec();
+        assert_eq!(x(&q0), hex("5219ad0ddef3cc49b714145e91b2f7de6ce0a7a7dc7406c7726c7e373c58cb48"));
+        assert_eq!(x(&q1), hex("019b7cb4efcfeaf39f738fe638e31d375ad6837f58a852d032ff60c69ee3875f"));
+        let y = |e: &Element| e.to_xy().unwrap()[32..].to_vec();
+        assert_eq!(y(&q0), hex("7950144e52d30acbec7b624c203b1996c99617d0b61c2442354301b191d93ecf"));
+        assert_eq!(y(&q1), hex("589a62d2b22357fed5449bc38065b760095ebe6aeac84b01156ee4252715446e"));
+        let p = q0.add(&q1);
+        assert_eq!(x(&p), hex("0bb8b87485551aa43ed54f009230450b492fead5f1cc91658775dac4a3388a0f"));
+        assert_eq!(y(&p), hex("5c41b3d0731a27a7b14bc0bf0ccded2d8751f83493404c84a88e71ffd424212e"));
+    }
+
+    #[test]
+    fn group_scalars_and_lifting() {
+        use group::{Element, on_curve_x, scalar_add, scalar_from};
+        let mut n1 = N;
+        n1[0] -= 1;
+        let one = to_be(&[1, 0, 0, 0]);
+        assert_eq!(scalar_from(&[0; 32]), one);
+        assert_eq!(scalar_from(&to_be(&n1)), one);
+        assert_eq!(scalar_add(&to_be(&n1), &one), [0; 32]);
+        assert_eq!(on_curve_x(&GX), 1);
+        // Not a coordinate below p.
+        assert_eq!(on_curve_x(&[0xff; 32]), 0);
+        let g = Element::lift_x(&GX, GY[31] & 1);
+        assert_eq!(g.to_xy().unwrap()[32..], GY);
+        let minus = Element::lift_x(&GX, 1 ^ GY[31] & 1);
+        assert_eq!(minus.to_xy(), g.negate().to_xy());
+        assert!(g.add(&minus).to_xy().is_none());
+        // About half of all numbers are x coordinates.
+        let hits: u32 = (0..64u8).map(|i| on_curve_x(&[i; 32]) as u32).sum();
+        assert!((16..48).contains(&hits), "{hits}");
     }
 
     const VECTOR: (&str, &str, &str, &str, &str) = (

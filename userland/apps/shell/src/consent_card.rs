@@ -135,6 +135,15 @@ impl ConsentCard {
         }
     }
 
+    /// Tells `consentd` that the screens are locked or unlocked. Locking ends
+    /// the open question.
+    pub fn locked(&mut self, d: &Display, f: &Fonts, lang: Lang, locked: bool) {
+        if let Err(e) = self.consent.locked(locked) {
+            println!("shell: consentd does not know that the screens are locked: error {e}");
+        }
+        self.check(d, f, lang);
+    }
+
     pub fn event(&mut self, d: &Display, f: &Fonts, lang: Lang, e: &Event) {
         let (x, y) = (e.x - MARGIN, e.y - MARGIN - self.extra);
         let over = match (DENY.contains(x, y), ALLOW.contains(x, y)) {

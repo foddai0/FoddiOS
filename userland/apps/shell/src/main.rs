@@ -20,7 +20,11 @@
 //! Settings), 14 = the Security Center
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
-//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `consentd`. Start argument 0: the system slot (0
+//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `authd` (the password,
+//! ADR-0096), 21 = the Wi-Fi service (passed on to Settings only, ADR-0097),
+//! 22 = `claude-d` and 23 = the shell itself with the badges of Mail (passed on
+//! to Mail), 24 = `consentd` (passed on to nobody, ADR-0101).
+//! Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -36,6 +40,7 @@ mod calendar;
 mod consent_card;
 mod desktop;
 mod health_card;
+mod input;
 mod lock;
 mod notify;
 mod profile;
@@ -93,9 +98,18 @@ pub const NVGPU: ipc::Handle = 18;
 /// settings (ADR-0090) and mints a badge for each Windows program and for
 /// Settings.
 pub const AUDIO: ipc::Handle = 19;
+/// The user's password (`authd`, ADR-0096), unbadged: the shell signs the
+/// user in and mints a badge for Settings and for apps that keep secrets.
+pub const AUTHD: ipc::Handle = 20;
+/// The Wi-Fi service (`wifid`), passed on to Settings and to nothing else:
+/// it is told passwords.
+pub const WIFI: ipc::Handle = 21;
+/// claude-d and the shell itself with Mail's badges, passed on to Mail.
+pub const CLAUDE_MAIL: ipc::Handle = 22;
+pub const SHELL_MAIL: ipc::Handle = 23;
 /// Questions about other AI programs (`consentd`): kept here, so that no
 /// app can answer them.
-pub const CONSENT: ipc::Handle = 20;
+pub const CONSENT: ipc::Handle = 24;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -131,6 +145,9 @@ pub const APP_EXIT_SHIFT: u32 = 8;
 pub const TIMER_QUICK: u64 = 1 << 18;
 
 fn main() -> i32 {
+    // Nobody is signed in yet, also when the shell starts again after a
+    // fault: until the desktop is there no other AI program gets anything.
+    let _ = libfoddi::consent::locked(CONSENT, true);
     let mut display = match Display::connect(DISPLAY) {
         Ok(d) => d,
         Err(e) => {
@@ -149,6 +166,14 @@ fn main() -> i32 {
         Ok(()) => println!("shell: appearance {} {}", look.theme.id(), look.mode.id()),
         Err(e) => println!("shell: cannot set the appearance: error {e}"),
     }
+    // The keyboard layout first: a password is typed with it.
+    let layout = profile::load_layout(&mut disk);
+    match display.set_keyboard_layout(layout) {
+        Ok(()) => println!("shell: keyboard layout {}", layout.code()),
+        Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
+    }
+    profile::restore_screens(&mut disk, &mut display);
+    let mut connect_claude = false;
     let (lang, name) = match profile::load(&mut disk) {
         Some((lang, name)) => {
             println!("shell: ready");
@@ -158,9 +183,19 @@ fn main() -> i32 {
             (lang, name)
         }
         None => {
-            let Some((lang, name)) = setup::run(&mut display, &fonts) else { return 1 };
-            profile::save(&mut disk, lang, &name);
-            (lang, name)
+            // The profile is gone or damaged but the password is there: ask
+            // for it before anything else.
+            if disk.is_some() && input::status().has_password {
+                println!("shell: no profile, but a password");
+                let user = setup::Name::new("FoddiOS");
+                let lang = foddi_locale::Lang::English;
+                if lock::run(&mut display, &fonts, lang, user).is_none() {
+                    return 1;
+                }
+            }
+            let Some(c) = setup::run(&mut display, &fonts, layout, &mut disk) else { return 1 };
+            connect_claude = c.connect_claude;
+            (c.lang, c.name)
         }
     };
     let mut desk = match desktop::Desktop::new(&mut display, &fonts, lang, &name, disk) {
@@ -170,6 +205,11 @@ fn main() -> i32 {
             return 1;
         }
     };
-    desk.start_app(&display, 0);
+    // The welcome window, or what the user asked for in the setup.
+    if connect_claude {
+        desk.open_claude(&display);
+    } else {
+        desk.start_app(&display, 0);
+    }
     desk.run(&mut display)
 }

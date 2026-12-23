@@ -163,6 +163,25 @@ impl Config {
         }
     }
 
+    /// Claude in slot 0 and only there, whatever the file says: the key
+    /// saved for that slot is the Claude key, and Mail's questions go to
+    /// it because the user was told that they go to Claude. Returns true
+    /// if something had to change.
+    pub fn claude_in_slot_0(&mut self) -> bool {
+        let mut changed = false;
+        for slot in 1..PROVIDERS {
+            if self.agents[slot].is_some_and(|a| a.kind == Provider::Anthropic) {
+                self.remove(slot);
+                changed = true;
+            }
+        }
+        if self.agents[0].is_none_or(|a| a.kind != Provider::Anthropic) {
+            self.agents[0] = Config::new().agents[0];
+            changed = true;
+        }
+        changed
+    }
+
     /// The slots whose saved key must be forgotten when `new` replaces
     /// this configuration (bit `n` for slot `n`): the agent is gone, or it
     /// now names another service. A key is for one service only: it must
@@ -327,6 +346,21 @@ mod tests {
         route security 1 0\n\
         route repair 3 1 0\n\
         route optimization 0\n";
+
+    #[test]
+    fn slot_0_is_always_claude_and_alone() {
+        let text = "provider 0 kind=openai name=X model=m\n\
+                    provider 1 kind=anthropic name=Y\n\
+                    provider 2 kind=local name=Z model=z\n\
+                    route chat 1 2 0\n";
+        let mut c = Config::parse(text);
+        assert!(c.claude_in_slot_0());
+        assert_eq!(c.agents[0], Config::new().agents[0]);
+        assert_eq!(c.agents[1], None);
+        assert_eq!(slots(&c, Task::Chat), [2, 0]);
+        assert!(!c.claude_in_slot_0());
+        assert!(!Config::new().claude_in_slot_0());
+    }
 
     #[test]
     fn a_key_never_follows_its_slot_to_another_service() {

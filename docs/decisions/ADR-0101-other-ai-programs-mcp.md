@@ -22,8 +22,8 @@ FoddiOS cannot know what such a program has read, which model drives it or where
 **How it is built**
 - `mcpd` listens on `127.0.0.1:11436`, path `/mcp`, and reads HTTP and JSON. It holds no authority: its only capabilities are the network and a badge of `claude-d` that can present a key and a call. A flaw in its parser can neither allow a program nor answer a question. It does see the keys that pass through it: a flaw there could read what those programs may read, but not change anything without the user.
 - `claude-d` decides whose a key is, checks the permission and the rate (120 calls a minute per program), and runs the same tools the agent uses, so there is one set of limits.
-- `consentd` carries the question to the desktop and the answer back. The shell cannot call `claude-d`, which blocks while it waits for the network, and `claude-d` cannot call the shell, which does not answer while the desktop is locked. `consentd` never waits for either. Its two sides have different badges: the side that asks cannot answer. No app gets a capability to it.
-- When nobody is at the desktop (locked, or not started) the call fails at once and says so. One question is open at a time.
+- `consentd` carries the question to the desktop and the answer back. The shell cannot call `claude-d`, which blocks while it waits for the network, and `claude-d` cannot call the shell, which does not answer before the first sign-in. `consentd` never waits for either. Its two sides have different badges: the side that asks cannot answer. No app gets a capability to it.
+- **Nobody there, nothing done.** Before the first sign-in and while the screens are locked (ADR-0096) every call fails at once and says so, reads included; locking ends the open question. The shell tells `consentd`, and `claude-d` asks it before each call. So a long job of another program stops when the screens lock by themselves; an option for that can come if people ask for it. One question is open at a time.
 - Web pages cannot use the port through the browser: a request with an `Origin` header, or for a host name other than this computer, is refused.
 - The protocol: revision 2026-07-28 (no sessions, each request complete in itself), and 2025-11-25 and 2025-06-18 for programs that have not moved yet. A call that waits for the user is answered as an event stream with a sign of life every 15 seconds. The parser is in `libc/mcp`, written from the public specification and tested on the host.
 
@@ -34,6 +34,8 @@ FoddiOS cannot know what such a program has read, which model drives it or where
 - **Questions in the Claude app.** It may not be open, and it shows another conversation.
 
 ## Consequences
+- In server mode there is no desktop, so these tools do not work.
+- If the shell stops and starts again, it says that the screens are locked before it shows the sign-in. If it could not start again at all, the last state would stay until the restart.
 - While `claude-d` waits for an AI service, the other programs wait too.
 - Reading is not asked about each time: a program can read everything in the folders chosen for it. The notice says so.
 - The reports on the state of the computer and the titles of the windows can name files outside those folders; they are separate permissions, and their notices say it.
@@ -41,6 +43,6 @@ FoddiOS cannot know what such a program has read, which model drives it or where
 - A program that has the key can ask again and again. It cannot act, and its questions come one at a time; the user can remove it, which also takes its open question back.
 - Copying the key puts it on the clipboard, which other apps can read. Settings says to clear it.
 - Next: programs on the local network, with sign-in and encryption, then the other way round, FoddiOS's agent using MCP servers the user adds.
-- `make test-mcp` boots with a test program that is refused without a key, lists the tools, reads the health report, and asks twice to delete a folder; it also tries to leave its folders.
+- `make test-mcp` boots with a test program that is refused without a key, lists the tools, reads the health report, and asks twice to delete a folder; it also tries to leave its folders, and to read before the sign-in and with the screens locked.
 
 Sources: the MCP specification, <https://modelcontextprotocol.io/specification/2026-07-28>.

@@ -1,19 +1,28 @@
 //! `storaged`: disk management (ADR-0024, protocol in `docs/abi/storage.md`).
 //!
 //! It lists the disks of the block driver and their partitions, creates
-//! and deletes GPT partitions, formats them as FAT32, and mounts the FAT32
-//! volumes of every disk but the system one: for each it starts a `fat`
-//! server bound to that partition and registers it with vfs as `/volN`.
+//! and deletes GPT partitions, formats them as FAT32 or FoddiFS (ADR-0091),
+//! and mounts the volumes of every disk but the system one: for each it
+//! starts a `fat` or `foddifs` server bound to that partition and registers
+//! it with vfs as `/volN`. A volume never changes filesystem unless a
+//! client asks to format it. NTFS volumes (Windows disks, ADR-0108) get an
+//! `ntfs` server, which only reads; they are mounted from the system disk
+//! and the USB disk too, whose other volumes are served as `/disk`,
+//! `/system` and `/usb`.
 //!
 //! The disk FoddiOS runs from (the one holding `/disk` or `/system`) is
 //! never changed, and MBR disks are only listed. Every change is logged.
 //!
 //! Capabilities: 0 = the storaged endpoint (receive), 1 = the block
 //! endpoint (send + grant, unbadged: each volume's fat gets a badge of its
-//! own), 2 = vfs (send, badged as storaged's).
+//! own), 2 = vfs (send, badged as storaged's), 3 = the USB disk's block
+//! endpoint (send, storaged's badge), 4 = the same (send + grant, unbadged,
+//! for the volumes).
 
 #![no_std]
 #![no_main]
+
+extern crate alloc;
 
 mod layout;
 
@@ -27,12 +36,15 @@ use libfoddi::storage as stg;
 use libfoddi::syscall::{self, EINVAL, EIO, ENODEV, ENOENT, ENOSPC, EPERM};
 
 libfoddi::entry!(main);
+libfoddi::heap!();
 
 const ENDPOINT: Handle = 0;
 const BLOCK: Handle = 1;
 const VFS: Handle = 2;
 /// The USB disk's block endpoint (xhci), under storaged's own badge.
 const USB_BLOCK: Handle = 3;
+/// The same endpoint, to give each volume on it a badge of its own.
+const USB_VOLUMES: Handle = 4;
 
 const MAX_DISKS: usize = 16;
 const MAX_VOLUMES: usize = 15;
@@ -174,6 +186,12 @@ impl Disks {
         Ok(())
     }
 
+    /// Makes the writes to `disk` so far permanent (its cache is emptied).
+    fn flush(&mut self, disk: usize) -> Result<(), i64> {
+        let block = self.select(disk)?;
+        fs::disk_flush(block)
+    }
+
     fn zero(&mut self, disk: usize, mut lba: u64, mut count: u64) -> Result<(), i64> {
         let block = self.select(disk)?;
         self.buf.fill(0);
@@ -192,27 +210,128 @@ impl Disks {
     }
 }
 
-/// A partition of a disk seen by the FAT32 formatter.
-struct Partition<'a> {
-    disks: &'a mut Disks,
-    disk: usize,
-    start: u64,
+/// The filesystems a volume can have.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filesystem {
+    Fat32,
+    FoddiFs,
+    /// Read only: it cannot be asked for in a format request.
+    Ntfs,
 }
 
-impl foddi_fatfmt::Sectors for Partition<'_> {
+impl Filesystem {
+    /// From the word of a format request.
+    fn from_word(word: u64) -> Result<Filesystem, i64> {
+        match word {
+            stg::FORMAT_FAT32 => Ok(Filesystem::Fat32),
+            stg::FORMAT_FODDIFS => Ok(Filesystem::FoddiFs),
+            _ => Err(EINVAL),
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Filesystem::Fat32 => "FAT32",
+            Filesystem::FoddiFs => "FoddiFS",
+            Filesystem::Ntfs => "NTFS",
+        }
+    }
+}
+
+const PER_BLOCK: u64 = (foddi_foddifs::BLOCK / SECTOR) as u64;
+
+/// Where a volume is made, seen by the formatters: a partition, or both
+/// halves of a mirror.
+struct Target<'a> {
+    disks: &'a mut Disks,
+    /// (disk, first sector) of each copy.
+    copies: &'a [(usize, u64)],
+    sectors: u64,
+}
+
+impl foddi_fatfmt::Sectors for Target<'_> {
     type Error = i64;
     fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), i64> {
-        self.disks.write(self.disk, self.start + lba, data)
+        for &(disk, start) in self.copies {
+            self.disks.write(disk, start + lba, data)?;
+        }
+        Ok(())
     }
 
     fn zero(&mut self, lba: u64, count: u64) -> Result<(), i64> {
-        self.disks.zero(self.disk, self.start + lba, count)
+        for &(disk, start) in self.copies {
+            self.disks.zero(disk, start + lba, count)?;
+        }
+        Ok(())
     }
 }
 
-/// A volume storaged serves: where it is and the fat server behind it.
+impl foddi_foddifs::Device for Target<'_> {
+    fn blocks(&self) -> u64 {
+        self.sectors / PER_BLOCK
+    }
+
+    fn read(&mut self, block: u64, out: &mut [u8]) -> Result<(), foddi_foddifs::Error> {
+        let (disk, start) = self.copies[0];
+        for (i, part) in out.chunks_mut(BUF_SIZE).enumerate() {
+            let lba = start + block * PER_BLOCK + (i * BUF_SIZE / SECTOR) as u64;
+            let got = self.disks.read(disk, lba, part.len() / SECTOR);
+            part.copy_from_slice(got.map_err(|_| foddi_foddifs::Error::Io)?);
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, block: u64, data: &[u8]) -> Result<(), foddi_foddifs::Error> {
+        foddi_fatfmt::Sectors::write(self, block * PER_BLOCK, data)
+            .map_err(|_| foddi_foddifs::Error::Io)
+    }
+
+    fn flush(&mut self) -> Result<(), foddi_foddifs::Error> {
+        for &(disk, _) in self.copies {
+            self.disks.flush(disk).map_err(|_| foddi_foddifs::Error::Io)?;
+        }
+        Ok(())
+    }
+}
+
+impl Target<'_> {
+    /// Makes an empty `kind` volume, `hidden` sectors after the start of
+    /// its disk.
+    fn format(mut self, kind: Filesystem, hidden: u64, label: &str) -> Result<(), i64> {
+        let mut random = [0u8; 32];
+        syscall::random(&mut random);
+        if kind == Filesystem::FoddiFs {
+            let time = syscall::time_now_ms() as i64;
+            return match foddi_foddifs::Volume::format(self, random, label, time) {
+                Ok(_) => Ok(()),
+                Err(foddi_foddifs::Error::Invalid) => Err(ENOSPC),
+                Err(_) => Err(EIO),
+            };
+        }
+        // What a FoddiFS volume here was known by.
+        foddi_fatfmt::Sectors::zero(&mut self, 0, 2 * PER_BLOCK)?;
+        let opts = foddi_fatfmt::Options {
+            sectors: self.sectors,
+            hidden: u32::try_from(hidden).unwrap_or(u32::MAX),
+            label: &label_bytes(label),
+            serial: u32::from_le_bytes([random[0], random[1], random[2], random[3]]),
+            cluster_sectors: 0,
+        };
+        foddi_fatfmt::format(&mut self, &opts).map_err(|e| match e {
+            foddi_fatfmt::Error::BadSize => ENOSPC,
+            foddi_fatfmt::Error::Io(e) => e,
+        })?;
+        for &(disk, _) in self.copies {
+            self.disks.flush(disk)?;
+        }
+        Ok(())
+    }
+}
+
+/// A volume storaged serves: where it is and the `fat` or `foddifs` server
+/// behind it.
 /// A mirrored volume is found by either member's partition and has a
-/// `mirror` server between `fat` and the disks.
+/// `mirror` server between that one and the disks.
 #[derive(Clone, Copy)]
 struct Volume {
     disk: usize,
@@ -246,30 +365,6 @@ const PACER: u64 = 1 << 63;
 impl Volume {
     fn at(&self, disk: usize, first: u64) -> bool {
         (self.disk, self.first) == (disk, first) || self.other == Some((disk, first))
-    }
-}
-
-/// Both members of a mirror seen by the FAT32 formatter.
-struct Mirrored<'a> {
-    disks: &'a mut Disks,
-    /// (disk, first data sector) of each member.
-    members: [(usize, u64); 2],
-}
-
-impl foddi_fatfmt::Sectors for Mirrored<'_> {
-    type Error = i64;
-    fn write(&mut self, lba: u64, data: &[u8]) -> Result<(), i64> {
-        for (disk, start) in self.members {
-            self.disks.write(disk, start + lba, data)?;
-        }
-        Ok(())
-    }
-
-    fn zero(&mut self, lba: u64, count: u64) -> Result<(), i64> {
-        for (disk, start) in self.members {
-            self.disks.zero(disk, start + lba, count)?;
-        }
-        Ok(())
     }
 }
 
@@ -341,7 +436,7 @@ fn text<'a>(words: &[u64], out: &'a mut [u8; 32]) -> &'a str {
 }
 
 impl State {
-    /// Reads every disk's layout again and mounts the FAT32 volumes that
+    /// Reads every disk's layout again and mounts the volumes that
     /// are not mounted yet.
     fn scan(&mut self) {
         for disk in 0..self.count {
@@ -352,18 +447,26 @@ impl State {
             self.layouts[disk] = l;
         }
         for disk in 0..self.count {
-            // Their volumes are served elsewhere (/disk, /system, /usb);
-            // an ejected disk's stay unmounted.
-            if self.layouts[disk].system
-                || self.layouts[disk].removable
-                || self.ejected & 1 << disk != 0
-            {
+            // An ejected disk's volumes stay unmounted.
+            if self.ejected & 1 << disk != 0 {
                 continue;
             }
+            // Their FAT32 volumes are served elsewhere (/disk, /system,
+            // /usb); only Windows volumes are mounted from here.
+            let served = self.layouts[disk].system || self.layouts[disk].removable;
             for i in 0..self.layouts[disk].count {
                 let item = self.layouts[disk].items[i];
-                if item.kind == stg::KIND_FAT32 && self.volume_at(disk, item.first).is_none() {
-                    let _ = self.mount(disk, item.first);
+                let kind = match item.kind {
+                    stg::KIND_FAT32 => Filesystem::Fat32,
+                    stg::KIND_FODDIFS => Filesystem::FoddiFs,
+                    stg::KIND_NTFS => Filesystem::Ntfs,
+                    _ => continue,
+                };
+                if served && kind != Filesystem::Ntfs {
+                    continue;
+                }
+                if self.volume_at(disk, item.first).is_none() {
+                    let _ = self.mount(disk, item.first, item.sectors, kind);
                 }
             }
         }
@@ -412,28 +515,40 @@ impl State {
         self.volumes.iter().position(|v| v.is_some_and(|v| v.at(disk, first)))
     }
 
-    /// Starts a fat server for the FAT32 volume at `first` on `disk` and
-    /// mounts it as `/volN`.
-    fn mount(&mut self, disk: usize, first: u64) -> Result<u32, i64> {
+    /// Starts a server for the volume at `first` on `disk` and mounts it as
+    /// `/volN`.
+    fn mount(
+        &mut self,
+        disk: usize,
+        first: u64,
+        sectors: u64,
+        kind: Filesystem,
+    ) -> Result<u32, i64> {
         let slot = self.volumes.iter().position(Option::is_none).ok_or(ENOSPC)?;
         let number = (1..=MAX_VOLUMES as u32)
             .find(|n| !self.volumes.iter().flatten().any(|v| v.number == *n))
             .ok_or(ENOSPC)?;
-        let blk = ipc::cap_mint(BLOCK, rights::SEND | rights::GRANT, BADGE_VOLUME + slot as u64)?;
+        // The USB driver has one disk: 0 says so to the server.
+        let (from, number_on_driver) = match self.disks.removable(disk) {
+            true => (USB_VOLUMES, 0),
+            false => (BLOCK, disk as u64 + 1),
+        };
+        let blk = ipc::cap_mint(from, rights::SEND | rights::GRANT, BADGE_VOLUME + slot as u64)?;
         let volume =
             Volume { disk, first, other: None, number, process: 0, endpoint: 0, mirror: None };
-        self.start_volume(slot, volume, blk, disk as u64 + 1, first)
+        self.start_volume(slot, volume, blk, kind, [number_on_driver, first, sectors])
     }
 
-    /// Starts `fat` on the block device `blk` (disk `fat_disk` from 1,
-    /// volume at `fat_first`), checks it, and registers it with vfs.
+    /// Starts the server of a `kind` volume on the block device `blk` (the
+    /// disk from 1, the volume's first sector and its sectors in `at`),
+    /// checks it, and registers it with vfs.
     fn start_volume(
         &mut self,
         slot: usize,
         mut volume: Volume,
         blk: Handle,
-        fat_disk: u64,
-        fat_first: u64,
+        kind: Filesystem,
+        at: [u64; 3],
     ) -> Result<u32, i64> {
         let (disk, first, number) = (volume.disk, volume.first, volume.number);
         let endpoint = match ipc::endpoint_create() {
@@ -445,7 +560,11 @@ impl State {
             }
         };
         let grants = [Grant::only(endpoint, rights::RECV), Grant::only(blk, rights::SEND)];
-        let spawned = process::spawn("fat", &grants, [3, fat_disk, fat_first, 0]);
+        let spawned = match kind {
+            Filesystem::Fat32 => process::spawn("fat", &grants, [3, at[0], at[1], 0]),
+            Filesystem::FoddiFs => process::spawn("foddifs", &grants, [at[0], at[1], at[2], 0]),
+            Filesystem::Ntfs => process::spawn("ntfs", &grants, [at[0], at[1], at[2], 0]),
+        };
         let _ = ipc::cap_close(blk);
         match spawned {
             Ok(p) => volume.process = p,
@@ -607,8 +726,14 @@ impl State {
                 ],
             }),
         };
-        let fat_blk = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 1)?;
-        let n = self.start_volume(slot, volume, fat_blk, 1, 0)?;
+        let start =
+            self.disks.read(main.0, main.1 + mirror::DATA_OFFSET, foddi_foddifs::PROBE_SECTORS)?;
+        let kind = match foddi_foddifs::find(start) {
+            Some(_) => Filesystem::FoddiFs,
+            None => Filesystem::Fat32,
+        };
+        let volume_blk = ipc::cap_mint(endpoint, rights::SEND | rights::GRANT, 1)?;
+        let n = self.start_volume(slot, volume, volume_blk, kind, [1, 0, sectors])?;
         if filling != 0 {
             start_pacer(endpoint)?;
             println!("storaged: mirror /vol{n}: copying onto its second disk");
@@ -680,7 +805,13 @@ impl State {
 
     /// Makes a mirrored volume from the largest free area of disks `a` and
     /// `b` (ADR-0025), formats it and mounts it.
-    fn make_mirror(&mut self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
+    fn make_mirror(
+        &mut self,
+        a: usize,
+        b: usize,
+        label: &str,
+        kind: Filesystem,
+    ) -> Result<u32, i64> {
         self.editable(a)?;
         self.editable(b)?;
         // A mirror half that can be pulled out at any time is no mirror.
@@ -734,22 +865,9 @@ impl State {
             };
             self.disks.write(disk, start, &header.encode())?;
         }
-        let mut serial = [0u8; 4];
-        syscall::random(&mut serial);
-        let upper = label_bytes(label);
-        let opts = foddi_fatfmt::Options {
-            sectors: data,
-            hidden: 0,
-            label: &upper,
-            serial: u32::from_le_bytes(serial),
-            cluster_sectors: 0,
-        };
         let members = [(a, sa + mirror::DATA_OFFSET), (b, sb + mirror::DATA_OFFSET)];
-        let mut dev = Mirrored { disks: &mut self.disks, members };
-        foddi_fatfmt::format(&mut dev, &opts).map_err(|e| match e {
-            foddi_fatfmt::Error::BadSize => ENOSPC,
-            foddi_fatfmt::Error::Io(e) => e,
-        })?;
+        let to = Target { disks: &mut self.disks, copies: &members, sectors: data };
+        to.format(kind, 0, label)?;
         println!(
             "storaged: mirror '{label}' created on disks {} and {}: {data} sectors",
             a + 1,
@@ -760,9 +878,15 @@ impl State {
         Ok(self.volumes[slot].map_or(0, |v| v.number))
     }
 
-    /// Unmounts the volume in `slot`: vfs forgets the name, then its fat
-    /// server stops.
+    /// Unmounts the volume in `slot`: vfs forgets the name, then its server
+    /// makes the last changes permanent and stops.
     fn unmount(&mut self, slot: usize) {
+        let number = self.volumes[slot].map_or(0, |v| v.number);
+        if number != 0
+            && let Err(e) = self.volume_mount(number).and_then(|m| m.sync())
+        {
+            println!("storaged: the last changes of /vol{number} may be lost: error {e}");
+        }
         if let Some(m) = self.maint[slot].take() {
             m.detach();
         }
@@ -824,7 +948,8 @@ impl State {
         self.disks.write(disk, gpt.backup_header_lba(), &gpt.header(true))?;
         let mut mbr = [0u8; SECTOR];
         gpt.protective_mbr(&mut mbr);
-        self.disks.write(disk, 0, &mbr)
+        self.disks.write(disk, 0, &mbr)?;
+        self.disks.flush(disk)
     }
 
     fn new_table(&mut self, disk: usize) -> Result<(), i64> {
@@ -866,7 +991,7 @@ impl State {
             .add(Entry::new(Guid::BASIC_DATA, id, start, start + count - 1, name))
             .map_err(|_| ENOSPC)?;
         // Nothing old may look like a volume at its start.
-        self.disks.zero(disk, start, 1)?;
+        self.disks.zero(disk, start, 2 * PER_BLOCK)?;
         self.store_gpt(disk)?;
         println!(
             "storaged: created partition {} '{name}' on disk {}: sectors {start}..{}",
@@ -906,39 +1031,38 @@ impl State {
         Ok(())
     }
 
-    fn format(&mut self, disk: usize, entry: usize, label: &str) -> Result<u32, i64> {
+    fn format(
+        &mut self,
+        disk: usize,
+        entry: usize,
+        label: &str,
+        kind: Filesystem,
+    ) -> Result<u32, i64> {
         let l = self.layouts.get(disk).ok_or(EINVAL)?;
         if l.items[..l.count].iter().any(|i| i.kind == stg::KIND_MIRROR && i.entry == entry) {
             // Formatting one member would break the mirror.
             return Err(EINVAL);
         }
+        if l.removable && kind != Filesystem::Fat32 {
+            // USB disks are served by their own `fat` as /usb.
+            println!("storaged: refused: {} on a USB disk", kind.name());
+            return Err(EINVAL);
+        }
         let (_, part) = self.take_partition(disk, entry)?;
-        let mut serial = [0u8; 4];
-        syscall::random(&mut serial);
-        let upper = label_bytes(label);
-        let opts = foddi_fatfmt::Options {
-            sectors: part.sectors(),
-            hidden: u32::try_from(part.first_lba).unwrap_or(u32::MAX),
-            label: &upper,
-            serial: u32::from_le_bytes(serial),
-            cluster_sectors: 0,
-        };
-        let mut dev = Partition { disks: &mut self.disks, disk, start: part.first_lba };
-        foddi_fatfmt::format(&mut dev, &opts).map_err(|e| match e {
-            foddi_fatfmt::Error::BadSize => ENOSPC,
-            foddi_fatfmt::Error::Io(e) => e,
-        })?;
+        let copies = [(disk, part.first_lba)];
+        let to = Target { disks: &mut self.disks, copies: &copies, sectors: part.sectors() };
+        to.format(kind, part.first_lba, label)?;
         println!(
-            "storaged: formatted partition {} on disk {} as FAT32 '{}'",
+            "storaged: formatted partition {} on disk {} as {} '{label}'",
             entry + 1,
             disk + 1,
-            label
+            kind.name(),
         );
         if self.layouts[disk].removable {
             // The USB disk's own fat server finds the new volume (/usb).
             return Ok(0);
         }
-        self.mount(disk, part.first_lba)
+        self.mount(disk, part.first_lba, part.sectors(), kind)
     }
 }
 
@@ -1207,6 +1331,12 @@ impl State {
     fn usb_changed(&mut self) {
         // A disk that went (or came) is no longer ejected.
         self.ejected &= !(1 << self.disks.fixed);
+        // What was mounted from the disk that was there.
+        for slot in 0..MAX_VOLUMES {
+            if self.volumes[slot].is_some_and(|v| v.disk == self.disks.fixed) {
+                self.unmount(slot);
+            }
+        }
         self.count = self.disks.count().min(MAX_DISKS);
         self.log_usb();
         self.scan();
@@ -1456,7 +1586,9 @@ fn main() -> i32 {
             stg::STG_MIRROR => {
                 let label = text(&msg.data[3..6], &mut buf);
                 let label = if label.is_empty() { "MIRROR" } else { label };
-                s.make_mirror(disk, msg.data[1] as usize, label).map(|n| reply.data[0] = n as u64)
+                Filesystem::from_word(msg.data[2])
+                    .and_then(|kind| s.make_mirror(disk, msg.data[1] as usize, label, kind))
+                    .map(|n| reply.data[0] = n as u64)
             }
             stg::STG_MIRROR_DETACH => s.mirror_detach(disk, msg.data[1] as usize),
             stg::STG_MIRROR_REPAIR => s.mirror_repair(disk, msg.data[1] as usize),
@@ -1469,7 +1601,9 @@ fn main() -> i32 {
             stg::STG_DELETE => s.delete(disk, msg.data[1] as usize),
             stg::STG_FORMAT => {
                 let label = text(&msg.data[3..6], &mut buf);
-                s.format(disk, msg.data[1] as usize, label).map(|n| reply.data[0] = n as u64)
+                Filesystem::from_word(msg.data[2])
+                    .and_then(|kind| s.format(disk, msg.data[1] as usize, label, kind))
+                    .map(|n| reply.data[0] = n as u64)
             }
             _ => Err(EINVAL),
         };

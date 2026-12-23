@@ -12,6 +12,7 @@ pub const VERSION: &str = "1.2.0-dev";
 
 pub mod apps;
 pub mod audio;
+pub mod auth;
 pub mod backup;
 pub mod claude;
 pub mod consent;
@@ -24,8 +25,10 @@ pub mod heap;
 pub mod ipc;
 pub mod llm;
 pub mod net;
+pub mod openfiles;
 pub mod optimize;
 pub mod process;
+pub mod screens;
 pub mod security;
 pub mod sharing;
 pub mod shell;
@@ -38,6 +41,7 @@ pub mod update;
 pub mod vm;
 pub mod vmsvc;
 pub mod volumes;
+pub mod wifi;
 pub mod winobj;
 
 static mut START_ARGS: [u64; 4] = [0; 4];

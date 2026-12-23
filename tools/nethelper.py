@@ -62,6 +62,11 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   digits that the Makefile makes for each run and also puts on the test
   disk; nothing is kept after the helper stops. Both refuse an upload that
   holds the test files' plain text.
+- IMAP with TLS on TCP 127.0.0.1:8458 and mail submission with STARTTLS on
+  8587: stand-in mail services for the Mail app (tools/mail_standin.py).
+- HTTPS on TCP 127.0.0.1:8457: stand-in calendar services for the Calendar
+  app: CalDAV, a published calendar and Microsoft Graph
+  (tools/calendar_standin.py).
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
   test forwards those ports into the guest (QEMU_HOSTFWD in
@@ -88,6 +93,8 @@ import base64
 import hashlib
 import hmac
 import urllib.parse
+
+import mail_standin
 
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
 
@@ -629,6 +636,10 @@ def start_usage(request, k):
 # Claude Sonnet 5.6 at low effort with the cache, a diagnosis on Claude
 # Haiku 5.5 at low effort, with a small answer limit, without the cache
 # and without the fallbacks field.
+# How the system prompt of the Mail app's questions starts.
+MAIL_PROMPT = "You read one e-mail for the Mail app"
+
+
 def bad_request(request, tools):
     model, system = request["model"], request.get("system")
     cached = (request.get("cache_control") == {"type": "ephemeral"} and isinstance(system, list)
@@ -639,6 +650,11 @@ def bad_request(request, tools):
               and "cache_control" not in request and isinstance(system, str)
               and request.get("max_tokens", 0) <= 2048)
         return None if ok else "diagnosis: wrong model or settings"
+    if MAIL_PROMPT in str(system):
+        ok = (model == "claude-haiku-5-5" and effort == "low" and "fallbacks" not in request and not tools
+              and "cache_control" not in request and isinstance(system, str)
+              and request.get("max_tokens", 0) <= 2048)
+        return None if ok else "mail: wrong model or settings"
     if "trim_volume" in tools:
         ok = model == "claude-sonnet-5-6" and effort == "low" and cached and request.get("fallbacks") == "default"
         return None if ok else "optimization: wrong model or settings"
@@ -900,6 +916,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             index = 2
         answer = (f"Ciao! Questa è la risposta di prova al messaggio {turns}: \"{question}\". "
                   "Le risposte arrivano a pezzi, come dal vero Claude.")
+        if MAIL_PROMPT in str(request.get("system", "")):
+            answer = mail_standin.event_answer(request, question)
         if "diagnosis service" in str(request.get("system", "")):
             # A3 diagnosis (ADR-0034): one question, no tools, with the
             # incident, the health report and the journal's warnings.
@@ -1084,10 +1102,15 @@ class FirmwareHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(bytes(data))
 
 
-def https_server(port, kind, handler=Handler):
+def server_context(kind):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(os.path.join(CERTS, f"chain-{kind}.pem"), os.path.join(CERTS, f"server-{kind}.key"))
+    return ctx
+
+
+def https_server(port, kind, handler=Handler):
+    ctx = server_context(kind)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
     server.serve_forever()
@@ -1724,6 +1747,8 @@ import io
 import secrets
 import tarfile
 
+from calendar_standin import CalendarHandler
+
 REGISTRY_TOKENS = {}
 
 
@@ -1869,6 +1894,8 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
 
 
 threading.Thread(target=https_server, args=(8456, "ec", RegistryHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8457, "ec", CalendarHandler), daemon=True).start()
+mail_standin.serve(server_context("ec"))
 threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
 threading.Thread(target=https_server, args=(8455, "ec", CloudHandler), daemon=True).start()

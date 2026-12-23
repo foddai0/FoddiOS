@@ -30,6 +30,10 @@ pub const CLAUDE_FORGET: u64 = 4;
 /// is ready). Reply: `data[0]` = length of its name
 /// in the buffer, `data[1]` = its kind.
 pub const CLAUDE_ASK: u64 = 5;
+/// The badge of Mail's capability: its questions carry text from
+/// strangers, so they get no tools, no web search and none of the user's
+/// files, and it may do nothing but attach, look at the status and ask.
+pub const BADGE_MAIL: u64 = 4;
 /// Wait for the next piece of the answer. Reply: `data[0]` = kind
 /// (`PIECE_*`), `data[1]` = text length in the buffer or stop code.
 pub const CLAUDE_NEXT: u64 = 6;
@@ -115,7 +119,7 @@ pub const MCP_FAILED: u64 = 1;
 pub const MCP_WAITING: u64 = 2;
 
 /// The badge of `mcpd`'s capability to `claude-d`.
-pub const BADGE_MCP: u64 = 4;
+pub const BADGE_MCP: u64 = 5;
 
 pub const PIECE_TEXT: u64 = 1;
 pub const PIECE_SEARCHING: u64 = 2;

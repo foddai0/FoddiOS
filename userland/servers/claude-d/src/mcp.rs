@@ -6,6 +6,8 @@
 //! (`tools.rs`). FoddiOS does not know what the program has read, so every
 //! change waits for the user, whatever full control says; the question
 //! goes to the desktop through `consentd`, where `mcpd` cannot answer it.
+//! Nothing runs, reads included, before the first sign-in and while the
+//! screens are locked.
 //! Every call that runs, asks or tries to leave the folders of its program
 //! is in the activity log, reads too.
 
@@ -26,7 +28,7 @@ use crate::tools::{self, Call, Out, Plan};
 use crate::{RESULT, SETTINGS_BADGE, ensure_dir, wipe};
 
 const PATH: &str = "FoddiOS/mcp.conf";
-const CONSENTD: Handle = 8;
+const CONSENTD: Handle = 9;
 const CONSENT_BUF: u64 = 0x3300_0000;
 /// How long the user has to answer.
 const ANSWER_MS: u64 = 2 * 60 * 1000;
@@ -243,6 +245,14 @@ impl Mcp {
                 if offered::permission(&sent[..name]).is_none_or(|p| p & client.allow == 0) {
                     return Err(EPERM);
                 }
+                // The user may be away: nothing is read or done for others
+                // before the first sign-in and while the screens are locked.
+                if !self.consent()?.present() {
+                    let text = "The computer is locked: these tools work only while the user \
+                                is signed in and the screen is unlocked. Try again later.";
+                    done(buf, reply, text, true);
+                    return Ok(());
+                }
                 if !self.within_rate(client.id) {
                     done(buf, reply, "Too many calls: wait a minute.", true);
                     return Ok(());
@@ -314,11 +324,6 @@ impl Mcp {
             }
         };
         if plan.effect == Effect::Reads {
-            if plan.action == ACTION_LIST_WINDOWS && !self.consent()?.present() {
-                // The shell answers only once the desktop is there.
-                done(buf, reply, "The desktop is not open.", true);
-                return Ok(());
-            }
             run(client, &call, &plan, ctx, reply);
             return finish(buf, reply);
         }
@@ -348,7 +353,7 @@ impl Mcp {
             Ok(t) => t,
             Err(ENODEV | EAGAIN) => {
                 log_action(ctx.disk, &plan, &origins(client), "the user could not be asked");
-                let text = "The user cannot be asked now: the desktop is not open or shows \
+                let text = "The user cannot be asked now: the screen is locked or shows \
                             another question.";
                 done(buf, reply, text, true);
                 return Ok(());
@@ -402,10 +407,18 @@ impl Mcp {
             let (outcome, text) = if answer == consent::ANSWER_REFUSED {
                 (NOT_ALLOWED, "The user did not allow this action. Do not try it again.")
             } else {
-                ("no answer in time", "The user did not answer in time, so nothing was done.")
+                (
+                    "no answer in time, or the screen was locked",
+                    "The user did not answer in time or the screen was locked, so nothing was done.",
+                )
             };
             log_action(ctx.disk, &w.plan, &origins(&client), outcome);
             done(buf, reply, text, true);
+            return Ok(());
+        }
+        if !self.consent()?.present() {
+            log_action(ctx.disk, &w.plan, &origins(&client), "not done: the screen was locked");
+            done(buf, reply, "The screen was locked, so nothing was done.", true);
             return Ok(());
         }
         println!("claude-d: the user allowed the action");

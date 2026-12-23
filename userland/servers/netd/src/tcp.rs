@@ -638,6 +638,16 @@ fn release(st: &mut Stack, i: usize, error: i64) {
     }
 }
 
+/// The computer moved to another network: its connections cannot go on.
+/// Listeners stay.
+pub fn drop_connections(st: &mut Stack) {
+    for i in 0..MAX_SOCKETS {
+        if !matches!(st.tcp.list[i].state, State::Closed | State::Listen) {
+            release(st, i, crate::ENETDOWN);
+        }
+    }
+}
+
 /// Completes a waiting receive if data (or the end of the stream) is there.
 fn deliver(st: &mut Stack, i: usize) {
     let s = &mut st.tcp.list[i];

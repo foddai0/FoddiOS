@@ -345,7 +345,7 @@ fn read_text<const N: usize>(m: &mut Mount, path: &str) -> Result<Buf<N>, i64> {
 }
 
 fn save_state(sys: &mut Mount, state: &State, boot_first: Slot) -> Result<(), i64> {
-    let mut text = Buf::<512>::default();
+    let mut text = Buf::<1024>::default();
     state.write(&mut text).map_err(|_| EIO)?;
     sys.save(STATE_PATH, text.as_bytes())?;
     let mut conf = Buf::<2048>::default();

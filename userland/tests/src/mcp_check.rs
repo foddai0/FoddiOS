@@ -137,7 +137,18 @@ fn main() -> i32 {
     let ok = a.contains(r#""protocolVersion":"2025-06-18""#) && b.contains("system_health");
     check("an older program is served", ok, &a);
 
+    // The test signs in only after this line, so nobody is there yet.
+    let locked = |a: &String| a.contains("The computer is locked");
     let a = call(&mut net, all, "system_health", "");
+    check("nothing is read before the sign-in", locked(&a), &a);
+    let mut a = a;
+    for _ in 0..300 {
+        if !locked(&a) {
+            break;
+        }
+        syscall::sleep_ms(1000);
+        a = call(&mut net, all, "system_health", "");
+    }
     check("reads the system's health", a.contains(r#""isError":false"#), &a);
     let a = call(&mut net, all, "read_file", r#""path":"docs/nota.txt""#);
     check("reads a file", a.contains("appunti per il programma"), &a);
@@ -155,15 +166,7 @@ fn main() -> i32 {
 
     let victim = format!(r#""path":"{VICTIM}""#);
     println!("mcp-check: asks to delete a folder");
-    // Until the desktop is open nobody can be asked, so nothing is done.
-    let mut a = call(&mut net, all, "delete", &victim);
-    for _ in 0..300 {
-        if !a.contains("cannot be asked now") {
-            break;
-        }
-        syscall::sleep_ms(1000);
-        a = call(&mut net, all, "delete", &victim);
-    }
+    let a = call(&mut net, all, "delete", &victim);
     let ok = a.contains("did not allow") && there(&mut disk);
     check("the user did not allow it and the folder is still there", ok, &a);
     println!("mcp-check: asks once more");
@@ -176,6 +179,21 @@ fn main() -> i32 {
     println!("mcp-check: asks with long names");
     let a = call(&mut net, all, "move", &format!(r#""from":"{from}","to":"{to}fine.txt""#));
     check("the user did not allow the long names", a.contains("did not allow"), &a);
+    // The test locks the screens while this question is open.
+    println!("mcp-check: asks before the lock");
+    let a = call(&mut net, all, "create_folder", r#""path":"docs/Bloccata""#);
+    let b = call(&mut net, all, "read_file", r#""path":"docs/nota.txt""#);
+    let ok = a.contains("did not answer") && locked(&b) && disk.open("docs/Bloccata").is_err();
+    check("locking the screens ends the question and stops the reads", ok, &a);
+    let mut a = b;
+    for _ in 0..300 {
+        if !locked(&a) {
+            break;
+        }
+        syscall::sleep_ms(1000);
+        a = call(&mut net, all, "read_file", r#""path":"docs/nota.txt""#);
+    }
+    check("reads again once unlocked", a.contains("appunti per il programma"), &a);
     println!("mcp-check: done");
     0
 }

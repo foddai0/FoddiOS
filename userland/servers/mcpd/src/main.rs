@@ -15,7 +15,7 @@
 //! then, while others are served. The log never holds a token or what was
 //! asked.
 //!
-//! Capabilities: 0 = netd (client badge), 1 = claude-d (badge 4).
+//! Capabilities: 0 = netd (client badge), 1 = claude-d (`BADGE_MCP`).
 
 #![no_std]
 #![no_main]

@@ -24,7 +24,8 @@ pub const CONSENT_ASK: u64 = 2;
 pub const CONSENT_ANSWER: u64 = 3;
 /// Asker: takes back ticket `data[0]`.
 pub const CONSENT_WITHDRAW: u64 = 4;
-/// Asker: `ENODEV` when no desktop shows questions.
+/// Asker: `ENODEV` when no desktop shows questions: before the first
+/// sign-in and while the screens are locked.
 pub const CONSENT_PRESENT: u64 = 5;
 /// Shell: signals `data[0]` bits on the notification `cap` whenever the
 /// open question changes. Until the first call nobody can ask.
@@ -34,6 +35,9 @@ pub const CONSENT_WATCH: u64 = 6;
 pub const CONSENT_SHOWN: u64 = 7;
 /// Shell: the user's answer to ticket `data[0]`: `data[1]` = 1 allows.
 pub const CONSENT_DECIDE: u64 = 8;
+/// Shell: the screens are locked (`data[0]` = 1) or unlocked again. While
+/// locked nobody can ask, and the open question ends unanswered.
+pub const CONSENT_LOCKED: u64 = 9;
 
 pub const ANSWER_WAITING: u64 = 0;
 pub const ANSWER_ALLOWED: u64 = 1;
@@ -47,6 +51,13 @@ pub const TEXT_MAX: usize = 4096;
 fn call(ep: Handle, msg: &mut Message) -> Result<(), i64> {
     ipc::call(ep, msg)?;
     crate::fs::check(msg)
+}
+
+/// Shell: the screens are locked, or unlocked again.
+pub fn locked(ep: Handle, locked: bool) -> Result<(), i64> {
+    let mut msg = Message::new(CONSENT_LOCKED);
+    msg.data[0] = locked as u64;
+    call(ep, &mut msg)
 }
 
 /// A connection with a buffer.
@@ -94,7 +105,7 @@ impl Consent {
         let _ = call(self.ep, &mut msg);
     }
 
-    /// Whether a desktop is there to show questions.
+    /// Whether the user is signed in, with the screens unlocked.
     pub fn present(&mut self) -> bool {
         call(self.ep, &mut Message::new(CONSENT_PRESENT)).is_ok()
     }
@@ -107,6 +118,10 @@ impl Consent {
         let r = call(self.ep, &mut msg);
         let _ = ipc::cap_close(send);
         r
+    }
+
+    pub fn locked(&mut self, locked: bool) -> Result<(), i64> {
+        self::locked(self.ep, locked)
     }
 
     /// The open question: its ticket and text.

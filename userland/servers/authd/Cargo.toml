@@ -1,0 +1,12 @@
+[package]
+name = "authd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS account service: the user's password, the device key it protects and the apps' secrets"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-vault = { path = "../../../libc/vault" }
+foddi-crypto = { path = "../../../libc/crypto" }
+foddi-backup = { path = "../../../libc/backup" }

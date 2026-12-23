@@ -17,6 +17,60 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
+  (personal and work, in builds registered with Microsoft), Gmail and iCloud
+  with an app password (where the service offers one), and other IMAP and
+  SMTP servers. Tested so far against stand-in servers only, not real
+  mailboxes. Reading, answering, attachments, drafts, search, folders and
+  all inboxes together. Messages are shown as text and stay on the server; nothing in them is
+  loaded from the internet.
+- Mail to Calendar: an invitation opens as a new event, and Claude can find
+  the event in a message after you agree each time; you check it in Calendar
+  before it is saved.
+- Calendar (ADR-0092): a new app with day, week and month views, events
+  with repeats and reminders, import and export of `.ics` files, and
+  several accounts at once: Microsoft (personal and work, in builds
+  registered with Microsoft), iCloud and other CalDAV servers, and
+  published calendars such as Google's private address, which can be read.
+  Reminders show on the desktop also while the app is closed.
+- User password (ADR-0096): asked for at the sign-in screen, set in the
+  setup or in Settings > Accounts, always optional. The screen locks by
+  itself after some minutes without input or from the padlock in the Start
+  menu; the display server shows nothing else on any screen meanwhile.
+  Wrong passwords bring growing pauses. A recovery code, shown once, sets a
+  new password when the old one is forgotten.
+- Secrets on the disk: with a password, the key that seals the Claude key
+  and those of other AI services, the backup passphrase and the credentials
+  of backup destinations (cloud sign-ins included) is itself encrypted with
+  it (Argon2id). Files are not encrypted. After a restart scheduled backups
+  and the background work of the AI agents wait until the user has signed in. New service `authd`, which can also
+  keep the secrets of apps, each apart from the others
+  (`docs/abi/auth.md`). Backups no longer contain
+  the keys of AI services, but ones made before this version can: after setting a
+  password, replace the API keys at the provider or delete those backups.
+- Setup in steps: language, keyboard, name, password, Claude (now or
+  later). It needs no network and no account, and makes the user's Desktop
+  and Documents folders.
+- The arrangement of the screens and the pointer option are kept across
+  restarts.
+- FoddiFS, our own file system (S5, ADR-0091), as a choice when a partition
+  is formatted: files larger than 4 GB, snapshots (no interface for them
+  yet), checksums, and permissions for folders. A power cut in the middle of
+  a write leaves the volume consistent, as of its last commit; a file being
+  written may be only partly written. It is new and experimental: keep backups. FAT32 stays the
+  default, no disk is converted, and only FoddiOS reads FoddiFS disks.
+- Permissions for the folders inside a shared folder, when it is on a FoddiFS
+  volume (ADR-0091): in the web panel an administrator chooses which users and
+  groups may read or change a folder. It counts at once for what is in it,
+  except files already open and folders in it with their own access, over SMB
+  and in the panel; folders with their own access are closed to NFS, which
+  has no sign-in. Administrators and the programs of the computer itself (AI
+  agents too) are not limited, the names of closed folders stay visible,
+  backups do not keep the permissions, and the files are not encrypted.
+  Windows does not show these permissions yet: its Security tab says
+  Everyone.
+- Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
+  MegaRAID one.
 - Quick panel (ADR-0095): a new button in the taskbar opens a small panel
   with the network, Do not disturb, the dark mode, the animations, the
   volume, Settings and Shut down, and a field to ask the assistant.
@@ -24,7 +78,21 @@ release moves it under its version when `develop` is merged into `main`.
   the assistant's icon in the taskbar turn the quick panel into the chat,
   which grows to almost the whole screen and goes back step by step with
   Escape. The conversation stays while the panel is hidden.
+- Windows disks (M37, ADR-0108): NTFS volumes, on internal disks and USB
+  sticks, open in Files, read-only: their files can be read and copied, and
+  opening a disk changes nothing on it (formatting or deleting the
+  partition in Settings still erases it). Shut Windows down fully first
+  (not with fast startup), or the latest changes may be missing. Encrypted
+  files, links and cloud files that are not on the disk are refused with a
+  reason. New: tested on disk images, not yet on a volume made by Windows
+  itself.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
+- Installing next to another system (M36, ADR-0098): on a disk that already
+  holds Windows, Linux or another system and has at least 1 GiB of free
+  space, the installer can use that space and leave the other partitions as
+  they are. A menu at start-up chooses between FoddiOS and the other system.
+  If the installation fails, the partition table goes back to what it was.
+  Tried on virtual disks only so far: back up important files first.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.
@@ -55,7 +123,18 @@ release moves it under its version when `develop` is merged into `main`.
   it; before you allow it Settings says what it
   can receive. Every change it asks for waits for your answer on the desktop,
   whatever full control says, and every action it runs or asks you to allow
-  is in the activity log.
+  is in the activity log. Before you sign in and while the screen is locked
+  they can neither read nor change anything.
+- Wi-Fi, first two steps (M38, ADR-0097): sign-in to WPA2, WPA3 and open
+  networks, checked against the standard's test vectors and against hostapd
+  in a virtual machine; Settings > Network > Wi-Fi with the networks around,
+  saved networks (kept until the restart for now) and on/off; the change
+  between cable and Wi-Fi. **There is no driver for a Wi-Fi card yet**: this
+  runs only with the stand-in card of the tests.
+- Network: when the cable has been out for more than 10 seconds and is
+  plugged in again, FoddiOS ends open connections, asks for a new address
+  unless it is set by hand, and starts the home network map again (Intel
+  and Realtek cards).
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for
@@ -144,8 +223,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Notification cards no longer take the keyboard: what is being typed keeps
   going to the window it was in.
 - Backups: the passphrase and the destinations' passwords, keys and tokens are
-  saved encrypted, with a key kept on the same disk; backups no longer hold
-  the AI agents' saved keys or the remote desktop's key. Backups made before
+  saved encrypted (with the user's password when there is one, see "Secrets
+  on the disk"; without one, the key is on the same disk). Backups no longer
+  hold the AI agents' saved keys or the remote desktop's key. Backups made before
   may still hold them until they are removed; whoever has the passphrase or
   the recovery code can read them.
 - The taskbar floats by default, at the bottom, with soft icons
@@ -160,6 +240,19 @@ release moves it under its version when `develop` is merged into `main`.
 ### Fixed
 - When the assistant brought a window to the front that was already in front,
   the desktop hid it instead.
+- The Start menu fits the screen again: with Mail and Calendar in it, its top
+  with the padlock was cut off on screens 800 pixels high or less. The rows
+  get lower when they would not all fit.
+- The SMB server answers the pings (ECHO) that idle clients send outside
+  their session.
+- The desktop test no longer types into the Start menu before it opens:
+  `app:` waits for the shell's answer to its own Ctrl+Escape, not for an
+  older "start menu open" line. The shell now logs when the Start menu
+  closes and when a click in it hits nothing, to tell a missed click from
+  a stalled shell.
+- The kernel's log ring holds 256 KiB instead of 64 KiB: on a slow disk
+  eventd could wait so long at boot that lines were overwritten before it
+  read them, and an error went missing from the journal.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.
@@ -180,6 +273,9 @@ release moves it under its version when `develop` is merged into `main`.
 - `make test-boot` runs in four parts (`test-boot-desktop`, `-devices`,
   `-health`, `-vms`): as one recipe it had reached the shell's 128 KiB
   limit for a command, and the local gate now runs the parts side by side.
+- tools/qemu-keys.py has `untilN:TEXT` for steps that take minutes by
+  themselves: the Linux guest of the virtual machines test may take ten
+  minutes to come up under emulation, and its boot twenty.
 - A program that ends while it plays or records no longer keeps its sound
   streams (ADR-0090).
 - Virtual machines on the external switch get answers with Intel and Realtek
@@ -192,6 +288,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security
+- Open SMB connections follow, within about two seconds, the changes an
+  administrator makes to a shared folder and to who may use it; files open
+  through a connection that loses its access are closed. In FoddiOS 1.1.0
+  and earlier a connection keeps its access until the client connects
+  again: after taking access away there, restart the computer.
 - A virtual machine's guest can no longer hang the computer with debug or
   alignment check exceptions that raise each other without end
   (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are

@@ -12,7 +12,12 @@ As with the filesystem and network protocols, each client attaches one
 shared buffer (64 KiB) with `ATTACH`, and the server tells clients apart by
 the badge of their endpoint capability. Unlike those servers, a badge may
 attach again: the shell starts the Claude app anew with the same badge each
-time, and the new buffer replaces the old one. A reply's label is 0 on
+time, and the new buffer replaces the old one. The Mail app's badge 4
+(`BADGE_MAIL`, ADR-0093) may only attach, ask, read the status and the
+answer: its questions always go to Claude, whatever agent the user chose for the
+chat, on the small model with a fixed system prompt,
+without tools and web search, and `ASK` gives it `EAGAIN` while another
+client's answer streams. A reply's label is 0 on
 success or a negative error code.
 
 | Label | Name | Request | Reply |
@@ -93,12 +98,14 @@ with `EAGAIN`. `claude-d` blocks while it waits for the network.
 | 39 | `CLAUDE_MCP_RESULT` | `data[0]` the ticket | as `CLAUDE_MCP_CALL` |
 | 40 | `CLAUDE_MCP_CANCEL` | `data[0]` the ticket | – |
 
-32 to 35 are for Settings' badge (2), 36 to 40 for `mcpd`'s (4); any other gets `EPERM`. A call that changes something always waits: `claude-d` asks through `consentd` (`docs/abi/consent.md`) and runs it when `mcpd` comes back with the ticket after the user allowed it. The programs are in `/disk/FoddiOS/mcp.conf`, with their folders and the SHA-256 of their keys. A call that names a path outside its program's folders gets `MCP_FAILED` and the list of those folders.
+32 to 35 are for Settings' badge (2), 36 to 40 for `mcpd`'s (5); any other gets `EPERM`. A call that changes something always waits: `claude-d` asks through `consentd` (`docs/abi/consent.md`) and runs it when `mcpd` comes back with the ticket after the user allowed it. The programs are in `/disk/FoddiOS/mcp.conf`, with their folders and the SHA-256 of their keys. A call that names a path outside its program's folders gets `MCP_FAILED` and the list of those folders.
 
 ## Key and test mode
 
-The key is kept sealed in the key store `/disk/FoddiOS/agent-keys.bin` (slot 0, ADR-0064; the device key that opens it is on the same disk, so this is not protection
-against someone who holds the disk);
+The key is kept sealed in the key store `/disk/FoddiOS/agent-keys.bin` (slot 0, ADR-0064) under the device key, which `claude-d` asks `authd` for (`docs/abi/auth.md`).
+With a user password that key is encrypted with it, and `claude-d` has no key until the user
+signs in; without one it is on the same disk, so this is not protection against someone who
+holds the disk (ADR-0096);
 a key found as text in `/disk/FoddiOS/claude-key` is taken into the store at start. When
 `/disk/claude-test-server` exists, `claude-d` talks to the stand-in
 API of `tools/nethelper.py` (`foddios.test`, port 8445, DNS on the QEMU

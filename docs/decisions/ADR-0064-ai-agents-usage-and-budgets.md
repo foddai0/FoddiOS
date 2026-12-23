@@ -1,7 +1,9 @@
 # ADR-0064: AI agents: providers, tasks, token usage and budgets
 
 - Status: accepted (implemented; steps 2 and 4 finished on 2026-12-21; tested
-  against stand-in services only, not yet run with a real key)
+  against stand-in services only, not yet run with a real key); the device key of the key
+  store is kept by `authd` since ADR-0096 and encrypted with the user's
+  password when there is one
 - Date: 2026-12-18
 
 ## Context
@@ -142,19 +144,21 @@ encrypted on the disk.
 **The key store (step 3, done).** Every agent's key is in `FoddiOS/agent-keys.bin`, each one
 sealed on its own with ChaCha20-Poly1305 (RFC 8439) under the device key and bound to its slot
 number, with a fresh random nonce at every save. The device key is 32 random bytes from the
-kernel, made at the first use and kept in `FoddiOS/device-key`. `claude-d` opens a key only for
+kernel, made at the first use and kept in `FoddiOS/device-key` (since ADR-0096 by `authd`, and in that file only while there
+is no password). `claude-d` opens a key only for
 the request that needs it (Claude's stays in memory while the service runs, as before) and wipes the copies it makes itself; the HTTP and TLS layers' buffers are overwritten by later traffic, not wiped, and the device key stays in memory while the service runs. A key found as text (`FoddiOS/claude-key` from earlier versions, or
 `FoddiOS/agent-keys/N`) is taken into the store at start and its file removed.
 
 What this protects against: a key read from the store file alone, from a backup or a copy of
 that file, or by a tool that is shown that one file; a record moved to another agent's slot; a
-changed store (it does not open). What it does not protect against: someone who holds the whole
-disk has the device key too and can open the store, exactly as with a text file. Removing the
+changed store (it does not open). What it does not protect against: without a user password,
+someone who holds the whole disk has the device key too and can open the store, exactly as with
+a text file; with one, the device key is encrypted with it (ADR-0096). Removing the
 old text file frees its blocks but does not overwrite them, so a key that was once saved as
 text may still be found on the raw disk until those blocks are reused: replace such a key at
-the provider if the disk leaves your hands. Both limits go away only when the device key is
-derived from the user's password or kept in a TPM, and when the disk itself is encrypted; this
-is the next step for the store, not a claim made today. An older copy of the store put back in
+the provider if the disk leaves your hands. The password does not remove old copies left
+in free blocks, and the user's files are not encrypted (ADR-0096, "What this does not protect").
+An older copy of the store put back in
 place still opens: there is no rollback protection.
 
 ### Privacy and the providers' terms

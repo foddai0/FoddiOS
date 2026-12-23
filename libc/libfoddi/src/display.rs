@@ -89,7 +89,9 @@ pub const CLIENT_SUMMON: u64 = 40;
 pub const OUTPUT_LIST: u64 = 20;
 /// Shell and system clients: place output `data[0]` at `data[1]` (x,y
 /// packed); bit 0 of `data[2]` makes it the primary one. Outputs may not
-/// overlap and must all be connected through touching edges.
+/// overlap and must all be connected through touching edges. Bit 1: more
+/// screens follow; nothing changes until the call without it, which places
+/// them all at once.
 pub const OUTPUT_CONFIGURE: u64 = 21;
 /// Shell and system clients: bit 0 of `data[0]` eases pointer movement
 /// between screens (where edges only partly touch, the pointer jumps to
@@ -106,6 +108,15 @@ pub const GPU_REGISTER: u64 = 24;
 /// (virtio-gpu) drives the screens, 0 on the firmware framebuffer,
 /// `data[4]` the number of screens.
 pub const DISPLAY_STATS: u64 = 29;
+
+/// Shell only: locks every screen to surface `data[0]` (ADR-0096). Until it
+/// is called again, with 0, only that surface is shown, on any screen, and
+/// only it gets keys and the pointer; the rest is black, also when the
+/// surface or the shell goes away.
+pub const SCREEN_LOCK: u64 = 30;
+/// Shell only. Reply: `data[0]` milliseconds since the user last touched
+/// the keyboard, the mouse or a remote session's.
+pub const INPUT_IDLE: u64 = 31;
 
 /// Clients: put text on the system clipboard. `cap` = memory holding
 /// `data[0]` bytes of UTF-8 (at most [`CLIPBOARD_MAX`]); no `cap` and 0
@@ -835,9 +846,36 @@ impl Display {
         self.call(OUTPUT_CONFIGURE, &[index as u64, pack(x, y), primary as u64]).map(|_| ())
     }
 
+    /// Shell and system clients: places all of `outputs` at once.
+    pub fn configure_outputs(&self, outputs: &[Option<Output>; MAX_OUTPUTS]) -> Result<(), i64> {
+        let n = outputs.iter().flatten().count();
+        for (i, o) in outputs.iter().flatten().enumerate() {
+            let flags = o.primary as u64 | ((i + 1 < n) as u64) << 1;
+            self.call(OUTPUT_CONFIGURE, &[o.index as u64, pack(o.x, o.y), flags])?;
+        }
+        Ok(())
+    }
+
     /// Shell and system clients: turns eased pointer movement on or off.
     pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
         self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+
+    /// (Shell) Shows only this surface and gives it all input, until
+    /// [`Display::unlock_screens`].
+    pub fn lock_screens(&self, s: &Surface) -> Result<(), i64> {
+        self.call(SCREEN_LOCK, &[s.id as u64]).map(|_| ())
+    }
+
+    /// (Shell) Shows the desktop again.
+    pub fn unlock_screens(&self) -> Result<(), i64> {
+        self.call(SCREEN_LOCK, &[0]).map(|_| ())
+    }
+
+    /// (Shell) Milliseconds since the user last touched the keyboard or
+    /// the mouse.
+    pub fn idle_ms(&self) -> Result<u64, i64> {
+        self.call(INPUT_IDLE, &[]).map(|r| r.data[0])
     }
 
     /// (System clients) Sets the keyboard layout.

@@ -15,6 +15,7 @@ mod arch;
 mod boot;
 mod cap;
 mod console;
+mod efi;
 mod futex;
 mod hv;
 mod initrd;
@@ -224,6 +225,15 @@ extern "C" fn kmain() -> ! {
     } else {
         log::warn(format_args!("ACPI power button: none (no fixed power button in the FADT)"));
     }
+    match efi::init() {
+        efi::Firmware::Bios => log::ok(format_args!("Firmware: BIOS")),
+        efi::Firmware::Uefi { regions } => {
+            log::ok(format_args!("Firmware: UEFI, {regions} runtime region(s)"))
+        }
+        efi::Firmware::NoServices => {
+            log::warn(format_args!("Firmware: UEFI without usable runtime services"))
+        }
+    }
     if has_flag("reboottest") {
         power::reboot();
     }
@@ -256,6 +266,7 @@ extern "C" fn kmain() -> ! {
     // hardware test session, the internal disks are read only (ADR-0049).
     // "winappstest": real open-source Windows programs (ADR-0086).
     // "soundtest": the desktop's sound controls (ADR-0090).
+    // "wifitest": Wi-Fi with a stand-in card (ADR-0097).
     start_init(
         has_flag("crashtest"),
         has_flag("nettest"),
@@ -270,7 +281,8 @@ extern "C" fn kmain() -> ! {
             | (has_flag("readonlydisks") as u64) << 10
             | (has_flag("audiotest") as u64) << 11
             | (has_flag("winappstest") as u64) << 12
-            | (has_flag("soundtest") as u64) << 13,
+            | (has_flag("soundtest") as u64) << 13
+            | (has_flag("wifitest") as u64) << 14,
     );
 
     kprintln!();
@@ -294,7 +306,8 @@ extern "C" fn kmain() -> ! {
 /// network test; bits 60-61 give the system slot (0 live from the ISO,
 /// 1 slot A, 2 slot B of an installed system), bit 59 the update test,
 /// bit 58 text mode, bit 57 the virtual machine network test, bit 56 the
-/// IPv6-only network test, bit 55 the health test, bit 54 the server console, bit 53 the Linux VM test, bit 52 read-only disks.
+/// IPv6-only network test, bit 55 the health test, bit 54 the server console, bit 53 the Linux VM test, bit 52 read-only disks,
+/// bit 47 the Wi-Fi test.
 fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     use alloc::sync::Arc;
     use cap::{Capability, Object, Rights};
@@ -342,7 +355,8 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
     // the server console (bit 7) in 54, the Linux VM test (bit 8) in 53,
     // the VM manager test (bit 9) in 52, read-only disks (bit 10) in 51,
     // the sound test (bit 11) in 50, the real Windows programs test
-    // (bit 12) in 49, the sound controls test (bit 13) in 48.
+    // (bit 12) in 49, the sound controls test (bit 13) in 48, the Wi-Fi
+    // test (bit 14) in 47.
     args[3] |= (slot_flags & 3) << 60
         | (slot_flags >> 2 & 1) << 59
         | (slot_flags >> 3 & 1) << 58
@@ -355,7 +369,8 @@ fn start_init(crash_test: bool, net_test: bool, slot_flags: u64) {
         | (slot_flags >> 10 & 1) << 51
         | (slot_flags >> 11 & 1) << 50
         | (slot_flags >> 12 & 1) << 49
-        | (slot_flags >> 13 & 1) << 48;
+        | (slot_flags >> 13 & 1) << 48
+        | (slot_flags >> 14 & 1) << 47;
     match proc::spawn_from_initrd_with("init", caps, args) {
         Ok((pid, _)) if text_mode => {
             log::ok(format_args!("Started init (pid {pid}); text mode, the log stays on screen"));

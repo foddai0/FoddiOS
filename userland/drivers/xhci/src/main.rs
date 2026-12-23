@@ -272,11 +272,12 @@ fn main() -> i32 {
                     stats_reply = Some(m);
                     Ok(stats.reads)
                 }
-                fs::BLK_READ | fs::BLK_WRITE
+                fs::BLK_READ | fs::BLK_WRITE | fs::BLK_FLUSH
                     if usb.storage.is_none() || !valid.badges.contains(&badge) =>
                 {
                     Err(ENODEV)
                 }
+                fs::BLK_FLUSH => usb.storage_flush().map(|_| 0),
                 fs::BLK_READ | fs::BLK_WRITE => {
                     let write = msg.label == fs::BLK_WRITE;
                     let (sector, count) = (msg.data[0], msg.data[1] as usize);

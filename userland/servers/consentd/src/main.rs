@@ -3,11 +3,12 @@
 //! `claude-d` asks before another program's action; the shell shows the
 //! question and brings the answer. The two cannot call each other: the
 //! shell would freeze the desktop while `claude-d` waits for the network,
-//! and `claude-d` would hang while the desktop is locked. So both call
-//! this server, which never waits for anybody. See `libfoddi::consent`.
+//! and `claude-d` would hang before the first sign-in. So both call this
+//! server, which never waits for anybody. See `libfoddi::consent`.
 //!
 //! An answer counts for the question it was given to: each has a ticket
-//! of its own, and a question nobody answers in time ends as refused.
+//! of its own, and a question nobody answers in time ends as refused. While
+//! the screens are locked nobody can ask, and locking ends the open question.
 //!
 //! Capabilities: 0 = own endpoint (receive).
 
@@ -44,6 +45,7 @@ struct Server {
     last: u64,
     attached: [bool; 2],
     watcher: Option<(Handle, u64)>,
+    locked: bool,
     timer: Handle,
 }
 
@@ -53,6 +55,7 @@ static mut SERVER: Server = Server {
     last: 0,
     attached: [false; 2],
     watcher: None,
+    locked: false,
     timer: 0,
 };
 
@@ -78,6 +81,11 @@ impl Server {
             println!("consentd: nobody answered question {}", q.ticket);
             self.signal();
         }
+    }
+
+    /// Whether the user can be asked: signed in, the screens unlocked.
+    fn present(&self) -> bool {
+        self.watcher.is_some() && !self.locked
     }
 
     fn open(&mut self) -> Option<&mut Question> {
@@ -115,7 +123,7 @@ impl Server {
                 self.attached[i] = true;
             }
             (BADGE_ASKER, CONSENT_ASK) => {
-                if self.watcher.is_none() {
+                if !self.present() {
                     return Err(ENODEV);
                 }
                 if self.open().is_some() {
@@ -147,7 +155,9 @@ impl Server {
                 }
             }
             (BADGE_ASKER, CONSENT_PRESENT) => {
-                self.watcher.ok_or(ENODEV)?;
+                if !self.present() {
+                    return Err(ENODEV);
+                }
             }
             (BADGE_SHELL, CONSENT_WATCH) => {
                 if msg.cap == NO_CAP {
@@ -156,6 +166,7 @@ impl Server {
                 if let Some((old, _)) = self.watcher.replace((msg.cap as Handle, msg.data[0])) {
                     let _ = ipc::cap_close(old);
                 }
+                self.locked = false;
                 println!("consentd: the desktop shows questions");
                 self.signal();
             }
@@ -171,6 +182,16 @@ impl Server {
             (BADGE_SHELL, CONSENT_DECIDE) => {
                 let q = self.open().filter(|q| q.ticket == msg.data[0]).ok_or(EINVAL)?;
                 q.answer = if msg.data[1] == 1 { ANSWER_ALLOWED } else { ANSWER_REFUSED };
+            }
+            (BADGE_SHELL, CONSENT_LOCKED) => {
+                self.locked = msg.data[0] == 1;
+                if self.locked
+                    && let Some(q) = self.open()
+                {
+                    q.answer = ANSWER_NONE;
+                    println!("consentd: question {} ends, the screens are locked", q.ticket);
+                    self.signal();
+                }
             }
             (BADGE_ASKER | BADGE_SHELL, _) => return Err(EINVAL),
             _ => return Err(EPERM),

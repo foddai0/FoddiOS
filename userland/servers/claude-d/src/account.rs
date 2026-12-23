@@ -69,6 +69,9 @@ pub fn load(disk: &mut Mount) {
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(BODY) };
     let n = read_file(disk, CONFIG_PATH, &mut scratch[..4096]);
     *config() = Config::parse(core::str::from_utf8(&scratch[..n]).unwrap_or(""));
+    if config().claude_in_slot_0() {
+        println!("claude-d: agents.conf put another service in Claude's place: Claude is back");
+    }
     let (day, _) = today();
     let n = read_file(disk, LEDGER_PATH, &mut scratch[..]);
     // A file cut in the middle of a line still gives its whole lines.

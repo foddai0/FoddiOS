@@ -459,6 +459,10 @@ fn path_arg(input: &[u8], key: &str) -> Result<Path, &'static str> {
         match seg {
             "" | "." => continue,
             ".." => return Err("paths cannot go up with '..'"),
+            // Older copies of the disk, the FoddiOS folder included.
+            s if s.eq_ignore_ascii_case(".snapshots") => {
+                return Err("the snapshots cannot be used by tools");
+            }
             s => p = p.join(s).ok_or("path too long")?,
         }
     }

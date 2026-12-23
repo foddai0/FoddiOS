@@ -1,0 +1,9 @@
+id calendar
+version 1.0.0
+name.en Calendar
+name.it Calendario
+icon CALENDAR
+color 4f6bdc
+service accounts
+order 62
+pinned no
