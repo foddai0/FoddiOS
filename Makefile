@@ -1136,13 +1136,22 @@ CONTAINER_RUN_LINES := $(CONTAINER_TEST_LINES) \
 # Then the Terminal (step 4), on the first boot's setup in Italian: a pull
 # of test/hello, which shows the notice for a registry the user has not
 # accepted yet (answered with s), a run with --exit=3 whose output the
-# Terminal shows, the image list and the removal of an image never pulled.
+# Terminal shows, one that prints for six seconds (shown while it runs),
+# one in the background (ps, logs, stop, ps), the image list and the
+# removal of an image never pulled.
 CT_HELLO_REF := registry.foddios.test:8456/test/hello:1
 CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:welcome:_ready seen:test/nothere:1:_the_image_has_not_been_pulled wait:2 app:terminal until:terminal:_ready wait:1 \
   type:containers_pull_$(CT_HELLO_REF) ret until:Scaricare_da_questo_registro? wait:0.5 s \
   until:terminal:_the_user_accepted_the_registry_notice until:terminal:_>_Scaricata: wait:0.5 \
   type:containers_run_$(CT_HELLO_REF)_--exit=3 ret until:terminal:_the_container_printed wait:0.5 \
+  type:containers_run_$(CT_HELLO_REF)_--ticks=12 ret until:a_program_reads_the_output_of_the_running_container \
+  until:terminal:_the_container_printed wait:0.5 \
+  type:containers_run_-d_$(CT_HELLO_REF)_--ticks=60 ret until:terminal:_the_container_runs_in_the_background \
+  until:vm30:_hello:_tick_2_of_60 type:containers_ps ret until:terminal:_>_In_esecuzione:_$(CT_HELLO_REF) wait:0.5 \
+  type:containers_logs ret until:terminal:_the_container_printed wait:0.5 \
+  type:containers_stop ret until:containersd:_the_container_was_stopped until:the_container_host_stopped_without_a_result wait:0.5 \
+  type:containers_ps ret until:terminal:_>_Nessun_container_in_esecuzione wait:0.5 \
   type:containers_images ret until:terminal:_>_$(CT_HELLO_REF)__sha256: wait:0.5 \
   type:containers_rmi_registry.foddios.test:8456/test/bad:1 ret until:immagine_non_trovata wait:1 \
   dump:build/screen-containers-$$fw.ppm
@@ -1152,7 +1161,12 @@ CONTAINER_TERM_LINES := "terminal: $$ containers pull $(CT_HELLO_REF) (0 argumen
 	"terminal: > Scaricata: " "containersd: run of $(CT_HELLO_REF) asked for (1 arguments)" \
 	"vm30: hello: args --exit=3" "containersd: $(CT_HELLO_REF) exited with code 3" \
 	"terminal: the container printed " "terminal: > $(CT_HELLO_REF)  sha256:" \
-	"terminal: > registry.foddios.test:8456/test/bad:1: immagine non trovata"
+	"terminal: > registry.foddios.test:8456/test/bad:1: immagine non trovata" \
+	"vm30: hello: tick 12 of 12" "containersd: a program reads the output of the running container" \
+	"terminal: $$ containers run -d $(CT_HELLO_REF) (1 arguments)" "terminal: the container runs in the background" \
+	"terminal: > In esecuzione: $(CT_HELLO_REF) (" "containersd: the container was stopped" \
+	"containersd: $(CT_HELLO_REF): the container host stopped without a result" \
+	"terminal: > Nessun container in esecuzione."
 
 # The boot tests, in parts so that no recipe nears the shell's limit of
 # 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
@@ -2576,7 +2590,7 @@ test-containers: test-deps
 	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) $(CONTAINER_TERM_LINES) || exit 1; \
 	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/host/disk.img >/dev/null 2>&1 \
 	    || { echo "FAIL: the job disk was left behind"; exit 1; }; \
-	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 3 \
+	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 5 \
 	    || { echo "FAIL: a later container host did not get its switch port back"; exit 1; }; \
 	  tools/check-container-store.sh build/test/disk-ct-$$fw.img || exit 1; \
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \

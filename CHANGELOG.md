@@ -246,6 +246,7 @@ release moves it under its version when `develop` is merged into `main`.
   files, links and cloud files that are not on the disk are refused with a
   reason. New: tested on disk images, not yet on a volume made by Windows
   itself.
+- Containers (V7, ADR-0056): the Terminal shows what a container prints while it runs, and `containers run -d` keeps one running in the background, with `containers ps`, `containers logs` and `containers stop`.
 - Containers (V7, ADR-0056, step 4): the Terminal's `containers` command lists, pulls, runs and removes images and stops the running container, asking before the first download from a registry; containersd serves programs through `libfoddi::containers` and does pulls and runs on a worker thread; the container's output comes back through the job disk.
 - Containers (V7, ADR-0056, step 3): containersd runs pulled Linux images in the container host, a small Linux virtual machine whose only program is our own agent `ct-agent` (`userland/ct-host`): it unpacks the layers, starts the image's command in its own namespaces with the image's user, folder and environment, and reports the exit code. `tools/mkct-host.sh` builds the host's kernel and initramfs; the job disk format is `libc/ctjob`.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
