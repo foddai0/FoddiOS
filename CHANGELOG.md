@@ -93,6 +93,11 @@ release moves it under its version when `develop` is merged into `main`.
   they are. A menu at start-up chooses between FoddiOS and the other system.
   If the installation fails, the partition table goes back to what it was.
   Tried on virtual disks only so far: back up important files first.
+- JavaScript in the built-in browser (D10, ADR-0103), first part: our own
+  JavaScript engine (no JIT, with time and memory limits) runs the page's
+  scripts, which can build and change the page, react to clicks on links
+  and buttons, and use timers. Many sites still need more (modules, network
+  requests from scripts, full CSS selectors).
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.

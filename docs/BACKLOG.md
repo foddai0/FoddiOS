@@ -233,3 +233,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - M37h: clusters over 64 KiB, once a published description of their encoding is found.
 - M37i: winrun, the shell (Windows programs in the Start menu) and `nfsd` (mounted paths) still log names and paths that are on another disk; Files leaves them out.
 - M37j: boot test: remove the NFS share of a Windows folder and check that its old handle is refused.
+## Browser JavaScript (from the legal review of D10)
+- Page console (D10): before logs are kept on disk or included in diagnoses or Claude reports, keep `browser: console` lines out of them, or log only their count and level unless a developer setting is on.
+- `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).

@@ -233,6 +233,27 @@ fn parse_compound(s: &str) -> Option<Compound> {
     Some(c)
 }
 
+/// A comma-separated selector list (`querySelector`); None when any
+/// selector in it is not understood.
+pub fn parse_selector_list(s: &str) -> Option<Vec<Selector>> {
+    let mut out = Vec::new();
+    let mut depth = 0;
+    let mut start = 0;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '[' | '(' => depth += 1,
+            ']' | ')' => depth -= 1,
+            ',' if depth == 0 => {
+                out.push(parse_selector(s[start..i].trim())?);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    out.push(parse_selector(s[start..].trim())?);
+    Some(out)
+}
+
 fn parse_selector(s: &str) -> Option<Selector> {
     // Put spaces around '>' so the compounds split on white space.
     let mut spaced = String::with_capacity(s.len() + 8);

@@ -287,6 +287,13 @@ name = "foddi-image"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-js"
+version = "0.1.0"
+dependencies = [
+ "foddi-math",
+]
+
+[[package]]
 name = "foddi-json"
 version = "0.1.0"
 
@@ -422,6 +429,9 @@ dependencies = [
 [[package]]
 name = "foddi-web"
 version = "0.1.0"
+dependencies = [
+ "foddi-js",
+]
 
 [[package]]
 name = "foddi-wifi"
