@@ -153,7 +153,8 @@ FoddiOS does not send your name or settings anywhere by itself. Your name is
 also the name of your folder in `Users`, so the assistant you chose for the chat
 (Claude or another AI service) sees it when it lists or opens files there, and
 backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services are encrypted with it on the disk. Your
+keys of Claude and other AI services and the sign-ins of Calendar and Mail are
+encrypted with it on the disk. Your
 files are not. The backup passphrase and the passwords, keys and sign-in tokens
 of backup destinations, cloud accounts included, are encrypted the same way, so
 after a restart scheduled backups, and the AI work FoddiOS does in the
@@ -207,10 +208,13 @@ address. FoddiOS sends your calendars to nobody else, except inside your own
 encrypted backups if you set them up. A calendar you export (to `Calendars`)
 and an attachment you save (to `Downloads`) are ordinary files: the assistant
 can read them when it works for you, and so can another AI program if you
-allow it that folder. Neither can open your mailboxes or the calendars kept
-in the `FoddiOS` folder. The copies on your disk are not
-encrypted; passwords, sign-in tokens and the private addresses of published
-calendars are not written to it. Disconnecting a Microsoft account here does
+allow it that folder. Through FoddiOS's tools neither can open your mailboxes
+or the calendars kept in the `FoddiOS` folder. The copies on your disk are not
+encrypted. Passwords, sign-in tokens and the private addresses of published
+calendars are kept there encrypted, so that you stay signed in, until you
+remove the account in the app. If you have not set a FoddiOS password, the
+key that opens them is on the same disk: whoever takes the disk, or a
+program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
 [account.live.com](https://account.live.com/consent/Manage) or, for a work
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
@@ -228,7 +232,7 @@ FoddiOS loads nothing from the internet that a message points to and answers
 no read receipts. Messages are not written to your disk, except the
 attachments you save and the events you make out of a message, which Calendar
 keeps there. Your accounts' names, addresses and servers are kept on the disk,
-not encrypted; passwords and sign-in tokens are not written to it. If you
+not encrypted; passwords and sign-in tokens are kept as Calendar's are. If you
 choose "Ask Claude" to make an event out of a message, and only then, the
 subject, the date and the text of that one message (up to its first 6,000
 bytes) are sent to Anthropic, a US company, also when you chose another agent
@@ -259,11 +263,13 @@ Model Context Protocol (Settings > AI agents > Other AI programs, off by
 default, at 127.0.0.1:11436, which cannot be reached from the network). Each
 program needs its own access key and gets only what you allow: the state of the
 computer and of your network's devices, the files in the folders you choose,
-the titles of the open windows. If those folders are in `Users`, it also sees
+the titles of the open windows. These limits hold for what it asks FoddiOS
+through this protocol: a program that runs on this computer can also open files
+by itself, like any other program, so install only programs you trust. If those folders are in `Users`, it also sees
 your name, which is the name of your folder there. FoddiOS does not know who
 makes such a program or where it sends what it receives; many send it to a service on the internet, under their own terms.
 Every change waits for your answer, and before you sign in or while the screen
-is locked these programs can neither read nor change anything. The actions they run or ask you to allow, and
+is locked these tools neither read nor change anything. The actions they run or ask you to allow, and
 their attempts to leave those folders, are recorded in
 `FoddiOS/claude-activity.log`.
 

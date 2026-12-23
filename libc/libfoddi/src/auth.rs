@@ -36,7 +36,7 @@ pub const AUTH_WATCH: u64 = 7;
 /// value's; the object holds the name and then the value. `EAGAIN` before
 /// the first sign-in, `ENODEV` without a disk, `ENOSPC` when full.
 pub const SECRET_PUT: u64 = 16;
-/// The value of a name; reply: `data[1]` its length, the value at the
+/// The value of a name (`ENODEV` without a disk); reply: `data[1]` its length, the value at the
 /// start of the object. `ENOENT` when there is none.
 pub const SECRET_GET: u64 = 17;
 /// Forgets a name; `ENOENT` when there is none.

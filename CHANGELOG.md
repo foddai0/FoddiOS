@@ -22,6 +22,10 @@ release moves it under its version when `develop` is merged into `main`.
   Whisper-type encoder-decoder on the CPU with greedy decoding, written
   from the paper; the host tests check it against an independent Python
   reference on tiny random models (`tools/speech/mktiny.py`).
+- Calendar and Mail stay signed in: passwords, sign-in tokens and private
+  calendar addresses are kept encrypted by `authd`, for each app apart and
+  only for the server they were given for. Without a FoddiOS password the
+  key is on the same disk. Removing an account deletes them.
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and

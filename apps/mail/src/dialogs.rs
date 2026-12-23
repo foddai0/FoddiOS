@@ -293,7 +293,13 @@ fn connect(p: &mut Painter, c: &Connecting) {
             (Field::Smtp, "mail.connect.smtp", true),
         ],
     };
-    let kept = if fields.is_empty() || !c.second { "" } else { p.tr("mail.connect.kept") };
+    let kept = if fields.is_empty() || !c.second {
+        ""
+    } else if p.app.secrets.lasting() {
+        p.tr("mail.connect.kept")
+    } else {
+        p.tr("mail.connect.not_kept")
+    };
     // Fields marked so stand two in a row.
     let rows = fields.iter().filter(|x| !x.2).count() + fields.iter().filter(|x| x.2).count() / 2;
     let h = height(p, &how, inner)
@@ -343,7 +349,9 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let w = 480;
     let inner = w - 2 * PAD;
     let how = p.tr("mail.code.how");
-    let company = p.tr("mail.code.company");
+    let kept = p.tr(if app.secrets.lasting() { "mail.code.kept" } else { "mail.code.not_kept" });
+    let company = alloc::format!("{}\n{kept}", p.tr("mail.code.company"));
+    let company = company.as_str();
     let h = height(p, how, inner)
         + 12
         + 172

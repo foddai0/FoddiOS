@@ -44,6 +44,16 @@ pub struct Account {
     pub smtp: String,
 }
 
+impl Account {
+    /// What the account's password or token is for: kept with it, so that
+    /// nobody who changes the file gets it sent elsewhere.
+    pub fn target(&self) -> String {
+        let kind = if self.kind == Kind::Microsoft { "microsoft" } else { "imap" };
+        let [user, imap, smtp] = [&self.user, &self.imap, &self.smtp].map(|v| clean(v));
+        alloc::format!("{kind}|{}|{user}|{imap}|{smtp}", clean(&self.email))
+    }
+}
+
 pub struct Store {
     pub disk: Option<Mount>,
     pub accounts: Vec<Account>,

@@ -42,7 +42,8 @@ hidden behind having one.
 
 ### Apps' secrets
 Apps and services that sign in somewhere can keep their passwords and tokens
-with `authd` too (mail and calendar later; Wi-Fi does not use it yet, see
+with `authd` too (Calendar and Mail do, ADR-0092 and
+ADR-0093; Wi-Fi does not use it yet, see
 ADR-0097): `FoddiOS/secrets/<app>.bin`, sealed
 under a key derived from the device key and the app. The badge of the
 capability says which app is asking, so an app reaches its own secrets and
@@ -83,6 +84,10 @@ at the start, and when screens of the same number and sizes come back.
 The interface says the first point before the password is set; the rest is
 documented here.
 
+- **Programs that can read the whole disk.** `authd` keeps apps apart by
+  their capability, but the file system does not guard `FoddiOS/` from a
+  native program that was given the disk. Without a password such a program
+  can read the device key, and with it every app's secrets.
 - **Files are not encrypted.** Whoever holds the disk can read documents,
   the profile and the logs. Encrypting the disk is separate work.
 - **Older copies of the backup secrets.** FoddiOS 1.1.0 kept the backup

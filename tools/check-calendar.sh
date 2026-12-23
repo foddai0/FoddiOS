@@ -40,4 +40,9 @@ done < <(mdir -b -i "$img" "$dir")
 for secret in "$password" "/feed/private"; do
     ! grep -qF -- "$secret" <<<"$all" || fail "a secret is on the disk"
 done
+# Sealed by authd, and nowhere else on the disk.
+[[ -n "$(mdir -b -i "$img" ::/FoddiOS/secrets)" ]] || fail "the accounts will not stay signed in"
+for secret in "$password" "/feed/private"; do
+    ! grep -qaF -- "$secret" "$img" || fail "a secret can be read on the disk"
+done
 echo "calendar: the servers and the disk have what they should"
