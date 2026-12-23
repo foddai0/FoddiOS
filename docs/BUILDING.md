@@ -110,3 +110,20 @@ gigabit network cards, Realtek RTL8111/8168/8169 cards (not yet tried on real ha
 only when booting in BIOS/legacy mode). RAID and SAS controllers and other network cards have no
 driver yet (on many servers the RAID controller can be switched to AHCI or HBA mode in the
 firmware setup).
+
+## When a test hangs: the thread dump
+
+A non-maskable interrupt makes the kernel print every thread with what it
+is doing (`kernel/src/diag.rs`): for a blocked thread what it waits for (a
+call names the endpoint and the server thread that has it, or the one that
+served that endpoint last while the call is still queued), and for a user
+thread its instruction pointer and the return addresses found on its
+stack. In QEMU, type `nmi` in the monitor. `tools/qemu-keys.py` does it
+by itself when a line it waits for is 60 seconds late, and again when it
+gives up, so a failed boot test's log shows the dump between
+`[kernel] thread dump:` and `[kernel] thread dump end`. To turn an address
+into a function, run `addr2line -f -C -e userland/target/x86_64-unknown-none/release/<program> <address>`.
+The dump shows program and thread names, ids and memory addresses only,
+not file or memory contents. On a real machine the names can include the
+names of programs you ran: check a log before you attach it to a public
+issue.

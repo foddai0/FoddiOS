@@ -114,6 +114,18 @@ fn severity(line: &str, source: &str, text: &str) -> Severity {
     if source == "kernel" && text.starts_with("before the panic: ") {
         return Severity::Info;
     }
+    // The thread dump (kernel/src/diag.rs) names programs, whose names
+    // may hold any word: it is a diagnostic, never an event to keep.
+    if source == "kernel" && (text.starts_with("dump: ") || text.starts_with("thread dump")) {
+        return Severity::Info;
+    }
+    // What a web page's scripts print, and how their requests went, are
+    // the page's own doing (D10): never errors of the system.
+    if source == "browser"
+        && ["console ", "script request ", "module "].iter().any(|p| text.starts_with(p))
+    {
+        return Severity::Info;
+    }
     // So are the files, pages and names an agent works with: their words
     // say nothing about the system.
     if matches!(source, "claude" | "claude-d" | "terminal")
@@ -278,6 +290,21 @@ mod tests {
     }
 
     #[test]
+    fn what_a_web_page_does_is_not_a_system_event() {
+        for line in [
+            "browser: console error: Uncaught TypeError: x is undefined",
+            "browser: script request GET http://a.example/x failed: insecure request from a secure page",
+            "browser: module https://a.example/m.js failed: status 404",
+        ] {
+            assert_eq!(classify(line).severity, Severity::Info, "{line}");
+        }
+        assert_eq!(
+            classify("browser: cannot reach the network: error 3").severity,
+            Severity::Error
+        );
+    }
+
+    #[test]
     fn sources() {
         let e = classify("netd: DHCP lease 10.0.2.15");
         assert_eq!(
@@ -316,6 +343,8 @@ mod tests {
             Severity::Critical
         );
         assert_eq!(sev("[kernel] before the panic: netd: error: x"), Severity::Info);
+        assert_eq!(sev("[kernel] dump: t9 error-tool.exe (pid 4): blocked"), Severity::Info);
+        assert_eq!(sev("[kernel] thread dump: 40 threads"), Severity::Info);
     }
 
     #[test]

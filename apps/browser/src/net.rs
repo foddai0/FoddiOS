@@ -46,6 +46,8 @@ pub enum FetchError {
     /// The response is not valid HTTP, or its compression is broken.
     Protocol,
     TooManyRedirects,
+    /// A script's request was redirected where it may not go.
+    Refused(&'static str),
 }
 
 pub struct Fetched {
@@ -58,6 +60,26 @@ pub struct Fetched {
     pub body: Vec<u8>,
     /// The body was longer than `MAX_BODY`.
     pub truncated: bool,
+    /// Every header of the answer, names in lower case, in order.
+    pub headers: Vec<(String, String)>,
+}
+
+/// The headers of a response head, names in lower case.
+fn all_headers(head: &[u8]) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for line in head.split(|&c| c == b'\n').skip(1) {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let Some(colon) = line.iter().position(|&c| c == b':') else { continue };
+        let (Ok(k), Ok(v)) =
+            (core::str::from_utf8(&line[..colon]), core::str::from_utf8(&line[colon + 1..]))
+        else {
+            continue;
+        };
+        if out.len() < 100 {
+            out.push((k.trim().to_ascii_lowercase(), v.trim().to_string()));
+        }
+    }
+    out
 }
 
 fn net() -> Result<&'static mut Net, FetchError> {
@@ -130,11 +152,32 @@ pub struct Request<'a> {
     pub body: &'a [u8],
     pub content_type: Option<&'a str>,
     pub accept: &'a str,
+    /// More headers (lower-case names), already checked by the caller.
+    pub headers: &'a [(String, String)],
+    /// Which hops get the cookies of the jar, and may set new ones.
+    pub cookies: Cookies<'a>,
+}
+
+/// Cookie handling of a request.
+#[derive(Clone, Copy)]
+pub enum Cookies<'a> {
+    /// Every hop (pages, pictures, forms).
+    All,
+    /// Only the hops to this page's origin (script requests, as `fetch`'s
+    /// default "same-origin" credentials mode).
+    SameOrigin(&'a Url),
 }
 
 impl Request<'_> {
     pub fn get(accept: &str) -> Request<'_> {
-        Request { method: "GET", body: &[], content_type: None, accept }
+        Request {
+            method: "GET",
+            body: &[],
+            content_type: None,
+            accept,
+            headers: &[],
+            cookies: Cookies::All,
+        }
     }
 }
 
@@ -160,6 +203,9 @@ fn get_once(
     }
     if let Some(t) = req.content_type {
         headers.push(("Content-Type", t));
+    }
+    for (k, v) in req.headers {
+        headers.push((k, v));
     }
     let host = url.host_port();
     let tcp = connect(url)?;
@@ -212,17 +258,33 @@ pub fn fetch(url: &Url, req: &Request, jar: &mut Jar) -> Result<Fetched, FetchEr
     let mut body = vec![0u8; MAX_BODY];
     let mut head = vec![0u8; 16 * 1024];
     for _ in 0..MAX_REDIRECTS {
-        let cookie = jar.header(&url, now());
+        let with_cookies = match req.cookies {
+            Cookies::All => true,
+            Cookies::SameOrigin(page) => page.same_origin(&url),
+        };
+        let cookie = if with_cookies { jar.header(&url, now()) } else { None };
         let (resp, head_len) = get_once(&url, &req, cookie.as_deref(), &mut body, &mut head)?;
         let head = &head[..head_len];
-        for c in http::headers(head, "set-cookie") {
-            jar.set(&url, c, now());
+        if with_cookies {
+            for c in http::headers(head, "set-cookie") {
+                jar.set(&url, c, now());
+            }
         }
         if matches!(resp.status, 301 | 302 | 303 | 307 | 308)
             && let Some(next) = http::header(head, "location").and_then(|l| url.join(l))
         {
             if resp.status <= 303 {
-                req = Request { method: "GET", body: &[], content_type: None, accept: req.accept };
+                req = Request { method: "GET", body: &[], content_type: None, ..req };
+            }
+            if let Cookies::SameOrigin(page) = req.cookies {
+                foddi_web::fetch::redirect_allowed(
+                    page,
+                    &next,
+                    req.method,
+                    req.content_type,
+                    req.headers,
+                )
+                .map_err(FetchError::Refused)?;
             }
             let fragment = url.fragment.take();
             url = next;
@@ -251,7 +313,8 @@ pub fn fetch(url: &Url, req: &Request, jar: &mut Jar) -> Result<Fetched, FetchEr
             }
             body = unpacked;
         }
-        return Ok(Fetched { url, status: resp.status, mime, charset, body, truncated });
+        let headers = all_headers(head);
+        return Ok(Fetched { url, status: resp.status, mime, charset, body, truncated, headers });
     }
     Err(FetchError::TooManyRedirects)
 }

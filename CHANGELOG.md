@@ -22,6 +22,17 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Thread dump for hangs: on an NMI (QEMU's monitor command `nmi`) the kernel
+  prints every thread with what it waits for (a call names the endpoint and
+  the server thread that has it) and where it is in its program. The boot
+  tests ask for it when a line they wait for does not come, so a hang in a
+  test log names the stuck call.
+- Voice service (ADR-0109): `voiced` listens for one sentence through the
+  microphone permission, lowers the music meanwhile, finds the end of the
+  sentence from the silence after it and turns it into text on the
+  computer; the sound is never stored or sent. Nothing uses it from the
+  desktop yet: the microphone permission for it comes with the assistant's
+  panel, and it needs a speech model in `FoddiOS/models`.
 - Speech to text engine, first step of the voice assistant (ADR-0109):
   `libc/speech` turns 16 kHz sound into a log-mel spectrogram and runs a
   Whisper-type encoder-decoder on the CPU with greedy decoding, written
@@ -247,8 +258,15 @@ release moves it under its version when `develop` is merged into `main`.
 - JavaScript in the built-in browser (D10, ADR-0103), first part: our own
   JavaScript engine (no JIT, with time and memory limits) runs the page's
   scripts, which can build and change the page, react to clicks on links
-  and buttons, and use timers. Many sites still need more (modules, network
-  requests from scripts, full CSS selectors).
+  and buttons, and use timers. Many sites still need more (full CSS
+  selectors, input events).
+- JavaScript in the built-in browser, second part: ES modules (`import`,
+  `export`, `import()`, import maps), `fetch` and `XMLHttpRequest`, and the
+  CSS `height`, `min-height`, `max-height` and `box-sizing` properties.
+  Requests from scripts follow the same-origin rules: to another site they
+  never carry cookies, are limited to the simple kinds that need no
+  preflight, and can be read only when that site allows it; a secure page
+  cannot make insecure requests.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.
@@ -412,6 +430,14 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- Two backups made in the same second, or around a small clock correction,
+  keep their order. Before, the newer one could be listed as the older, and
+  a plan that keeps only the last backups could delete it.
+- A click on the Start menu (or another glass panel of the desktop) could
+  go to the desktop or the window behind it when it came while the shell was
+  drawing the panel again, for example right after the pointer moved over
+  it; on a slow or busy computer this happened often enough that the menu
+  seemed frozen. Glass panels now always take the clicks on them.
 - When the assistant brought a window to the front that was already in front,
   the desktop hid it instead.
 - The Start menu fits the screen again: with Mail and Calendar in it, its top

@@ -23,7 +23,8 @@
 //! models and the test sound of `tools/speech/mktiny.py`, when the folder
 //! has them, and compares the greedy tokens with the reference's.
 //!
-//! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1), 2 = netd.
+//! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1), 2 = netd,
+//! 3 = voiced.
 
 #![no_std]
 #![no_main]
@@ -52,8 +53,10 @@ libfoddi::heap!();
 const VFS: Handle = 0;
 const LLMD: Handle = 1;
 const NETD: Handle = 2;
+const VOICED: Handle = 3;
 const LLMD_BUF: u64 = 0x3000_0000;
 const NET_BUF: u64 = 0x4000_0000;
+const VOICE_BUF: u64 = 0x4800_0000;
 const MODELS: [&str; 3] = ["tiny-llama-f32", "tiny-llama-mixed", "tiny-qwen2-k"];
 const SPEECH: [&str; 2] = ["tiny-whisper-f32", "tiny-whisper-mixed"];
 
@@ -232,6 +235,35 @@ fn check_speech(data: &[u8], sound: &[u8], expect: &str) -> Result<u64, String> 
         }
     }
     Ok(ms)
+}
+
+/// One sentence through the voice service: in test images it hears the
+/// test sound with the tiny model (ADR-0109).
+fn check_voice() -> Result<(String, u64), String> {
+    use libfoddi::voice::*;
+    let mut v = Voice::connect(VOICED, VOICE_BUF).map_err(|e| alloc::format!("connect: {e}"))?;
+    let info = v.info().map_err(|e| alloc::format!("info: {e}"))?;
+    if info & INFO_TEST == 0 || info & INFO_MODEL == 0 {
+        return Err(alloc::format!("not in test mode (info {info})"));
+    }
+    let n = libfoddi::ipc::notify_create().map_err(|e| alloc::format!("notify: {e}"))?;
+    v.watch(n, 1).map_err(|e| alloc::format!("watch: {e}"))?;
+    v.listen(LANG_ITALIAN).map_err(|e| alloc::format!("listen: {e}"))?;
+    let _ = libfoddi::ipc::notify_after(n, 2, 120_000);
+    loop {
+        let bits = libfoddi::ipc::notify_wait(n).map_err(|e| alloc::format!("wait: {e}"))?;
+        if bits & 1 != 0 {
+            let (s, text) = v.state().map_err(|e| alloc::format!("state: {e}"))?;
+            match s.state {
+                STATE_HEARD => return Ok((String::from(text), s.ms)),
+                STATE_NOTHING | STATE_FAILED => return Err(alloc::format!("state {}", s.state)),
+                _ => {}
+            }
+        }
+        if bits & 2 != 0 {
+            return Err("no text after 120 s".into());
+        }
+    }
 }
 
 /// The reference's greedy answer as text, up to the first token that ends
@@ -589,6 +621,25 @@ fn main() -> i32 {
                     println!("llm-check: {name}: differs from the reference: {e}");
                     failed += 1;
                 }
+            }
+        }
+    }
+    if disk.open("FoddiOS/llm-test/voice-test").is_ok() {
+        let want = read(&mut disk, "FoddiOS/llm-test/tiny-whisper-f32.expect").and_then(|e| {
+            let e = String::from_utf8_lossy(&e).into_owned();
+            e.lines().find_map(|l| l.strip_prefix("text ").map(unhex))
+        });
+        match (want, check_voice()) {
+            (Some(want), Ok((got, ms))) if got == want.trim() => {
+                println!("llm-check: voiced: heard the test sentence as the reference ({ms} ms)")
+            }
+            (_, Err(e)) => {
+                println!("llm-check: voiced: {e}");
+                failed += 1;
+            }
+            _ => {
+                println!("llm-check: voiced: the text differs from the reference");
+                failed += 1;
             }
         }
     }

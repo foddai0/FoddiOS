@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models llmapi mcp-check mcpd consentd \
-                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod musicd audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs bnx2 remote
+                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod musicd audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs bnx2 remote voiced
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -756,7 +756,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
   ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash s c r i p t dot h t m l ret \
   until:browser:_loaded_https://foddios.test:8443/web/script.html wait:1 dump:build/screen-browser-script-$$fw.ppm \
   move:-2000,-2000 move:80,150 press release until:browser:_console_log:_clicked until:browser:_console_log:_timer_fired \
-  wait:1 dump:build/screen-browser-script2-$$fw.ppm
+  wait:1 dump:build/screen-browser-script2-$$fw.ppm \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash a p p dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/app.html wait:1 dump:build/screen-browser-app-$$fw.ppm
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
@@ -1007,7 +1009,7 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   dump:build/screen-mail-write-$$fw.ppm move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,172 press release until:mail:_message_shown wait:1 dump:build/screen-mail-$$fw.ppm move:-2000,-2000 move:1052,109 press release wait:2 \
   ret until:calendar:_an_event_from_Mail until:calendar:_ready wait:2 dump:build/screen-mail-event-$$fw.ppm ret until:calendar:_event_saved wait:1 \
-  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
+  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_not_read wait:1 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
   ret until:calendar:_event_saved wait:1 app:mail wait:1 move:-2000,-2000 move:400,109 press release type:pacco ret until:mail:_account_1:_1_messages wait:2 \
   esc until:account_2:_2_messages wait:2 move:-2000,-2000 move:400,238 press release until:mail:_message_shown wait:1 r wait:2 type:Ricevuto. wait:1 \
   move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
@@ -1250,6 +1252,7 @@ test-boot-desktop: test-deps
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mcopy -i build/disk-$$fw.img build/speech/*.gguf build/speech/*.expect build/speech/sound.f32 ::/FoddiOS/llm-test/; \
+	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/llm-test/voice-test; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
@@ -1260,6 +1263,8 @@ test-boot-desktop: test-deps
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
 	      "llm-check: tiny-whisper-f32: transcribed as the reference" "llm-check: tiny-whisper-mixed: transcribed as the reference" \
+	      "voiced: ready" "voiced: test mode, the test sound instead of the microphone" "voiced: speech model ready (" \
+	      "voiced: listening" "voiced: sentence 1 heard, " "llm-check: voiced: heard the test sentence as the reference" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
 	      "llm-check: llmd answered as the reference" "llm-check: llmd reused " \
 	      "llmd: downloading tiny-llama-f32.gguf (" "llm-check: download broke off at " "llmd: resuming tiny-llama-f32.gguf at " \
@@ -1318,6 +1323,12 @@ test-boot-desktop: test-deps
 	      "browser: console log: menu built 1 2,4,6" "browser: console log: microtask ok" "browser: ran 2 scripts (1 fetched)" \
 	      "browser: loaded https://foddios.test:8443/web/script.html (status 200" \
 	      "browser: console log: clicked Cambia il colore del riquadro" "browser: console log: timer fired" \
+	      "browser: module https://foddios.test:8443/web/app.js (" "browser: module https://foddios.test:8443/web/ui.js (" \
+	      "browser: script request GET https://foddios.test:8443/web/items.json" \
+	      "browser: console log: module fetched 200 2 application/json" \
+	      "browser: script request GET http://foddios.test/x failed: insecure request from a secure page" \
+	      "browser: console log: refused TypeError" "browser: console log: xhr 200 pong" \
+	      "browser: loaded https://foddios.test:8443/web/app.html (status 200" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -1679,6 +1690,7 @@ test-boot-desktop: test-deps
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-script-$$fw.ppm 500,150=1e3a8a 500,230=16a34a || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-script2-$$fw.ppm 500,230=be185d 500,330=0891b2 || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-app-$$fw.ppm 500,160=7c3aed 500,210=16a34a 500,250=dc2626 || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is on the disk as text"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | head -c 4 | grep -qx "FAK1" || { echo "FAIL: no key store"; exit 1; }; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "foddios-test-key" || { echo "FAIL: the key is readable in the key store"; exit 1; }; \

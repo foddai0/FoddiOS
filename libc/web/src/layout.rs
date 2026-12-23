@@ -737,9 +737,13 @@ impl Layouter<'_> {
         let [pt, pr, pb, pl] = s.padding;
         // Horizontal geometry.
         let avail = outer.width - ml.px() - mr.px();
-        let mut width = s.width.map_or(avail - bl - br - pl - pr, |w| w.of(outer.width));
+        // With `box-sizing: border-box` a set width includes padding and
+        // border.
+        let inset = if s.border_box { bl + br + pl + pr } else { 0 };
+        let mut width =
+            s.width.map_or(avail - bl - br - pl - pr, |w| (w.of(outer.width) - inset).max(0));
         if let Some(max) = s.max_width {
-            width = width.min(max.of(outer.width));
+            width = width.min((max.of(outer.width) - inset).max(0));
         }
         // A table without a width is as wide as its columns want.
         let grid = (s.display == Display::Table).then(|| self.grid(n, s));
@@ -770,6 +774,7 @@ impl Layouter<'_> {
             self.push(Item::Rect { x: 0, y: 0, w: 0, h: 0, color: 0 });
         }
         self.y += bt + pt;
+        let content_top = self.y;
         let saved = (self.line_font, self.pen);
         self.line_font = font_of(s);
         self.boxes.push(Container { x: x + bl + pl, width: width.max(1), align: s.align });
@@ -803,9 +808,25 @@ impl Layouter<'_> {
         self.marker = None;
         self.boxes.pop();
         (self.line_font, self.pen) = saved;
-        let closed = bb > 0 || pb > 0 || s.background.is_some();
+        let sized = s.height.is_some() || s.min_height.is_some() || s.max_height.is_some();
+        let closed = bb > 0 || pb > 0 || s.background.is_some() || sized;
         if closed {
             self.settle();
+        }
+        if sized {
+            // CSS 2.1 section 10.7: the used height is `height` (or the
+            // content's) clamped by `max-height`, then `min-height`.
+            // Content taller than the box overflows it, drawn as usual.
+            let vinset = if s.border_box { bt + bb + pt + pb } else { 0 };
+            let px = |h: i32| (h - vinset).max(0);
+            let mut h = s.height.map_or(self.y - content_top, px);
+            if let Some(max) = s.max_height {
+                h = h.min(px(max));
+            }
+            if let Some(min) = s.min_height {
+                h = h.max(px(min));
+            }
+            self.y = content_top + h;
         }
         self.y += pb + bb;
         let bottom = self.y;
@@ -1567,6 +1588,40 @@ mod tests {
         // 10 + 20 (line) + 10 (collapsed margin) + 16 (ascent).
         assert_eq!(t[1].1, 56);
         assert_eq!(p.height, 10 + 20 + 10 + 20 + 10);
+    }
+
+    #[test]
+    fn heights_and_border_box() {
+        // A set height wins over the content's; min-height grows a short
+        // box; max-height shrinks a tall one; percentages are auto.
+        let p = page(
+            "<div id=a>a</div><div id=b>b</div><div id=c>c<br>c<br>c</div><div id=d>d</div><p>e</p>",
+            "body, p { margin: 0 } #a { height: 100px } #b { min-height: 50px } \
+             #c { max-height: 30px } #d { height: 50% }",
+            200,
+        );
+        let t = texts(&p);
+        assert_eq!(t[0].1, 16);
+        assert_eq!(t[1].1, 100 + 16);
+        assert_eq!(t[2].1, 150 + 16);
+        // d starts 30 px after c's top.
+        let d = t.iter().find(|x| x.2 == "d").unwrap();
+        assert_eq!(d.1, 180 + 16);
+        let e = t.iter().find(|x| x.2 == "e").unwrap();
+        assert_eq!(e.1, 200 + 16);
+        // border-box: 100 px wide and high including 10 px padding.
+        let p = page(
+            "<div>x</div>",
+            "body { margin: 0 } div { box-sizing: border-box; width: 100px; height: 100px; \
+             padding: 10px; background: #123456 }",
+            400,
+        );
+        let r = p.items.iter().find_map(|i| match i {
+            Item::Rect { w, h, color: 0x123456, .. } => Some((*w, *h)),
+            _ => None,
+        });
+        assert_eq!(r, Some((100, 100)));
+        assert_eq!(p.height, 100);
     }
 
     #[test]

@@ -256,7 +256,7 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - M37i: winrun, the shell (Windows programs in the Start menu) and `nfsd` (mounted paths) still log names and paths that are on another disk; Files leaves them out.
 - M37j: boot test: remove the NFS share of a Windows folder and check that its old handle is refused.
 ## Browser JavaScript (from the legal review of D10)
-- Page console (D10): before logs are kept on disk or included in diagnoses or Claude reports, keep `browser: console` lines out of them, or log only their count and level unless a developer setting is on.
+- Page console (D10): `browser: console`, `script request` and `module` lines are now Info events (`libc/events`), so they stay out of events.log and Claude reports; request URLs are logged without query or fragment, and a page logs at most 200 console lines of 200 characters. They are still written to the day journal (14 days): log only their count, unless a developer setting is on.
 - `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).
 
 ## Music player (A9)
@@ -266,3 +266,11 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 ## Containers (from the legal review of V7 step 3)
 - V7 release: before shipping the container host, add the Linux kernel with its GPL-2.0 text to NOTICES.txt (`tools/mknotices.sh`) and publish the kernel source package, `tools/ct-host/kernel.config` and `tools/mkct-host.sh` next to the ISO. Until then, never upload `build/ct-host` or `build/test/*.img` as artifacts or release assets. Whether publishing the Ubuntu source package meets GPL-2.0 section 3(a) was chosen after the automated legal review of 2026-12-23 (not legal advice): the plan in ADR-0056 follows the conservative reading; optionally confirm with a lawyer before the first release that ships the kernel ("The Linux kernel of the container host").
 - Step 4 (the notice now says containers can reach the network, and is opt-in per registry host). Still to do: harden the host: user namespace or capability drop, `no_new_privs`, `pivot_root`, and keep the job disk out of the container's reach. The container host's serial console still logs what a container prints (`vm30: ...`) although the Terminal logs only a count: send it to the log region only once the live console exists.
+## Voice assistant (from the legal review of the voiced step, 2026-12-23)
+- `test-release`: check that a release image never prints "voiced: test mode" even with `FoddiOS/llm-test/voice-test` on the disk.
+- When the shell registers voiced's audiod badge 5 for the microphone permission: voiced listens only for clients the shell granted it to (first only the Claude app), and the permission prompt names the app on whose behalf voiced listens, so one permission does not silently cover every app (ADR-0090).
+- Least privilege: give voiced read-only vfs access limited to `FoddiOS/models` (and `FoddiOS/llm-test` in test images) once vfs offers narrower badges.
+
+## Desktop redraws (from the hunt for the desktop freeze, 2026-12-23)
+- The shell clears the whole Start menu and draws it again for every hover change (and the taskbar likewise), which takes seconds on an emulated machine under load; meanwhile other programs' updates show the half-drawn panel. Redraw only the rows whose state changed, or draw into a scratch buffer and copy it at once. Since the fix, the display server no longer lets clicks on a glass panel fall through while it is redrawn.
+- NMI: tell a hardware error NMI (system control port 0x61, bits 6-7: I/O check, SERR/parity) from a thread dump request, and report it (`[kernel] NMI: hardware error reported`) instead of only dumping (legal review of the thread dump, 2026-12-23).

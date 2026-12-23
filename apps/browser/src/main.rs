@@ -36,10 +36,11 @@ use foddi_image::Image;
 use foddi_locale::{Lang, tr, tr_fmt};
 use foddi_web::cookie::Jar;
 use foddi_web::css;
+use foddi_web::fetch;
 use foddi_web::form::{self, Control, Method};
 use foddi_web::html;
 use foddi_web::layout::{self, Page, StyleSource};
-use foddi_web::script::{self, PageHost, ScriptSource, Scripts};
+use foddi_web::script::{self, NetResponse, PageHost, ScriptSource, Scripts};
 use foddi_web::style::Styler;
 use foddi_web::text;
 use foddi_web::url::{self, Url};
@@ -152,16 +153,36 @@ struct App<'a> {
 
 /// What page scripts see of the system: the clock and the console, which
 /// goes to the log.
-struct ScriptHost;
+struct ScriptHost {
+    /// Console lines this page has logged.
+    lines: usize,
+}
+
+/// Console lines a page may put in the system log: a page must not crowd
+/// the system's own lines out of it.
+const MAX_CONSOLE_LINES: usize = 200;
+
+/// A URL for the log: without its query and fragment, which can hold what
+/// the user searched for or a token.
+fn log_url(url: &str) -> &str {
+    url.split(['?', '#']).next().unwrap_or("")
+}
 
 impl PageHost for ScriptHost {
     fn now(&mut self) -> f64 {
         libfoddi::syscall::time_now_ms() as f64
     }
     fn console(&mut self, level: &str, text: &str) {
+        self.lines += 1;
+        if self.lines > MAX_CONSOLE_LINES {
+            if self.lines == MAX_CONSOLE_LINES + 1 {
+                println!("browser: console: more lines from this page are not logged");
+            }
+            return;
+        }
         let mut t = String::from(text);
-        if t.len() > 300 {
-            let mut cut = 300;
+        if t.len() > 200 {
+            let mut cut = 200;
             while !t.is_char_boundary(cut) {
                 cut -= 1;
             }
@@ -169,6 +190,118 @@ impl PageHost for ScriptHost {
             t.push_str("...");
         }
         println!("browser: console {level}: {t}");
+    }
+}
+
+/// Requests one turn of the page's scripts may make before the browser
+/// stops serving them until the next event or timer.
+const MAX_REQUESTS_PER_TURN: usize = 64;
+
+/// Runs the requests the page's scripts made (fetch, XMLHttpRequest), and
+/// the ones their answers lead to, under the rules of `foddi_web::fetch`.
+fn serve_requests(s: &mut Scripts, jar: &mut Jar) {
+    let Some(page) = Url::parse(s.url()) else { return };
+    let mut served = 0;
+    while s.has_requests() {
+        for url in s.take_module_requests() {
+            served += 1;
+            let answer = if served > MAX_REQUESTS_PER_TURN {
+                Err(String::from("too many requests"))
+            } else {
+                load_module(&page, &url, jar)
+            };
+            match &answer {
+                Ok(t) => println!("browser: module {} ({} bytes)", log_url(&url), t.len()),
+                Err(why) => println!("browser: module {} failed: {why}", log_url(&url)),
+            }
+            s.module_loaded(&url, answer.as_deref().map_err(|e| e.as_str()));
+        }
+        for r in s.take_requests() {
+            served += 1;
+            let answer = if served > MAX_REQUESTS_PER_TURN {
+                NetResponse::Failed(String::from("too many requests"))
+            } else {
+                serve_one(&page, &r, jar)
+            };
+            if let NetResponse::Failed(why) = &answer {
+                println!("browser: script request {} {} failed: {why}", r.method, log_url(&r.url));
+            } else {
+                println!("browser: script request {} {}", r.method, log_url(&r.url));
+            }
+            s.respond(r.id, answer);
+        }
+    }
+}
+
+/// Fetches a module's source: in CORS mode like a script's `fetch`, and
+/// only with a JavaScript MIME type (HTML section 8.1.4.2, "fetch a single
+/// module script").
+fn load_module(page: &Url, url: &str, jar: &mut Jar) -> Result<String, String> {
+    let r = script::NetRequest {
+        id: 0,
+        method: String::from("GET"),
+        url: String::from(url),
+        headers: Vec::new(),
+        body: None,
+    };
+    let plan = fetch::plan(page, &r).map_err(String::from)?;
+    let req = net::Request {
+        method: "GET",
+        body: &[],
+        content_type: None,
+        accept: "*/*",
+        headers: &plan.headers,
+        cookies: net::Cookies::SameOrigin(page),
+    };
+    let f = net::fetch(&plan.url, &req, jar).map_err(|e| match e {
+        net::FetchError::Refused(why) => String::from(why),
+        e => format!("{e:?}"),
+    })?;
+    if f.status != 200 || f.truncated || f.body.len() > script::MAX_SCRIPT {
+        return Err(format!("status {}", f.status));
+    }
+    if fetch::readable(page, &f.url, &f.headers).is_none() {
+        return Err(String::from("blocked by the same-origin policy"));
+    }
+    if !matches!(
+        f.mime.as_str(),
+        "text/javascript"
+            | "application/javascript"
+            | "application/x-javascript"
+            | "text/ecmascript"
+    ) {
+        return Err(format!("not a JavaScript MIME type ({})", f.mime));
+    }
+    Ok(text::decode(&f.body, f.charset.as_deref()))
+}
+
+fn serve_one(page: &Url, r: &script::NetRequest, jar: &mut Jar) -> NetResponse {
+    let plan = match fetch::plan(page, r) {
+        Ok(p) => p,
+        Err(why) => return NetResponse::Failed(String::from(why)),
+    };
+    let body = r.body.as_deref().unwrap_or("").as_bytes();
+    let req = net::Request {
+        method: &plan.method,
+        body,
+        content_type: plan.content_type.as_deref(),
+        accept: &plan.accept,
+        headers: &plan.headers,
+        cookies: net::Cookies::SameOrigin(page),
+    };
+    match net::fetch(&plan.url, &req, jar) {
+        Ok(f) if f.truncated => NetResponse::Failed(String::from("answer too large")),
+        Ok(f) => match fetch::readable(page, &f.url, &f.headers) {
+            Some(headers) => NetResponse::Done {
+                status: f.status,
+                url: f.url.to_text(),
+                headers,
+                text: text::decode(&f.body, f.charset.as_deref()),
+            },
+            None => NetResponse::Failed(String::from("blocked by the same-origin policy")),
+        },
+        Err(net::FetchError::Refused(why)) => NetResponse::Failed(String::from(why)),
+        Err(e) => NetResponse::Failed(format!("{e:?}")),
     }
 }
 
@@ -265,6 +398,8 @@ impl App<'_> {
             ),
             FetchError::Protocol => (String::from(tr(l, "browser.error.protocol")), ""),
             FetchError::TooManyRedirects => (String::from(tr(l, "browser.error.redirects")), ""),
+            // Only scripts' requests are refused; pages never are.
+            FetchError::Refused(_) => (String::from(tr(l, "browser.error.protocol")), ""),
         };
         own_page(
             tr(l, "browser.error.title"),
@@ -352,14 +487,20 @@ impl App<'_> {
         }
         let doc = html::parse(&source);
         drop(source);
+        // Scripts get the document's own URL: its origin decides what
+        // their requests may reach, so `<base href>` must not change it.
+        let page_url = base.clone();
         let mut base = base;
         if let Some(b) = layout::base_href(&doc).and_then(|h| base.join(&h)) {
             base = b;
         }
         self.doc = None;
         self.scripts = None;
-        let scripts =
-            if base.scheme == "about" { Err(doc) } else { self.run_scripts(d, doc, &base) };
+        let scripts = if base.scheme == "about" {
+            Err(doc)
+        } else {
+            self.run_scripts(d, doc, &base, &page_url)
+        };
         let (doc, scripts) = match scripts {
             Ok(s) => (None, Some(s)),
             Err(doc) => (Some(doc), None),
@@ -444,13 +585,14 @@ impl App<'_> {
         d: &Display,
         doc: html::Document,
         base: &Url,
+        page_url: &Url,
     ) -> Result<Scripts, html::Document> {
         if doc.elements_named("script").is_empty() {
             return Err(doc);
         }
-        let host: Rc<RefCell<dyn PageHost>> = Rc::new(RefCell::new(ScriptHost));
+        let host: Rc<RefCell<dyn PageHost>> = Rc::new(RefCell::new(ScriptHost { lines: 0 }));
         let lang = if self.lang == Lang::Italian { "it-IT" } else { "en-US" };
-        let mut s = Scripts::new(doc, &base.to_text(), lang, host);
+        let mut s = Scripts::new(doc, &page_url.to_text(), lang, host);
         let t0 = libfoddi::syscall::uptime_ms();
         let mut fetched = 0;
         let sources = s.sources();
@@ -458,6 +600,13 @@ impl App<'_> {
         for src in sources {
             match src {
                 ScriptSource::Inline(t) => s.run(&t),
+                ScriptSource::Module(t) => s.run_module(&t),
+                ScriptSource::ImportMap(t) => s.import_map(&t),
+                ScriptSource::ModuleExternal(href) => {
+                    if let Some(u) = base.join(&href) {
+                        s.run_module_url(&u.to_text());
+                    }
+                }
                 ScriptSource::External(href) => {
                     let Some(u) = base.join(&href) else { continue };
                     if !matches!(u.scheme.as_str(), "http" | "https") || fetched >= MAX_SCRIPTS {
@@ -487,7 +636,11 @@ impl App<'_> {
                 }
             }
         }
+        // Modules (and what scripts fetch while the page loads) come
+        // before the load events, as deferred scripts do.
+        serve_requests(&mut s, &mut self.jar);
         s.loaded();
+        serve_requests(&mut s, &mut self.jar);
         let _ = s.take_dirty();
         println!(
             "browser: ran {count} scripts ({fetched} fetched) in {} ms",
@@ -508,6 +661,7 @@ impl App<'_> {
     fn script_timers(&mut self, d: &Display) {
         let Some(s) = self.scripts.as_mut() else { return };
         s.run_timers(64);
+        serve_requests(s, &mut self.jar);
         if s.take_dirty() {
             self.relayout();
             self.present_parts(d, PAGE);
@@ -520,6 +674,7 @@ impl App<'_> {
     fn script_click(&mut self, d: &Display, node: usize) -> bool {
         let Some(s) = self.scripts.as_mut() else { return false };
         let prevented = s.event(node, "click");
+        serve_requests(s, &mut self.jar);
         if s.take_dirty() {
             self.relayout();
             self.present_parts(d, PAGE);
@@ -580,6 +735,8 @@ impl App<'_> {
                     body: sub.data.as_bytes(),
                     content_type: Some("application/x-www-form-urlencoded"),
                     accept: net::ACCEPT_PAGE,
+                    headers: &[],
+                    cookies: net::Cookies::All,
                 };
                 self.open_with(d, target, true, &req);
             }

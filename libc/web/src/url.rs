@@ -223,6 +223,17 @@ impl Url {
         }
     }
 
+    /// The origin as text, such as `https://example.org:8443`
+    /// (HTML section 7.5, serialization of a tuple origin).
+    pub fn origin(&self) -> String {
+        format!("{}://{}", self.scheme, self.host_port())
+    }
+
+    /// Same scheme, host and port.
+    pub fn same_origin(&self, other: &Url) -> bool {
+        self.scheme == other.scheme && self.host == other.host && self.port == other.port
+    }
+
     /// The URL without its fragment (what is fetched).
     pub fn without_fragment(&self) -> String {
         if self.scheme == "about" {

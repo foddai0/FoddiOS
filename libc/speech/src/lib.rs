@@ -8,11 +8,14 @@
 //! Supervision", 2022) and the definitions of the short-time Fourier
 //! transform and of the mel scale; the weights come in GGUF files, read
 //! with `foddi-llm`'s reader, and its matrix kernels do the arithmetic.
+//! [`listen`] prepares the microphone's sound and finds where a sentence
+//! ends.
 
 #![no_std]
 
 extern crate alloc;
 
+pub mod listen;
 pub mod mel;
 pub mod model;
 pub mod vocab;

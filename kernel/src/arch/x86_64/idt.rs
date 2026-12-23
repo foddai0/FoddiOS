@@ -1,6 +1,6 @@
 //! Interrupt Descriptor Table.
 
-use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE, PAGE_FAULT_IST};
+use super::gdt::{DOUBLE_FAULT_IST, KERNEL_CODE, NMI_IST, PAGE_FAULT_IST};
 use super::isr::isr_stub_table;
 use core::arch::asm;
 use core::mem::size_of;
@@ -60,6 +60,7 @@ pub fn init() {
             let ist = match vector as u64 {
                 super::interrupts::DOUBLE_FAULT => DOUBLE_FAULT_IST,
                 super::interrupts::PAGE_FAULT => PAGE_FAULT_IST,
+                super::interrupts::NMI => NMI_IST,
                 _ => 0,
             };
             // `int3` may be used from ring 3 later (debuggers), so DPL 3.

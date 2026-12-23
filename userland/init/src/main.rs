@@ -249,6 +249,18 @@ fn main() -> i32 {
         ipc::cap_mint(musicd_ep, rights::SEND | rights::GRANT, libfoddi::music::BADGE_CLAUDE)
             .expect("init: mint");
 
+    // The voice service (ADR-0109): records under its own audiod badge,
+    // only with the user's permission, and may only lower the music and
+    // read its names.
+    let voiced_ep = ipc::endpoint_create().expect("init: endpoint");
+    let voiced_audio =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 5).expect("init: mint");
+    let voiced_music =
+        ipc::cap_mint(musicd_ep, rights::SEND | rights::GRANT, libfoddi::music::BADGE_VOICE)
+            .expect("init: mint");
+    let voiced_check =
+        ipc::cap_mint(voiced_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
+
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
     let nic_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -1011,6 +1023,18 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Listens for a sentence and turns it into text on the computer.
+        Service::new(
+            "voiced",
+            &[
+                Grant::only(voiced_ep, rights::RECV),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(voiced_audio, rights::SEND),
+                Grant::only(voiced_music, rights::SEND),
+            ],
+            [0; 4],
+            true,
+        ),
         // Plays two tones and captures, or plays one long tone (the sound
         // tests only).
         Service::new(
@@ -1028,7 +1052,12 @@ fn main() -> i32 {
         // disk has them (only tests put them there; ADR-0055).
         Service::new(
             "llm-check",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check), Grant::all(llm_check_net)],
+            &[
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::all(llmd_check),
+                Grant::all(llm_check_net),
+                Grant::only(voiced_check, rights::SEND),
+            ],
             [0; 4],
             false,
         ),
@@ -1650,9 +1679,9 @@ fn main() -> i32 {
             continue;
         }
         // A server's screen shows the console and its desktop is for
-        // remote sessions only (ADR-0063); it runs no Windows demos and
-        // plays no music.
-        if (server_mode && matches!(s.name, "winrun" | "musicd"))
+        // remote sessions only (ADR-0063); it runs no Windows demos, plays
+        // no music and does not listen.
+        if (server_mode && matches!(s.name, "winrun" | "musicd" | "voiced"))
             || (!server_mode && s.name == "srvcon")
         {
             s.keep_alive = false;

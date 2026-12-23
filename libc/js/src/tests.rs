@@ -139,8 +139,11 @@ fn parses_corpus() {
                     Err(e) => {
                         failures.push(std::format!("{}:{}: {}", p.display(), e.line, e.message))
                     }
-                    // ES modules are compiled once the loader exists (step 4).
-                    Ok(script) if script.is_module => {}
+                    Ok(script) if script.is_module => {
+                        if let Err(m) = crate::compiler::compile_module(&script, &src) {
+                            failures.push(std::format!("{}: compile module: {m}", p.display()));
+                        }
+                    }
                     Ok(script) => {
                         if let Err(m) = crate::compiler::compile_script(&script, &src) {
                             failures.push(std::format!("{}: compile: {m}", p.display()));

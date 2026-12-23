@@ -21,6 +21,9 @@ const REG_TPR: u64 = 0x80;
 const REG_EOI: u64 = 0xb0;
 const REG_SVR: u64 = 0xf0;
 const REG_LVT_TIMER: u64 = 0x320;
+const REG_LVT_LINT1: u64 = 0x360;
+/// LVT delivery mode NMI (bits 8-10 = 100b), unmasked, edge triggered.
+const LVT_NMI: u32 = 0b100 << 8;
 const REG_TIMER_INITIAL: u64 = 0x380;
 const REG_TIMER_CURRENT: u64 = 0x390;
 const REG_TIMER_DIVIDE: u64 = 0x3e0;
@@ -194,6 +197,10 @@ pub fn init(hz: u32, no_pit: bool, force_x2apic: bool) -> u64 {
 
     write(REG_TPR, 0); // Accept all interrupt priorities.
     write(REG_SVR, 0x100 | SPURIOUS_VECTOR as u32); // Software-enable the APIC.
+    // LINT1 carries the NMI, as on PCs (the MP specification's virtual
+    // wire set-up): QEMU's monitor command `nmi` arrives there, and the
+    // kernel answers it with the thread dump (see `diag`).
+    write(REG_LVT_LINT1, LVT_NMI);
 
     // Calibrate: count APIC timer ticks (divide by 16) during 10 ms.
     write(REG_TIMER_DIVIDE, 0b0011);
