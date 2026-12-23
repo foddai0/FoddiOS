@@ -315,6 +315,12 @@ pub fn execve(path: &str, args: &[alloc::string::String], env: &[alloc::string::
     }
 }
 
+/// Sleeps `ms` milliseconds (nanosleep; an interrupted sleep ends early).
+pub fn sleep_ms(ms: u64) {
+    let t = [ms / 1000, (ms % 1000) * 1_000_000];
+    let _ = call!(35, t.as_ptr(), 0usize);
+}
+
 pub fn exit(code: i32) -> ! {
     // exit_group: every thread.
     let _ = call!(231, code);

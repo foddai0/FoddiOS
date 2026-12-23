@@ -96,16 +96,17 @@ pub fn start(request: Request) -> Result<(), i64> {
         if s.last.state == JOB_RUNNING {
             return Err(EBUSY);
         }
-        let kind = match request {
-            Request::Pull(_) => KIND_PULL,
-            Request::Run(..) => KIND_RUN,
+        // While it runs, the message is the image's name (`containers ps`).
+        let (kind, name) = match &request {
+            Request::Pull(n) => (KIND_PULL, n.clone()),
+            Request::Run(n, _) => (KIND_RUN, n.clone()),
         };
         s.last = Outcome {
             state: JOB_RUNNING,
             kind,
             code: 0,
             ran: 0,
-            message: String::new(),
+            message: name,
             output: Vec::new(),
         };
         s.request = Some(request);

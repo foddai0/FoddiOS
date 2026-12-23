@@ -167,13 +167,21 @@ fn answer(
                 let n = put(buf, o.message.as_bytes());
                 [o.state, o.kind, o.code as u64, o.ran, o.output.len() as u64, n]
             });
+            if let Some((_, total)) = disk.as_mut().and_then(|d| run::live_log(d, 0, &mut [])) {
+                r.data[4] = total as u64;
+            }
         }
         CT_LOG => {
             let at = msg.data[0] as usize;
-            r.data = jobs::last(|o| {
-                let from = at.min(o.output.len());
-                [put(buf, &o.output[from..]), o.output.len() as u64, 0, 0, 0, 0]
-            });
+            // A running container's output is read from its job disk.
+            let live = disk.as_mut().and_then(|d| run::live_log(d, at, buf));
+            r.data = match live {
+                Some((n, total)) => [n as u64, total as u64, 1, 0, 0, 0],
+                None => jobs::last(|o| {
+                    let from = at.min(o.output.len());
+                    [put(buf, &o.output[from..]), o.output.len() as u64, 0, 0, 0, 0]
+                }),
+            };
         }
         CT_REMOVE => {
             let name = String::from(request_text(buf, msg.data[0])?);
