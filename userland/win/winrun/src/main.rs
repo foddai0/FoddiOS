@@ -23,6 +23,7 @@
 
 extern crate alloc;
 
+mod aio;
 mod api;
 mod cc32;
 mod clipboard;
@@ -47,6 +48,7 @@ mod menus;
 mod missing;
 mod modules;
 mod named;
+mod npipe;
 mod pipe;
 mod process;
 mod raster;

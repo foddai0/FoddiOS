@@ -49,6 +49,7 @@ pub mod keyboard;
 pub mod mmdevapi;
 pub mod msvcrt;
 pub mod nls;
+pub mod npipeapi;
 pub mod ntdll;
 pub mod ole32;
 pub mod oleaut32;
@@ -201,6 +202,7 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
         .or_else(|| jobapi::lookup(name))
+        .or_else(|| npipeapi::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))

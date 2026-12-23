@@ -290,6 +290,8 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<Wok
     loop {
         // Sockets with `WSAEventSelect` set their events from here.
         crate::api::winsock::poll_events();
+        // Overlapped I/O finishes from here too (ADR-0132).
+        crate::aio::poll();
         if all {
             let local_ready =
                 objects.iter().all(|o| matches!(o.kind(), Kind::Named { .. }) || o.ready(me));
@@ -342,6 +344,7 @@ pub fn wait(objects: &[Arc<Waitable>], all: bool, timeout_ms: u32) -> Option<Wok
             left
         };
         let left = if crate::api::winsock::selecting() { left.min(SOCKET_POLL_MS) } else { left };
+        let left = if crate::aio::pending() { left.min(crate::aio::POLL_MS) } else { left };
         let left = if ids.is_empty() {
             left
         } else {
@@ -363,6 +366,7 @@ pub fn wait_port(port: &Waitable, timeout_ms: u32) -> Option<crate::jobs::Packet
     let start = syscall::uptime_ms();
     loop {
         crate::jobs::poll();
+        crate::aio::poll();
         let Kind::Port(packets) = port.kind() else { return None };
         if let Some(p) = packets.pop_front() {
             return Some(p);
@@ -377,6 +381,7 @@ pub fn wait_port(port: &Waitable, timeout_ms: u32) -> Option<crate::jobs::Packet
             timeout_ms as u64 - passed
         };
         let left = if crate::jobs::watching() { left.min(PROCESS_POLL_MS) } else { left };
+        let left = if crate::aio::pending() { left.min(crate::aio::POLL_MS) } else { left };
         let seen = CHANGES.load(Ordering::Acquire);
         threads::call_out(|| syscall::futex_wait(CHANGES.as_ptr(), seen, left));
     }

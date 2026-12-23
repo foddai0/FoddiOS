@@ -256,6 +256,8 @@ pub enum Object {
     Key(crate::api::advapi32::OpenKey),
     /// A file mapping (`CreateFileMapping`).
     Mapping(alloc::sync::Arc<crate::mapping::Mapping>),
+    /// One end of a named pipe instance.
+    NamedPipe(alloc::boxed::Box<crate::npipe::Pipe>),
 }
 
 /// Handles of files and searches: 0x100, 0x104, ...
@@ -367,6 +369,12 @@ pub fn close(handle: u64) -> bool {
             | Object::Key(_)
             | Object::Mapping(_),
         ) => true,
+        Some(Object::NamedPipe(p)) => {
+            // Its pending operations end (aborted) after the end is gone.
+            drop(p);
+            crate::aio::closed(handle);
+            true
+        }
         None => false,
     }
 }
