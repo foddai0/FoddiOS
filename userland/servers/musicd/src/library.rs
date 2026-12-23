@@ -275,7 +275,7 @@ impl Scan {
                 if self.lists.len() < LISTS_MAX {
                     self.lists.push(path);
                 }
-            } else if has_ending(name, &["wav", "flac"]) && self.files.len() < SONGS_MAX {
+            } else if has_ending(name, &["wav", "flac", "mp3"]) && self.files.len() < SONGS_MAX {
                 self.files.push((path, e.size, e.modified));
             }
         }

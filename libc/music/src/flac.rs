@@ -213,7 +213,7 @@ fn residual(r: &mut Bits, out: &mut [i64], order: usize) -> Result<(), Stop> {
     let (width, escape) = if method == 0 { (4, 15) } else { (5, 31) };
     let parts = 1usize << r.get(4)?;
     let each = out.len() / parts;
-    if out.len() % parts != 0 || each < order {
+    if !out.len().is_multiple_of(parts) || each < order {
         return Err(Stop::Bad);
     }
     for (k, part) in out.chunks_exact_mut(each).enumerate() {

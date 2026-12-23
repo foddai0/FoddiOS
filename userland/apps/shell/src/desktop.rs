@@ -33,16 +33,17 @@ use crate::consent_card::ConsentCard;
 use crate::health_card::HealthCard;
 use crate::input;
 use crate::lock::Lock;
+use crate::music::{self, MusicUi};
 use crate::notify::{Center, Click};
 use crate::profile;
-use crate::music::{self, MusicUi};
 use crate::quick::{self, Quick};
 use crate::setup::Name;
 use crate::sound::{self, SoundUi};
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, MUSIC_CHANGED, POWER_BUTTON, SOUND, TIMER_CARET, TIMER_CLOCK,
-    TIMER_DISKS, TIMER_HEALTH, TIMER_MUSIC, TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, MUSIC_CHANGED, POWER_BUTTON, SOUND,
+    TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_MUSIC, TIMER_QUICK, TIMER_SOUND,
+    TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -1813,7 +1814,7 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::Dismissed) {
             m.dismissed();
             self.draw_bar(d);
-        } else if e.is(EventKind::Key) {
+        } else if e.is(EventKind::Key) && m.open {
             match e.code {
                 key::ESCAPE => self.set_music(d, false),
                 key::BACKSPACE => m.typed(d, f, lang, None),

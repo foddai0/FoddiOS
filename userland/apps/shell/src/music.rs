@@ -9,12 +9,13 @@
 //! without a sound card, there is no player.
 
 use foddi_gfx::anim::{self, Ease, Timeline};
+use foddi_gfx::font::Font;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon;
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect, icons, round_rect_coverage};
 use foddi_locale::{Lang, Text, tr};
-use libfoddi::display::{Display, FLAG_ALPHA, FLAG_POPUP, LAYER_TOP, Surface};
+use libfoddi::display::{Display, FLAG_ALPHA, FLAG_NO_FOCUS, FLAG_POPUP, LAYER_TOP, Surface};
 use libfoddi::ipc;
 use libfoddi::music::{self, Music};
 use libfoddi::println;
@@ -131,7 +132,7 @@ impl MusicUi {
             music.watch(d.notification, bits)?;
             let flags = LAYER_TOP | FLAG_ALPHA;
             let m = 2 * MARGIN;
-            let chip = d.create(CHIP_W + m, CHIP_H + m, 0, 0, flags, "")?;
+            let chip = d.create(CHIP_W + m, CHIP_H + m, 0, 0, flags | FLAG_NO_FOCUS, "")?;
             let panel = d.create(PANEL_W + m, PANEL_H + m, 0, 0, flags | FLAG_POPUP, "")?;
             let mem = ipc::mem_create(COVER_LEN as u64 * 4)?;
             ipc::mem_map(mem, COVER)?;
@@ -188,7 +189,14 @@ impl MusicUi {
     /// Puts both glasses in their places on `screen`: the small one after
     /// the floating bar `bar`, the panel at `end` (the right edge it may
     /// reach), between the bar and the other side of the screen.
-    pub fn place(&mut self, d: &Display, screen: Rect, bar: Option<Rect>, end: i32, depth: (i32, bool)) {
+    pub fn place(
+        &mut self,
+        d: &Display,
+        screen: Rect,
+        bar: Option<Rect>,
+        end: i32,
+        depth: (i32, bool),
+    ) {
         let m = MARGIN;
         self.chip_w = bar.map_or(0, |b| Self::chip_width(screen.right() - b.right()));
         let mut right = end;
@@ -203,11 +211,7 @@ impl MusicUi {
         let right = right.clamp(screen.x + PANEL_W + 12, (screen.right() - 12).max(PANEL_W));
         // The surface has the panel's full height; what is above a lower
         // panel stays empty.
-        let y = if top {
-            screen.y + depth - m
-        } else {
-            screen.bottom() - depth - PANEL_H - m
-        };
+        let y = if top { screen.y + depth - m } else { screen.bottom() - depth - PANEL_H - m };
         let _ = d.move_to(&self.panel, right - PANEL_W - m, y);
     }
 
@@ -224,7 +228,12 @@ impl MusicUi {
     fn rect(&self, p: Part) -> Rect {
         let w = self.whole();
         let ctl = |x: i32, size: i32| {
-            Rect::new(w.x + PANEL_W / 2 + x - size / 2, w.y + CTL_Y + (CTL_H - size) / 2, size, size)
+            Rect::new(
+                w.x + PANEL_W / 2 + x - size / 2,
+                w.y + CTL_Y + (CTL_H - size) / 2,
+                size,
+                size,
+            )
         };
         match p {
             Part::Chip => Rect::new(MARGIN, MARGIN, self.chip_w, CHIP_H),
@@ -283,7 +292,10 @@ impl MusicUi {
             self.now = music::State::default();
             return;
         };
-        if now.song != self.now.song || title != self.title.as_str() || now.loaded != self.now.loaded {
+        if now.song != self.now.song
+            || title != self.title.as_str()
+            || now.loaded != self.now.loaded
+        {
             self.title = copy(title);
             self.artist = copy(artist);
             self.album = copy(album);
@@ -523,18 +535,22 @@ impl MusicUi {
             if r.w > CHIP_SMALL {
                 let x = cover.right() + 10;
                 let wide = play.x - 6 - x;
-                let mut short = [0u8; 160];
                 let (title, artist) = if self.now.loaded {
                     (self.title.as_str(), self.artist.as_str())
                 } else {
                     (tr(lang, "music.title"), tr(lang, "music.start"))
                 };
                 let one = artist.is_empty();
-                let line = ui::shorten(&f.medium14, title, wide, &mut short);
-                f.medium14.draw(&mut c, x, r.y + if one { 31 } else { 23 }, line, color::foreground());
-                let mut short = [0u8; 160];
-                let line = ui::shorten(&f.regular14, artist, wide, &mut short);
-                f.regular14.draw(&mut c, x, r.y + 40, line, color::muted());
+                let line = fit(&f.medium14, title, wide);
+                f.medium14.draw(
+                    &mut c,
+                    x,
+                    r.y + if one { 31 } else { 23 },
+                    line.as_str(),
+                    color::foreground(),
+                );
+                let line = fit(&f.regular14, artist, wide);
+                f.regular14.draw(&mut c, x, r.y + 40, line.as_str(), color::muted());
                 pane(&mut c, play, 10, play_state, false);
                 let hover = play_state != State::Normal;
                 if self.now.playing && !hover {
@@ -606,8 +622,7 @@ impl MusicUi {
             ];
             for (font, text, ink) in texts {
                 if !text.is_empty() {
-                    let mut short = [0u8; 160];
-                    font.draw(&mut c, x, y, ui::shorten(font, text, wide, &mut short), ink);
+                    font.draw(&mut c, x, y, fit(font, text, wide).as_str(), ink);
                     y += 23;
                 }
             }
@@ -640,7 +655,8 @@ impl MusicUi {
         for (k, g) in [Glyph::Previous, play, Glyph::Next].into_iter().enumerate() {
             let (r, state) = (rects[k], states[k]);
             let ink = if k == 1 {
-                let fill = if state == State::Normal { color::primary() } else { color::primary_hover() };
+                let fill =
+                    if state == State::Normal { color::primary() } else { color::primary_hover() };
                 let r = if state == State::Pressed { r.inset(1) } else { r };
                 c.fill_round_rect(r, 15, fill);
                 color::on_primary()
@@ -690,13 +706,17 @@ impl MusicUi {
             }
             let x = tile.right() + 12;
             let wide = r.right() - 20 - lw.max(24) - x;
-            let mut short = [0u8; 160];
             let one = row.artist.as_str().is_empty();
-            let line = ui::shorten(&f.medium14, row.title.as_str(), wide, &mut short);
-            f.medium14.draw(&mut c, x, r.y + if one { 30 } else { 22 }, line, color::foreground());
-            let mut short = [0u8; 160];
-            let line = ui::shorten(&f.regular14, row.artist.as_str(), wide, &mut short);
-            f.regular14.draw(&mut c, x, r.y + 40, line, color::muted());
+            let line = fit(&f.medium14, row.title.as_str(), wide);
+            f.medium14.draw(
+                &mut c,
+                x,
+                r.y + if one { 30 } else { 22 },
+                line.as_str(),
+                color::foreground(),
+            );
+            let line = fit(&f.regular14, row.artist.as_str(), wide);
+            f.regular14.draw(&mut c, x, r.y + 40, line.as_str(), color::muted());
         }
         // Where in the list this is.
         let (all, first) = (self.found as i32, self.first as i32);
@@ -713,6 +733,18 @@ impl MusicUi {
         let _ = d.set_glass(&self.panel, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.panel);
     }
+}
+
+/// `text`, cut at its end to `wide` px.
+fn fit(font: &Font, text: &str, wide: i32) -> Text<124> {
+    if font.width(text) <= wide {
+        return copy(text);
+    }
+    let room = wide - font.width("...");
+    let ends = text.char_indices().map(|(i, _)| i).take_while(|i| font.width(&text[..*i]) <= room);
+    let mut t = copy(text[..ends.last().unwrap_or(0)].trim_end());
+    let _ = t.write_str("...");
+    t
 }
 
 fn centred(r: Rect, size: i32) -> Rect {

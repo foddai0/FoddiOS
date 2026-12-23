@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Makes the `Music` folder of the music player's test (ADR-0110): tones of
-our own as WAV and FLAC files, with titles, a cover and a playlist.
+our own as WAV, FLAC and MP3 files, with titles, a cover and a playlist.
 
 Usage: tools/mkmusic.py FOLDER
 
@@ -91,6 +91,28 @@ def flac(samples, rate, tags, cover):
     return out + b"".join(frames)
 
 
+def mp3(seconds, tags):
+    """A tone of 1000 Hz, 48 kHz, one channel, 128 kbit/s: with these numbers
+    it is the same frequency line at the same size in every frame, which the
+    format's plain table for groups of four can say."""
+    def put(*fields):
+        return "".join(f"{value:0{width}b}" for value, width in fields)
+
+    line = put(*[(15, 4)] * 6, (7, 4), (0, 1))
+    bits = put((0xFFFB94C0, 32), (0, 18))
+    # For each half: the length, no pairs, the gain, nothing else, and the
+    # plain table.
+    bits += put((len(line), 12), (0, 9), (202, 8), (0, 29), (1, 1)) * 2 + line * 2
+    frame = int(bits + "0" * (-len(bits) % 8), 2).to_bytes((len(bits) + 7) // 8, "big")
+    parts = b""
+    for key, text in tags:
+        text = b"\3" + text.encode()
+        parts += key.encode() + struct.pack(">IH", len(text), 0) + text
+    n = len(parts)
+    size = bytes([n >> 21 & 127, n >> 14 & 127, n >> 7 & 127, n & 127])
+    return b"ID3\3\0\0" + size + parts + frame.ljust(384, b"\0") * int(seconds * 48000 / 1152)
+
+
 def png(size):
     """The cover: a night sky, a moon and the sea."""
     rows = b""
@@ -127,6 +149,8 @@ def main():
         ("INAM", "Il faro e la città"), ("IART", "Prova Marina"), ("IPRD", "Toni di prova")]))
     put("Sere/vento.wav", wav(tone(880, 40, 22050), 22050, [
         ("INAM", "Vento di maestrale"), ("IART", "Prova Terra")]))
+    put("onda.mp3", mp3(40, [
+        ("TIT2", "Onda lunga"), ("TPE1", "Prova Marina"), ("TALB", "Toni di prova")]))
     others = ["Barche", "Pioggia leggera", "Mattina presto", "Corsa in salita", "Quiete", "Ritorno a casa"]
     for i, title in enumerate(others):
         put(f"tono{i + 1}.wav", wav(tone(300 + 40 * i, 3 + i, 8000), 8000, [

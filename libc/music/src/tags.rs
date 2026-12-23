@@ -106,12 +106,25 @@ impl Tags {
         match format(s) {
             Some((Format::Flac, at)) => t.flac(s, at),
             Some((Format::Wav, at)) => t.wav(s, at),
-            None => {}
+            Some((Format::Mp3, _)) if t.title.is_empty() => t.id3_old(s),
+            Some((Format::Mp3, _)) | None => {}
         }
         if t.title.is_empty() {
-            t.from_name(name);
+            t.guess(name);
         }
         t
+    }
+
+    /// The first kind of ID3 tag: 128 bytes at the end of the file.
+    fn id3_old(&mut self, s: &mut dyn Source) {
+        let mut b = [0u8; 128];
+        let at = s.size().saturating_sub(128);
+        if read_exact(s, at, &mut b).is_some() && &b[..3] == b"TAG" {
+            let text = |b: &[u8]| clean(b.iter().map(|c| *c as char));
+            self.title = text(&b[3..33]);
+            self.artist = text(&b[33..63]);
+            self.album = text(&b[63..93]);
+        }
     }
 
     fn id3(&mut self, s: &mut dyn Source) -> Option<()> {
@@ -302,7 +315,7 @@ impl Tags {
     }
 
     /// `03 - Artist - Title.flac` and shorter forms of it.
-    fn from_name(&mut self, name: &str) {
+    fn guess(&mut self, name: &str) {
         let stem = match name.rsplit_once('.') {
             Some((s, _)) if !s.is_empty() => s,
             _ => name,

@@ -1,7 +1,7 @@
 //! The parts of FoddiOS's music player that need no hardware and no other
 //! program, so that they can be tested on the host (ADR-0110):
 //!
-//! - [`Decoder`]: sound files ([`wav`], [`flac`]) to 16-bit stereo;
+//! - [`Decoder`]: sound files ([`wav`], [`flac`], [`mp3`]) to 16-bit stereo;
 //! - [`tags`]: title, artist, album and cover picture;
 //! - [`resample`]: any sampling rate to the sound card's 48 kHz;
 //! - [`playlist`]: `.m3u` and `.m3u8` files;
@@ -16,6 +16,7 @@ extern crate alloc;
 
 pub mod find;
 pub mod flac;
+pub mod mp3;
 pub mod playlist;
 pub mod resample;
 pub mod tags;
@@ -89,6 +90,7 @@ impl Info {
 pub enum Format {
     Wav,
     Flac,
+    Mp3,
 }
 
 /// Tells the format, and where its data starts (after an ID3 tag, which
@@ -105,6 +107,8 @@ pub fn format(s: &mut dyn Source) -> Option<(Format, u64)> {
         Some((Format::Flac, at))
     } else if &head[..4] == b"RIFF" && &head[8..12] == b"WAVE" {
         Some((Format::Wav, at))
+    } else if mp3::Mp3::is(s, at) {
+        Some((Format::Mp3, at))
     } else {
         None
     }
@@ -114,6 +118,7 @@ pub fn format(s: &mut dyn Source) -> Option<(Format, u64)> {
 pub enum Decoder {
     Wav(wav::Wav),
     Flac(Box<flac::Flac>),
+    Mp3(Box<mp3::Mp3>),
 }
 
 impl Decoder {
@@ -121,6 +126,7 @@ impl Decoder {
         match format(s).ok_or(Error::Unknown)? {
             (Format::Wav, at) => wav::Wav::open(s, at).map(Decoder::Wav),
             (Format::Flac, at) => flac::Flac::open(s, at).map(|f| Decoder::Flac(Box::new(f))),
+            (Format::Mp3, at) => mp3::Mp3::open(s, at).map(|m| Decoder::Mp3(Box::new(m))),
         }
     }
 
@@ -128,6 +134,7 @@ impl Decoder {
         match self {
             Decoder::Wav(d) => d.info,
             Decoder::Flac(d) => d.info,
+            Decoder::Mp3(d) => d.info,
         }
     }
 
@@ -138,6 +145,7 @@ impl Decoder {
         match self {
             Decoder::Wav(d) => d.next(s, out),
             Decoder::Flac(d) => d.next(s, out),
+            Decoder::Mp3(d) => d.next(s, out),
         }
     }
 
@@ -147,6 +155,7 @@ impl Decoder {
         match self {
             Decoder::Wav(d) => d.seek(frame),
             Decoder::Flac(d) => d.seek(s, frame),
+            Decoder::Mp3(d) => d.seek(frame),
         }
     }
 }
