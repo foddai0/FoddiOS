@@ -236,3 +236,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 ## Browser JavaScript (from the legal review of D10)
 - Page console (D10): before logs are kept on disk or included in diagnoses or Claude reports, keep `browser: console` lines out of them, or log only their count and level unless a developer setting is on.
 - `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).
+
+## Music player (A9)
+- Spotify is a later nice-to-have, not planned now. Notes from its developer policy, read on 2026-12-23 (check again before starting): an app that streams may not be commercial without written approval, may not be controlled by voice or by an AI assistant, and may not feed its content to an AI model. So the assistant and the voice commands must stay away from it unless Spotify agrees.
