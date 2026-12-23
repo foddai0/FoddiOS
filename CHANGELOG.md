@@ -9,6 +9,20 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- The lock screen covers the desktop when a remote desktop session ends
+  (ADR-0063). It has no password yet: a click or a key opens it, so it
+  hides the desktop and makes taking it over a deliberate step; it does
+  not keep anyone out. It comes over the running desktop on every screen,
+  and the shell's desktop takes no key, click or shortcut while it is in
+  front (not yet tried: a program that opens a window meanwhile, and
+  notification cards, which are drawn above it). The account that left
+  the desktop is let in again at its next session without the lock
+  screen; another administrator finds the lock screen, which says whose
+  session it was. Checked by `tools/frd-check.py` on the desktop and on
+  the server image.
+- The Start menu no longer minimizes a program that is already in front
+  when its name is typed and Enter pressed (it asked the display server
+  for the window, which is also how a taskbar button minimizes one).
 - FoddiOS Remote Desktop, measurements (ADR-0063, day 19):
   `tools/frd-bench.py` measures a session (sign-in, the first picture, a
   letter typed to its picture, a pointer step, a dragged window, a desktop
@@ -49,9 +63,8 @@ release moves it under its version when `develop` is merged into `main`.
   session's screens when a client signs in, and back when it leaves. The
   machine's own screen keeps showing the server console during a session
   (no padlock) and its keyboard and mouse never reach the desktop (the
-  power button still shuts the machine down). The desktop is not locked
-  between sessions: the next administrator who signs in finds it as it
-  was left. A machine with no graphics card at all starts the same way
+  power button still shuts the machine down). The desktop was not locked
+  between sessions at first; it is now (see above). A machine with no graphics card at all starts the same way
   instead of starting nothing (checked under BIOS; UEFI not yet tried). `test-r710` boots the server image on the emulated
   R710 with nothing attached and signs in from a client;
   `tools/qemu-test.sh` gained `QEMU_NO_SCREEN=1`.

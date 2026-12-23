@@ -252,6 +252,7 @@ monthname.12 = December
 lock.hint = Click or press a key to sign in
 lock.sign_in = Sign in
 lock.other = Back to the clock
+lock.left_by = The remote session of {} ended here
 lock.date.sep = ,
 menu.lock = Lock
 taskbar.start = Start

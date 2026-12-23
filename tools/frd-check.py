@@ -572,6 +572,43 @@ class Session:
         self.c.send(INPUT, POINTER, struct.pack("<BBHH6x", n, buttons, x, y))
 
 
+def seen(log, pattern):
+    """How often the serial log shows `pattern` so far."""
+    with open(log, "rb") as f:
+        return len(re.findall(pattern, f.read()))
+
+
+def more(log, pattern, before, what, limit=30):
+    """Waits until the serial log shows `pattern` more often than `before`."""
+    end = time.time() + limit
+    while seen(log, pattern) <= before:
+        check(time.time() < end, what)
+        time.sleep(0.3)
+
+
+LOCKED = rb"shell: locked when a remote session ended"
+LET_IN = rb"shell: desktop unlocked for the account that left it"
+
+
+def desktop_locks(log, port, password):
+    """The desktop locks when a session ends and opens again for the same
+    account, which has just given its password."""
+    more(log, LOCKED, 0, "the desktop did not lock when the session ended")
+    locked, let_in = seen(log, LOCKED), seen(log, LET_IN)
+    c = connect_when_free(port)
+    c.send(CONTROL, HELLO, hello())
+    c.expect(CONTROL, WELCOME)
+    check(signed_in(c, b"test", password)[0] == 0, "could not sign in to a locked desktop")
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 800, 600, True)]))
+    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+    s = Session(c, layout_id, screens)
+    more(log, LET_IN, let_in, "the account that left the desktop was not let in again")
+    s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the unlocked desktop whole", 120)
+    leave(c)
+    more(log, LOCKED, locked, "the desktop did not lock again")
+    print("frd-check: the desktop locks when a session ends and opens for the account that left it")
+
+
 def refused(port):
     c = Client(port)
     c.send(INPUT, POINTER, struct.pack("<BBHH6x", 0, 0, 10, 10))
@@ -865,14 +902,32 @@ def panel_switch(log, port, panel, fingerprint):
     print("frd-check: the web panel's switch turns remote desktop off and on without a restart")
 
 
-def administrator(port, password):
+def administrator(log, port, password):
     """The machine's administrator signs in; then wrong passwords pause sign-in."""
     c = connect_when_free(port)
     c.send(CONTROL, HELLO, hello())
     c.expect(CONTROL, WELCOME)
     check(signed_in(c, b"admin", password + b"x")[0] == 1, "a wrong administrator password was not refused")
     check(signed_in(c, b"admin", password)[0] == 0, "the administrator could not sign in")
+    # The desktop is as the account `test` left it, so it stays locked for
+    # this one: the lock screen says whose it was, and opens with Enter.
+    stays = rb"shell: the desktop stays locked for another account"
+    kept, opened, let_in = seen(log, stays), seen(log, rb"shell: desktop unlocked\r?\n"), seen(log, LET_IN)
+    locked = seen(log, LOCKED)
+    c.send(CONTROL, MONITORS, monitors([(0, 0, 800, 600, True)]))
+    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+    s = Session(c, layout_id, screens)
+    s.until(lambda: all(x.covered == x.tiles() and x.frame is None for x in s.screens), "the lock screen whole", 120)
+    more(log, stays, kept, "another account found the desktop open")
+    check(seen(log, LET_IN) == let_in, "the desktop opened by itself for another account")
+    for _ in range(2):
+        c.send(INPUT, KEY, struct.pack("<HBB", 0x28, 1, 0))
+        c.send(INPUT, KEY, struct.pack("<HBB", 0x28, 0, 0))
+        s.quiet(1)
+    more(log, rb"shell: desktop unlocked\r?\n", opened, "the lock screen did not open with Enter")
     leave(c)
+    more(log, LOCKED, locked, "the desktop did not lock after the administrator's session")
+    print("frd-check: another account finds the desktop locked and opens it at the lock screen")
     print("frd-check: the administrator signed in")
 
     c = Client(port)
@@ -1272,6 +1327,8 @@ def run(log, port, switch, prefix, first):
     print("frd-check: signed in again with another layout")
     leave(c)
 
+    desktop_locks(log, port, password)
+
     lossy_tiles(log, port, password)
 
     headless = os.environ.get("FRD_HEADLESS")
@@ -1293,7 +1350,7 @@ def run(log, port, switch, prefix, first):
     if panel:
         panel_disconnects(log, port, panel, password, fingerprint)
     if admin:
-        administrator(port, admin.encode())
+        administrator(log, port, admin.encode())
     if panel:
         panel_switch(log, port, panel, fingerprint)
     print("frd-check: done")
@@ -1344,6 +1401,8 @@ def server_mode(log, port, switch):
             wait_log(log, rb"shell: desktop ready", 60)
         leave(c)
         wait_log(log, rb"display: remote screens gone, the desktop waits on its parked screen", 30)
+    more(log, LOCKED, 1, "the server's desktop did not lock after each session")
+    check(seen(log, LET_IN) == 1, "the server's desktop did not open for the account that left it")
     check(not re.search(rb"display: this machine's screens are locked", open(log, "rb").read()), "the console was replaced by the padlock")
     print("frd-check: a server's desktop came to a remote session twice; its own screen and keyboard took no part")
 

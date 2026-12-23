@@ -82,14 +82,21 @@ computer's Start menu with the pointer.
 ### What happens on the computer itself
 
 - A desktop computer shows a padlock on its own screens during a session
-  and ignores its own keyboard and mouse. The desktop comes back when the
-  session ends.
+  and ignores its own keyboard and mouse. When the session ends the
+  desktop comes back behind the lock screen.
 - A machine started in server mode, or with no graphics card, keeps the
   desktop off its own screens altogether: its screen (if it has one)
-  goes on showing the server console. **Its desktop is not locked between
-  sessions**: the next administrator who signs in finds it as the last one
-  left it, open windows included. Close what other administrators should
-  not see before disconnecting.
+  goes on showing the server console.
+- **The desktop locks when a session ends.** Programs keep running behind
+  the lock screen. The account that left it is let in again without the
+  lock screen, since it has just given its password. Another
+  administrator finds the lock screen, which says whose session it was.
+  **The lock screen has no password** (FoddiOS has no local passwords
+  yet): a click or a key opens it, at the machine or for another
+  administrator. It keeps the desktop out of sight and makes taking over
+  someone's open windows a deliberate step; it does not keep anyone out.
+  It shows the account name of the last remote session to anyone who sees
+  the screen. Close what others should not see before disconnecting.
 - One session at a time. A second person is told that someone else is
   connected.
 - An administrator can end a session in Settings (inside the session) or
@@ -113,6 +120,12 @@ What protects a session, and what does not yet:
   Transport).
 - On a server without a monitor, read the fingerprint in the web panel
   over HTTPS only; over plain HTTP it can be altered on the network.
+- The lock screen that covers the desktop after a session has no
+  password: anyone at the machine, or any other administrator who signs
+  in, opens it with a click or a key. Notifications may appear over it,
+  and a program that opens a window meanwhile may receive the keyboard
+  (not yet tested). Treat it as a screen cover, not as protection; close
+  what others should not see before disconnecting.
 - Wrong passwords are counted over all connections and pause sign-in for
   a minute, then longer. The pause is for everybody: someone on the
   network who keeps guessing also keeps the administrator out for that

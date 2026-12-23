@@ -252,6 +252,7 @@ monthname.12 = dicembre
 lock.hint = Fai clic o premi un tasto per accedere
 lock.sign_in = Accedi
 lock.other = Torna all'orologio
+lock.left_by = Qui è terminata la sessione remota di {}
 lock.date.sep =
 menu.lock = Blocca
 taskbar.start = Start

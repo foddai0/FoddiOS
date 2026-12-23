@@ -30,6 +30,7 @@ use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
 use crate::health_card::HealthCard;
+use crate::lock::{Account, Lock, Taken};
 use crate::notify::{Center, Click};
 use crate::profile;
 use crate::setup::Name;
@@ -385,6 +386,12 @@ pub struct Desktop<'a> {
     /// wallpaper stays still, since every frame of it would cross the
     /// network (or be drawn for nobody).
     away: bool,
+    /// The lock screen over the running desktop: put there when a remote
+    /// session ends, so the desktop is not left open for whoever comes
+    /// next, at the machine or from another computer.
+    lock: Option<Lock<'a>>,
+    /// The account of the remote session that has the desktop now.
+    session: Option<Account>,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -468,6 +475,8 @@ impl<'a> Desktop<'a> {
             geom,
             motion: WallClock::new(),
             away: outputs.iter().flatten().any(|o| o.away),
+            lock: None,
+            session: None,
             bar,
             menu,
             menu_open: false,
@@ -502,6 +511,9 @@ impl<'a> Desktop<'a> {
         let _ = d.show(&desk.bar, true);
         desk.draw_menu(d);
         desk.arm_clock(d);
+        // A desktop that starts inside a remote session (the first start
+        // was done from another computer) knows whose it is.
+        desk.session = desk.remote_account();
         let bits = (TIMER_DISKS, TIMER_UPDATES);
         let space = geom.card_space();
         desk.notices =
@@ -653,6 +665,58 @@ impl<'a> Desktop<'a> {
             s.restyle(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
+    }
+
+    /// The account connected by remote desktop now, as remoted reports it.
+    fn remote_account(&mut self) -> Option<Account> {
+        let status = self.disk.as_mut().and_then(libfoddi::remote::Status::read)?;
+        status.client.map(|c| c.account)
+    }
+
+    /// A remote session began or ended (the screens change at both
+    /// moments, and remoted has written who is connected before). When
+    /// one ends the desktop locks. When the same account comes back it is
+    /// let in again, since it has just given its password; another
+    /// account finds the lock screen, which says whose session it was.
+    fn session_changed(&mut self, d: &mut Display) {
+        let now = self.remote_account();
+        if let Some(lock) = &mut self.lock {
+            lock.place(d);
+        }
+        if now == self.session {
+            return;
+        }
+        let before = core::mem::replace(&mut self.session, now);
+        match (before, now) {
+            // An account that found the desktop locked and left it so has
+            // not seen it: the lock keeps the name of who has.
+            (Some(_), None) if self.lock.is_some() => {}
+            (Some(who), None) => {
+                self.set_menu(d, false);
+                self.lock = Lock::open(d, self.fonts, self.lang, self.name, Some(who));
+                // No account names in these lines: the journal may go to
+                // a diagnosis (ADR-0042).
+                if self.lock.is_some() {
+                    println!("shell: locked when a remote session ended");
+                } else {
+                    println!("shell: cannot lock the desktop after a remote session");
+                }
+            }
+            (_, Some(who)) => {
+                let Some(left) = self.lock.as_ref().and_then(|l| l.left_by().copied()) else {
+                    return;
+                };
+                if left == who {
+                    if let Some(lock) = self.lock.take() {
+                        lock.close(d);
+                    }
+                    println!("shell: desktop unlocked for the account that left it");
+                } else {
+                    println!("shell: the desktop stays locked for another account");
+                }
+            }
+            (None, None) => {}
+        }
     }
 
     /// Screens were added or rearranged: follow the main one.
@@ -1908,7 +1972,16 @@ impl<'a> Desktop<'a> {
     /// already in front).
     /// Opens Start menu entry `i`: an app, or a Windows program.
     fn open_entry(&mut self, d: &Display, i: usize) {
-        let Some(w) = self.win_app(i).copied() else { return self.open_app(d, i) };
+        let Some(w) = self.win_app(i).copied() else {
+            // The Start menu brings a running program to the front. If its
+            // window has the keyboard already there is nothing to do:
+            // asking the display server for it again would minimize it,
+            // as a click on its taskbar button does.
+            if self.windows_of(i).next().is_some_and(|t| t.focused && t.visible) {
+                return;
+            }
+            return self.open_app(d, i);
+        };
         println!("shell: opening the Windows program '{}' ({})", w.name(), w.path());
         let result = (|| {
             let mem = ipc::mem_create(4096)?;
@@ -2053,7 +2126,24 @@ impl<'a> Desktop<'a> {
             return self.refresh_tasks(d);
         }
         if e.is(EventKind::OutputsChanged) {
-            return self.outputs_changed(d);
+            self.outputs_changed(d);
+            return self.session_changed(d);
+        }
+        if let Some(lock) = &mut self.lock {
+            match lock.handle(d, &e) {
+                Taken::SignedIn => {
+                    if let Some(lock) = self.lock.take() {
+                        lock.close(d);
+                    }
+                    println!("shell: desktop unlocked");
+                    return;
+                }
+                Taken::Yes => return,
+                // While it is locked the desktop takes no key and no click:
+                // not the shortcuts either, which come whatever is in front.
+                Taken::No if !e.is(EventKind::AppearanceChanged) => return,
+                Taken::No => {}
+            }
         }
         if e.is(EventKind::AppearanceChanged) {
             return self.restyle(d, e.code);
@@ -2242,6 +2332,9 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_CLOCK != 0 {
                 if (syscall::time_now_ms() / 60_000) as i64 != self.shown_minute {
+                    if let Some(lock) = &mut self.lock {
+                        lock.tick(d);
+                    }
                     self.draw_bar(d);
                     if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
                         cal.draw(d, self.fonts, self.lang);

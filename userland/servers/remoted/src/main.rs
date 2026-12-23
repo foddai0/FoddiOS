@@ -648,10 +648,13 @@ impl Server {
             let _ = self.screens.clipboard_put(0);
         }
         self.screens.clipboard_wipe();
-        self.screens.end();
+        // First the status, then the screens: the shell reads who is
+        // connected when the screens change, and locks the desktop when
+        // it finds nobody.
         if self.status.client.take().is_some() {
             self.publish();
         }
+        self.screens.end();
         if s.lossy_parts > 0 {
             println!(
                 "remoted: {}: {} lossy part(s), {} tile(s) sent again without loss",
