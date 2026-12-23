@@ -20,7 +20,7 @@ const MAX_RESPONSE: usize = 9 << 20;
 /// Read at a time.
 const READ: usize = 8192;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();

@@ -284,7 +284,7 @@ impl Transport for Tcp<'_> {
     }
 }
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 static mut TLS_BUFFERS: Buffers = Buffers::new();
 static mut BODY: [u8; 128 * 1024] = [0; 128 * 1024];

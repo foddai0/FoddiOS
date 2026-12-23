@@ -28,7 +28,7 @@ pub const MAX_BODY: usize = 3 << 20;
 const MAX_UNPACKED: usize = 8 << 20;
 const MAX_REDIRECTS: usize = 8;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();

@@ -36,10 +36,26 @@ use foddi_slots::Version;
 pub const RELEASE_KEY: [u8; 32] =
     hex32("dea05de30056052cafad5a990d75acc6122784961c2337736e2478bc1a1ad36a");
 
+/// Whether this is a release build (`FODDIOS_RELEASE` set, `make
+/// release`): a release image trusts no test key (LEG5).
+pub const RELEASE_BUILD: bool = option_env!("FODDIOS_RELEASE").is_some();
+
 /// The test update key, made on each build machine by
 /// `tools/mktestkeys.sh` (never committed), trusted only by systems booted
-/// with `updatetest` on the kernel command line (the boot tests).
-pub const TEST_KEY: [u8; 32] = hex32(include_str!("../../../build/test-keys/test-update.pub"));
+/// with `updatetest` on the kernel command line (the boot tests). A release
+/// build does not carry it: there it is all zeros and [`trusted_keys`]
+/// never returns it.
+pub const TEST_KEY: [u8; 32] = if RELEASE_BUILD {
+    [0; 32]
+} else {
+    hex32(include_str!("../../../build/test-keys/test-update.pub"))
+};
+
+/// The keys an update must be signed with: the release key, and under the
+/// boot tests (`test`) also the test key, but never in a release build.
+pub fn trusted_keys(test: bool) -> &'static [[u8; 32]] {
+    if test && !RELEASE_BUILD { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] }
+}
 
 const fn hex_digit(c: u8) -> u8 {
     match c {

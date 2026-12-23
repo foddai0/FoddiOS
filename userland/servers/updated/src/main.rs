@@ -40,7 +40,7 @@ use foddi_slots::{Buf, LIMINE_CONF_PATH, STATE_PATH, Slot, State, Version};
 use foddi_tls::http::Streaming;
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::x509;
-use foddi_update::{Manifest, RELEASE_KEY, TEST_KEY, TarMember};
+use foddi_update::{Manifest, TarMember};
 use libfoddi::fs::{FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::net::{Ipv4, Net};
@@ -69,7 +69,7 @@ const NET_BUF: u64 = 0x1200_0000;
 const SERVER_PATH: &str = "/foddios/server";
 /// `night`: restart into a waiting update at night by itself.
 const RESTART_PATH: &str = "/foddios/restart";
-static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 /// Delays, in milliseconds: (confirm a trial boot, check again, retry
 /// after an error).
@@ -817,7 +817,7 @@ fn installed(
             "updated: no update server set (/system{SERVER_PATH} or /boot/update-server); not checking"
         ),
     }
-    let keys: &'static [[u8; 32]] = if test { &[RELEASE_KEY, TEST_KEY] } else { &[RELEASE_KEY] };
+    let keys = foddi_update::trusted_keys(test);
     let next_check = server.as_ref().map(|_| 0);
     live::tidy(&mut sys, current.build);
     let bundled = apps::load(boot, Some(&mut sys), current.build);

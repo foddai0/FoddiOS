@@ -21,7 +21,7 @@ use crate::{Error, Response, Web, split};
 /// Largest answer read.
 const MAX_BODY: usize = 12 << 20;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 pub struct Online {
     server: Handle,
