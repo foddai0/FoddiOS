@@ -8,6 +8,14 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Security
+- An AI agent that has read a file, a web page, the system's events or what
+  other devices say now asks before every change, even with full control on,
+  and the question names the file or the page (ADR-0100). Hidden
+  instructions in a document the agent reads cannot delete, move or write
+  anything without your answer; they can still influence what it says and
+  what else it reads. The activity log says where each action came from.
+
 ### Added
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
@@ -108,6 +116,15 @@ release moves it under its version when `develop` is merged into `main`.
   sees only the files it makes there. Only in builds registered with the
   provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
   not yet against the real services.
+- Other AI programs of this computer can use FoddiOS's tools through the
+  Model Context Protocol, only if you allow them (ADR-0101): off by default,
+  in Settings > AI agents > Other AI programs. Each program has its own
+  access key and permissions, and reaches only the folders you choose for
+  it; before you allow it Settings says what it
+  can receive. Every change it asks for waits for your answer on the desktop,
+  whatever full control says, and every action it runs or asks you to allow
+  is in the activity log. Before you sign in and while the screen is locked
+  they can neither read nor change anything.
 - Wi-Fi, first two steps (M38, ADR-0097): sign-in to WPA2, WPA3 and open
   networks, checked against the standard's test vectors and against hostapd
   in a virtual machine; Settings > Network > Wi-Fi with the networks around,
@@ -221,6 +238,11 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- When the assistant brought a window to the front that was already in front,
+  the desktop hid it instead.
+- The Start menu fits the screen again: with Mail and Calendar in it, its top
+  with the padlock was cut off on screens 800 pixels high or less. The rows
+  get lower when they would not all fit.
 - The SMB server answers the pings (ECHO) that idle clients send outside
   their session.
 - eventd says when an error reached the journal on the disk, and the crash

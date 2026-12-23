@@ -7,10 +7,14 @@
 //! are turned into the same few events here, so the tools, the
 //! confirmations and the activity log work the same way for all of them.
 //! A local model only talks: it gets no tools.
+//!
+//! The session notes which outside text the agent read (files, web pages,
+//! other machines); after that every change waits for the user (ADR-0100).
 
 use core::fmt::Write;
 
 use foddi_agents::Provider;
+use foddi_agents::origin::{self, Effect, Origins, Plain};
 use foddi_agents::route::{Agent, PER_TASK, Task};
 use foddi_agents::usage::Feature;
 use foddi_chatapi as chatapi;
@@ -120,6 +124,12 @@ pub struct Session {
     ended: Option<u64>,
     /// The local model at work for a tool call.
     helper: Option<local::Work>,
+    /// The outside text this conversation has read.
+    origins: Origins,
+    /// The answer being read searched the web.
+    searched: bool,
+    /// The action the user was asked about (`ACTION_*`).
+    asked: u64,
 }
 
 impl Drop for Session {
@@ -169,6 +179,7 @@ pub fn start(
     turns: [Turn<'static>; MAX_TURNS],
     count: usize,
     kind: Kind,
+    origins: Origins,
 ) -> Result<Session, i64> {
     let task = if kind == Kind::Optimize { Task::Optimization } else { Task::Chat };
     let agents = if kind == Kind::Mail {
@@ -202,6 +213,9 @@ pub fn start(
             prompt: 0,
             ended: None,
             helper: None,
+            origins,
+            searched: false,
+            asked: 0,
         };
         match s.send(ctx) {
             Ok(()) => return Ok(s),
@@ -264,7 +278,51 @@ pub fn nth_call(content: &[u8], n: usize) -> Option<Call<'_>> {
     })
 }
 
+/// The outside text a tool's result brings into the conversation.
+fn note_result(origins: &mut Origins, plan: &Plan) {
+    match plan.action {
+        ACTION_READ => origins.add(origin::Kind::File, plan.a.as_str()),
+        ACTION_LOCAL_MODEL if !plan.a.as_str().is_empty() => {
+            origins.add(origin::Kind::File, plan.a.as_str());
+        }
+        ACTION_NETWORK_DEVICES => origins.add(origin::Kind::Network, ""),
+        ACTION_SYSTEM_EVENTS => origins.add(origin::Kind::Journal, ""),
+        ACTION_SECURITY_STATUS => origins.add(origin::Kind::Security, ""),
+        ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_HEALTH | ACTION_BACKUP_STATUS => {
+            origins.add_names();
+        }
+        _ => {}
+    }
+}
+
 impl Session {
+    /// The outside text read so far, to remember for the next question.
+    pub fn origins(&self) -> Origins {
+        let mut o = self.origins;
+        if self.searched {
+            // The answer broke off before it named its pages.
+            o.add(origin::Kind::Web, "");
+        }
+        o
+    }
+
+    /// Notes the pages of the web searches in the answer that just ended.
+    fn note_web(&mut self) {
+        if !core::mem::take(&mut self.searched) {
+            return;
+        }
+        if !self.answer.content().is_some_and(|c| self.origins.add_web(c)) {
+            self.origins.add(origin::Kind::Web, "");
+        }
+    }
+
+    /// Whether the user must be asked before `plan` runs.
+    fn must_ask(&self, plan: &Plan, full_control: bool) -> bool {
+        let said = self.turns[..self.count].iter().filter(|t| t.from_user).map(|t| t.text);
+        let named = origin::named(plan.a.as_str(), said);
+        self.origins.must_ask(plan.effect, full_control, named)
+    }
+
     /// What the request asks of Claude: the assistant on the default
     /// model, the optimization on the cheaper one at low effort. Both send
     /// the same tools and system prompt again in every round, so both use
@@ -574,7 +632,25 @@ fn put_paths(buf: &mut [u8], plan: &Plan) -> usize {
     n
 }
 
-const ACTION_NAMES: [&str; 18] = [
+/// Writes the paths of an action to confirm, always both, then the outside
+/// text it may come from (`Origins::write`).
+fn put_question(buf: &mut [u8], plan: &Plan, origins: &Origins) -> usize {
+    let mut out = Out { buf, len: 0 };
+    let _ = write!(out, "{}\0{}\0", Plain(plan.a.as_str()), Plain(plan.b.as_str()));
+    let _ = origins.write(&mut out);
+    out.len
+}
+
+/// Origins as the activity log words them.
+struct Logged<'a>(&'a Origins);
+
+impl core::fmt::Display for Logged<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.0.log(f)
+    }
+}
+
+pub const ACTION_NAMES: [&str; 18] = [
     "?",
     "list",
     "read",
@@ -595,10 +671,18 @@ const ACTION_NAMES: [&str; 18] = [
     "local model",
 ];
 
+/// The word of the activity log for an action the user said no to.
+pub const NOT_ALLOWED: &str = "not allowed by the user";
+
+/// The word for an action that ran.
+pub fn ran(ok: bool) -> &'static str {
+    if ok { "done" } else { "failed" }
+}
+
 /// Appends a line to the activity log on the disk.
-fn log_action(disk: &mut Mount, plan: &Plan, ok: bool, allowed: bool) {
+pub fn log_action(disk: &mut Mount, plan: &Plan, origins: &Origins, outcome: &str) {
     let t = time::local(syscall::time_zone(), syscall::time_now_ms());
-    let mut line = [0u8; 640];
+    let mut line = [0u8; 1024];
     let mut out = Out { buf: &mut line, len: 0 };
     let _ = write!(
         out,
@@ -610,22 +694,14 @@ fn log_action(disk: &mut Mount, plan: &Plan, ok: bool, allowed: bool) {
         t.minute,
         t.second,
         ACTION_NAMES.get(plan.action as usize).unwrap_or(&"?"),
-        plan.a.as_str()
+        Plain(plan.a.as_str())
     );
     if !plan.b.as_str().is_empty() {
-        let _ = write!(out, " -> {}", plan.b.as_str());
+        let _ = write!(out, " -> {}", Plain(plan.b.as_str()));
     }
-    let _ = writeln!(
-        out,
-        " ({})",
-        if !allowed {
-            "not allowed by the user"
-        } else if ok {
-            "done"
-        } else {
-            "failed"
-        }
-    );
+    let _ = write!(out, " ({outcome}), origin: ");
+    let _ = origins.log(&mut out);
+    let _ = writeln!(out);
     let n = out.len;
     let file = match disk.open(LOG_PATH) {
         Ok(f) => Ok(f),
@@ -660,6 +736,7 @@ pub fn next_piece(
                     return Ok(true);
                 }
                 Said::Searching => {
+                    s.searched = true;
                     reply.data[0] = PIECE_SEARCHING;
                     return Ok(true);
                 }
@@ -669,10 +746,12 @@ pub fn next_piece(
                     return Ok(false);
                 }
                 Said::Tools => {
+                    s.note_web();
                     let calls = s.take_calls()?;
                     s.phase = Phase::Tools { next: 0, calls, results: 0, confirm: Confirm::None };
                 }
                 Said::End(code) => {
+                    s.note_web();
                     reply.data[0] = PIECE_DONE;
                     reply.data[1] = code;
                     println!("claude-d: answer finished ({code}, {} tool rounds)", s.rounds);
@@ -737,22 +816,31 @@ pub fn next_piece(
                 let n = put_paths(buf, &plan);
                 reply.data[1] = n as u64;
                 reply.data[2] = plan.action;
-                if plan.destructive && !full_control {
+                if s.must_ask(&plan, full_control) {
+                    // What the user allowed is this action, not another one
+                    // the same call became since (a file appeared there).
+                    let confirm = match confirm {
+                        Confirm::Allowed if s.asked != plan.action => Confirm::None,
+                        c => c,
+                    };
                     match confirm {
                         Confirm::None | Confirm::Waiting => {
                             s.phase =
                                 Phase::Tools { next, calls, results, confirm: Confirm::Waiting };
+                            s.asked = plan.action;
                             reply.data[0] = PIECE_CONFIRM;
+                            reply.data[1] = put_question(buf, &plan, &s.origins) as u64;
                             if confirm == Confirm::None {
                                 println!(
-                                    "claude-d: asking the user to confirm {}",
-                                    plan.a.as_str()
+                                    "claude-d: asking the user to confirm {} (origin: {})",
+                                    Plain(plan.a.as_str()),
+                                    Logged(&s.origins)
                                 );
                             }
                             return Ok(true);
                         }
                         Confirm::Refused => {
-                            log_action(disk, &plan, false, false);
+                            log_action(disk, &plan, &s.origins, NOT_ALLOWED);
                             let text = "The user did not allow this action.";
                             if !s.push_result(first, call.id, text, true) {
                                 return Err(EIO);
@@ -801,22 +889,13 @@ pub fn next_piece(
                 println!(
                     "claude-d: tool {} {} ({})",
                     ACTION_NAMES.get(plan.action as usize).unwrap_or(&"?"),
-                    plan.a.as_str(),
+                    Plain(plan.a.as_str()),
                     if ok { "ok" } else { out.as_str() }
                 );
-                if !matches!(
-                    plan.action,
-                    ACTION_LIST
-                        | ACTION_READ
-                        | ACTION_LIST_WINDOWS
-                        | ACTION_SYSTEM_EVENTS
-                        | ACTION_SYSTEM_HEALTH
-                        | ACTION_SECURITY_STATUS
-                        | ACTION_BACKUP_STATUS
-                        | ACTION_NETWORK_DEVICES
-                        | ACTION_LOCAL_MODEL
-                ) {
-                    log_action(disk, &plan, ok, true);
+                if plan.effect != Effect::Reads {
+                    log_action(disk, &plan, &s.origins, ran(ok));
+                } else if ok {
+                    note_result(&mut s.origins, &plan);
                 }
                 if !s.push_result(first, call.id, out.as_str(), !ok) {
                     return Err(EIO);
