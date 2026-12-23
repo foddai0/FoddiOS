@@ -284,6 +284,11 @@ impl SoundUi {
         }
     }
 
+    pub fn set_muted(&mut self, mute: bool) {
+        println!("shell: sound {}", if mute { "muted" } else { "on" });
+        let _ = self.audio.set(audio::SET_MUTED, mute as u64);
+    }
+
     /// The wheel over the button or the flyout: 5 a step, up is louder.
     pub fn wheel(&mut self, steps: i32) {
         self.set_volume(self.now.volume as i32 - 5 * steps);
@@ -316,9 +321,7 @@ impl SoundUi {
         }
         match Self::part_at(x, y) {
             Some(Part::Mute) => {
-                let mute = !self.now.muted;
-                println!("shell: sound {}", if mute { "muted" } else { "on" });
-                let _ = self.audio.set(audio::SET_MUTED, mute as u64);
+                self.set_muted(!self.now.muted);
                 false
             }
             Some(Part::Settings) => true,

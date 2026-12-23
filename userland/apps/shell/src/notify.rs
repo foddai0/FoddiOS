@@ -6,7 +6,9 @@
 //! bit on the shell's display notification; the shell then asks them for
 //! their state and turns what changed into a notification. Once a minute
 //! the shell also reads how the last backup went (the state file `backupd`
-//! writes after each run, ADR-0058) and tells a failed run once.
+//! writes after each run, ADR-0058) and tells a failed run once, and
+//! whether the user's spending limit stopped the system's AI work (the file
+//! `claude-d` writes then, ADR-0064).
 //!
 //! A new notification shows as a card (a toast) above the right end of the
 //! taskbar. A click on the card opens Settings; its × closes it. Every
@@ -44,6 +46,8 @@ const LIST_H: i32 = HEADER_H + KEEP as i32 * ROW_H + 8;
 /// backupd's plan and the state of its last run (ADR-0058).
 const BACKUP_PLAN: &str = "FoddiOS/backup/plan";
 const BACKUP_STATE: &str = "FoddiOS/backup/state";
+/// Which spending limit stopped the system's AI work, and since which day.
+const BUDGET_STOP: &str = "FoddiOS/ai-budget-stop";
 /// Fixes of one family within this time share one notification.
 const FIX_BATCH_MS: u64 = 10 * 60_000;
 /// The card of a fix asks for nothing, so it goes away by itself after
@@ -65,6 +69,9 @@ pub enum Kind {
     UpdateReady(Short),
     /// The last backup run failed (or reached none of its destinations).
     BackupFailed,
+    /// The limit the user set stopped the system's AI work: until tomorrow,
+    /// or (true) until next month.
+    BudgetStopped(bool),
 }
 
 /// A short name (a version) that fits in a notification.
@@ -107,16 +114,20 @@ impl Kind {
     fn accent(self) -> Color {
         match self {
             Kind::DiskFailing(_) => color::danger(),
-            Kind::DiskAttention(_) | Kind::UpdateFailed | Kind::BackupFailed => color::warning(),
+            Kind::DiskAttention(_)
+            | Kind::UpdateFailed
+            | Kind::BackupFailed
+            | Kind::BudgetStopped(_) => color::warning(),
             Kind::UpdateReady(_) | Kind::Fixed(_) => color::primary(),
         }
     }
 
     fn glyph(self) -> Icon {
         match self {
-            Kind::DiskFailing(_) | Kind::DiskAttention(_) | Kind::BackupFailed => {
-                icons::CIRCLE_ALERT
-            }
+            Kind::DiskFailing(_)
+            | Kind::DiskAttention(_)
+            | Kind::BackupFailed
+            | Kind::BudgetStopped(_) => icons::CIRCLE_ALERT,
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
             Kind::Fixed(f) if is_security(f) => icons::SHIELD_CHECK,
             Kind::Fixed(_) => icons::GAUGE,
@@ -178,6 +189,12 @@ impl Kind {
             Kind::BackupFailed => {
                 (tr(lang, "notice.backup.failed"), tr(lang, "notice.backup.failed.text"))
             }
+            Kind::BudgetStopped(false) => {
+                (tr(lang, "notice.budget"), tr(lang, "notice.budget.day.text"))
+            }
+            Kind::BudgetStopped(true) => {
+                (tr(lang, "notice.budget"), tr(lang, "notice.budget.month.text"))
+            }
         }
     }
 
@@ -195,6 +212,7 @@ impl Kind {
             Kind::UpdateReady(_) => ("update ready", "", ""),
             Kind::Fixed(_) => ("fixed by FoddiOS: ", fixed.as_ref().map_or("", logged), ""),
             Kind::BackupFailed => ("the last backup failed", "", ""),
+            Kind::BudgetStopped(_) => ("AI budget used up", "", ""),
         };
         let mut len = 0;
         for part in [head, arg, tail] {
@@ -264,7 +282,11 @@ pub struct Center {
     fix_seq: u64,
     /// The end time of the failed backup run already told.
     backup_told: u64,
+    /// The AI spending stop already told: monthly or daily, and its day.
+    budget_told: (bool, i64),
     hover_clear: bool,
+    /// Do not disturb: only alarms show their card.
+    quiet: bool,
     /// Uptime (ms) when a click outside closed the list: a click on the
     /// bell closes it this way, and must not open it again.
     dismissed_ms: u64,
@@ -322,7 +344,9 @@ impl Center {
             fix_seq: 0,
             update_state: None,
             backup_told: 0,
+            budget_told: (false, 0),
             hover_clear: false,
+            quiet: false,
             dismissed_ms: 0,
         })
     }
@@ -432,6 +456,36 @@ impl Center {
         true
     }
 
+    /// Reads whether the user's spending limit stopped the system's AI work
+    /// today or this month, and tells it once; returns true when the list
+    /// changed.
+    pub fn check_budget(
+        &mut self,
+        disk: &mut Option<Mount>,
+        d: &Display,
+        f: &Fonts,
+        lang: Lang,
+    ) -> bool {
+        let Some(m) = disk.as_mut() else { return false };
+        let mut buf = [0u8; 64];
+        let n = m.read_file(BUDGET_STOP, &mut buf).unwrap_or(0);
+        let text = core::str::from_utf8(&buf[..n]).unwrap_or("");
+        let field =
+            |name: &str| text.split_whitespace().find_map(|w| w.strip_prefix(name)).unwrap_or("");
+        let monthly = field("stopped=") == "monthly";
+        let since = field("since=").parse::<i64>().unwrap_or(0);
+        // A stop of an earlier day or month is over.
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+        let first = if monthly { 1 } else { t.day };
+        let current = foddi_events::day_number(t.year as u32, t.month, first);
+        if since == 0 || since != current || self.budget_told == (monthly, since) {
+            return false;
+        }
+        self.budget_told = (monthly, since);
+        self.push(d, f, lang, Kind::BudgetStopped(monthly));
+        true
+    }
+
     /// Asks healthd for its newest automatic fix and tells it if it is new;
     /// returns true when the list changed.
     pub fn check_fixes(&mut self, d: &Display, f: &Fonts, lang: Lang, healthd: Handle) -> bool {
@@ -475,6 +529,10 @@ impl Center {
         if self.showing.is_some_and(|k| k.is_alarm()) && !kind.is_alarm() {
             return;
         }
+        if self.quiet && !kind.is_alarm() {
+            println!("shell: do not disturb, no card");
+            return;
+        }
         self.showing = Some(kind);
         self.draw_toast(d, f, lang, kind);
         let _ = d.show(&self.toast, true);
@@ -492,6 +550,20 @@ impl Center {
         {
             let mut log = [0u8; 48];
             println!("shell: notification put away: {}", kind.describe(&mut log));
+            self.hide_toast(d);
+        }
+    }
+
+    pub fn quiet(&self) -> bool {
+        self.quiet
+    }
+
+    /// Turns Do not disturb on or off, until the next restart: while it is
+    /// on, notifications only go to the list, except a failing disk. The
+    /// repair card (`health_card`) is not a notification and still asks.
+    pub fn set_quiet(&mut self, d: &Display, on: bool) {
+        self.quiet = on;
+        if on && self.showing.is_some_and(|k| !k.is_alarm()) {
             self.hide_toast(d);
         }
     }

@@ -136,6 +136,11 @@ fn handle(frame: &mut InterruptFrame) {
             kill_user_process(frame);
         }
     }
+    // An exception inside a call to the machine's UEFI firmware ends that
+    // call with an error instead of stopping the system.
+    if frame.vector < 32 && crate::efi::recover(frame) {
+        return;
+    }
     match frame.vector {
         BREAKPOINT => {
             BREAKPOINTS.fetch_add(1, Ordering::Relaxed);

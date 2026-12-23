@@ -160,7 +160,9 @@ fn main() -> i32 {
     // `soundtest`: the desktop's volume and microphone controls (ADR-0090);
     // audio-check plays one long tone while the test changes its level.
     let sound_test = shifts >> 48 & 1 != 0;
-    let shifts = shifts & !(0xffff << 48);
+    // `wifitest`: Wi-Fi with a stand-in card (ADR-0097).
+    let wifi_test = shifts >> 47 & 1 != 0 && !RELEASE;
+    let shifts = shifts & !(0x1ffff << 47);
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -234,6 +236,20 @@ fn main() -> i32 {
     // netd's event notification when frames arrive.
     let nic_ep = ipc::endpoint_create().expect("init: endpoint");
     let netd_ep = ipc::endpoint_create().expect("init: endpoint");
+    // Wi-Fi (ADR-0097): devmgr -> card driver <- wifid (sign-in) and netd
+    // (data). As with the sound card, init keeps no receive right, so that
+    // without a card the calls fail at once.
+    let wifi_card_ep = ipc::endpoint_create().expect("init: endpoint");
+    let wifi_card = |badge| {
+        ipc::cap_mint(wifi_card_ep, rights::SEND | rights::GRANT, badge).expect("init: mint")
+    };
+    let wifi_card_netd = wifi_card(libfoddi::wifi::CARD_NETD);
+    let wifi_card_wifid = wifi_card(libfoddi::wifi::CARD_WIFID);
+    let wifi_card_test = wifi_card(libfoddi::wifi::CARD_TEST);
+    let wifid_ep = ipc::endpoint_create().expect("init: endpoint");
+    // In the Wi-Fi test the wired card carries the stand-in card's frames,
+    // and netd's cable is one the test can pull out.
+    let netd_cable = if wifi_test { wifi_card(libfoddi::wifi::CARD_CABLE) } else { nic_ep };
     let net_events = ipc::notify_create().expect("init: notification");
     let net_client = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
     let claude_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
@@ -295,6 +311,12 @@ fn main() -> i32 {
     // Model downloads (netd badge 55, after the ADR's number).
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
     let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    // The API of the local models for other programs: netd badge 57, llmd
+    // badge 4.
+    let llm_check_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 58).expect("init: mint");
+    let llmapi_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 57).expect("init: mint");
+    let llmapi_llmd = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     // containersd's endpoint (containers, ADR-0056) and its network
     // badge (56, after the ADR's number) for image pulls.
@@ -532,8 +554,15 @@ fn main() -> i32 {
                 Grant::all(nvgpu_ep),
                 // For the sound card driver.
                 Grant::all(audio_dev_ep),
+                // For the Wi-Fi card driver.
+                Grant::all(wifi_card_ep),
             ],
-            [0, u64::from(text_mode), u64::from(readonly_disks), u64::from(net_test)],
+            [
+                0,
+                u64::from(text_mode),
+                u64::from(readonly_disks),
+                if wifi_test { 2 } else { u64::from(net_test) },
+            ],
             false,
         ),
         Service::new(
@@ -596,10 +625,11 @@ fn main() -> i32 {
             "netd",
             &[
                 Grant::only(netd_ep, rights::RECV),
-                Grant::only(nic_ep, rights::SEND),
+                Grant::only(netd_cable, rights::SEND),
                 Grant::all(net_events),
                 // The firewall's rules are saved on the disk.
                 Grant::only(vfs_ep, rights::SEND),
+                Grant::only(wifi_card_netd, rights::SEND),
             ],
             // The network test also runs netd's loss test (backlog NET2).
             [u64::from(net_test), 0, 0, 0],
@@ -611,6 +641,28 @@ fn main() -> i32 {
             &[Grant::only(authd_ep, rights::RECV), Grant::only(vfs_ep, rights::SEND)],
             [0; 4],
             true,
+        ),
+        // Finds Wi-Fi networks and signs in to them.
+        Service::new(
+            "wifid",
+            &[
+                Grant::only(wifid_ep, rights::RECV),
+                Grant::only(wifi_card_wifid, rights::SEND),
+                Grant::only(vfs_ep, rights::SEND),
+            ],
+            [0; 4],
+            false,
+        ),
+        // Joins the stand-in card's networks (the Wi-Fi test only).
+        Service::new(
+            "wifi-check",
+            &[
+                Grant::only(wifid_ep, rights::SEND),
+                Grant::only(net_client, rights::SEND),
+                Grant::only(wifi_card_test, rights::SEND),
+            ],
+            [0; 4],
+            false,
         ),
         // Holds the Claude API key; exits when there is no network.
         Service::new(
@@ -734,6 +786,9 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Their API for programs of this computer, off until the user
+        // turns it on.
+        Service::new("llmapi", &[Grant::all(llmapi_net), Grant::all(llmapi_llmd)], [0; 4], true),
         // Containers (ADR-0056): the image store and image pulls.
         Service::new(
             "containersd",
@@ -796,6 +851,8 @@ fn main() -> i32 {
                 // the user in and mints a badge for Settings and for each
                 // app that keeps secrets.
                 Grant::only(authd_ep, rights::SEND | rights::GRANT),
+                // The Wi-Fi service, passed on to Settings only.
+                Grant::only(wifid_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -856,7 +913,7 @@ fn main() -> i32 {
         // disk has them (only tests put them there; ADR-0055).
         Service::new(
             "llm-check",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check)],
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check), Grant::all(llm_check_net)],
             [0; 4],
             false,
         ),
@@ -1334,6 +1391,12 @@ fn main() -> i32 {
         if s.name == "audio-check" && (!(audio_test || sound_test) || RELEASE) {
             continue;
         }
+        // The Wi-Fi test runs nothing else that uses the network.
+        if (s.name == "wifi-check") != wifi_test
+            && (s.name == "wifi-check" || matches!(s.name, "winrun" | "net-check"))
+        {
+            continue;
+        }
         // The sound test keeps the machine quiet for the tones: of the
         // Windows test programs only the sound one runs, and only there
         // (in the sound controls test, none).
@@ -1386,6 +1449,7 @@ fn main() -> i32 {
     // devmgr has the NVIDIA driver's endpoint now (and is not restarted).
     let _ = ipc::cap_close(nvgpu_ep);
     let _ = ipc::cap_close(audio_dev_ep);
+    let _ = ipc::cap_close(wifi_card_ep);
     // Later starts of the PS/2 driver are normal ones.
     services[1].args[0] = 0;
     println!("init: all services running");

@@ -9,7 +9,7 @@
 //! down. With animations off ([`enabled`] is false) every timeline is
 //! already finished when it starts.
 
-use crate::theme;
+use crate::{Rect, theme};
 
 /// The end of a progress fraction (1.0).
 pub const ONE: i32 = 1024;
@@ -107,6 +107,16 @@ pub fn lerp(a: i32, b: i32, t: i32) -> i32 {
     a + ((b - a) as i64 * t as i64 / ONE as i64) as i32
 }
 
+/// The rectangle between `a` and `b` at progress `t`: a panel that changes
+/// place and size as one shape.
+pub fn lerp_rect(a: Rect, b: Rect, t: i32) -> Rect {
+    // The edges move, not the size: opposite edges round the same way, so
+    // an edge that stays put does not tremble.
+    let (x, y) = (lerp(a.x, b.x, t), lerp(a.y, b.y, t));
+    let (r, bottom) = (lerp(a.right(), b.right(), t), lerp(a.bottom(), b.bottom(), t));
+    Rect::new(x, y, r - x, bottom - y)
+}
+
 /// One animation: a start time, a duration and a curve.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Timeline {
@@ -197,6 +207,14 @@ mod tests {
         assert_eq!(t.at(5000), ONE);
         assert!(t.finished(1200) && !t.finished(1199));
         assert_eq!(lerp(10, 30, ONE / 2), 20);
+        let (a, b) = (Rect::new(700, 400, 380, 270), Rect::new(24, 24, 1056, 646));
+        assert_eq!(lerp_rect(a, b, 0), a);
+        assert_eq!(lerp_rect(a, b, ONE), b);
+        // The shared bottom right corner stays put on the way.
+        for t in 0..=ONE {
+            let r = lerp_rect(a, b, t);
+            assert_eq!((r.right(), r.bottom()), (1080, 670));
+        }
         // What `new` makes with animations off.
         let off = Timeline::exact(1000, 0, Ease::Decelerate);
         assert!(off.finished(1000));

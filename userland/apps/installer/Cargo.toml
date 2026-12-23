@@ -12,3 +12,4 @@ foddi-locale = { path = "../../../libc/locale" }
 foddi-part = { path = "../../../libc/part" }
 foddi-fatfmt = { path = "../../../libc/fatfmt" }
 foddi-slots = { path = "../../../libc/slots" }
+foddi-efiboot = { path = "../../../libc/efiboot" }

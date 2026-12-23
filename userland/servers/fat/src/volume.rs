@@ -79,6 +79,15 @@ fn gpt_partition(disk: &mut Disk, which: Which, ours: bool) -> Result<u64, i64> 
     let entry = match which {
         Which::Boot => gpt.find_name(BOOT_NAME),
         Which::Data if ours => gpt.find_name(DATA_NAME),
+        // A disk another system starts from is left alone: the live system
+        // must not keep its own files there (ADR-0098).
+        Which::Data
+            if gpt
+                .used()
+                .any(|(_, e)| e.kind == foddi_part::Guid::EFI_SYSTEM && !e.name_is(BOOT_NAME)) =>
+        {
+            gpt.find_name(DATA_NAME)
+        }
         Which::Data => {
             gpt.find_name(DATA_NAME).or_else(|| gpt.find_kind(foddi_part::Guid::BASIC_DATA))
         }

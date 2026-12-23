@@ -15,7 +15,9 @@ use crate::syscall::EINVAL;
 /// NIC: attach the shared buffer (`cap` = memory object).
 pub const NIC_ATTACH: u64 = 1;
 /// NIC: hardware address. Reply: `data[0]` MAC in the low 48 bits (byte 0
-/// of the address in the lowest byte).
+/// of the address in the lowest byte); `data[1]` [`LINK_KNOWN`] when the
+/// driver watches the link and [`LINK_UP`] while there is one; `data[2]`
+/// for a Wi-Fi card, a number that changes with the network joined.
 pub const NIC_INFO: u64 = 2;
 /// NIC: send the Ethernet frame of `data[0]` bytes held in the buffer.
 pub const NIC_SEND: u64 = 3;
@@ -25,6 +27,12 @@ pub const NIC_RECV: u64 = 4;
 /// NIC: `data[0]` 1: also receive the frames for other addresses, which
 /// virtual machines on the external switch have; 0: only our own.
 pub const NIC_ALL_FRAMES: u64 = 5;
+/// Bits of `NIC_INFO`'s `data[1]`.
+pub const LINK_KNOWN: u64 = 1;
+pub const LINK_UP: u64 = 2;
+/// The bit a driver signals on netd's notification when the link comes or
+/// goes (bit 0: frames wait).
+pub const NIC_LINK_EVENT: u64 = 4;
 
 /// netd: attach the shared buffer.
 pub const NET_ATTACH: u64 = 1;
@@ -50,8 +58,15 @@ pub const TCP_RECV: u64 = 7;
 /// netd: close socket `data[0]` (a connection or a listener).
 pub const TCP_CLOSE: u64 = 8;
 /// netd: listen for TCP connections on port `data[0]`. Reply: `data[0]`
-/// the listener's socket id.
+/// the listener's socket id. With [`LISTEN_LOCAL`] in `data[1]` only
+/// programs of this computer can connect (127.0.0.1 or ::1), also without
+/// a network.
 pub const TCP_LISTEN: u64 = 9;
+/// Flag for `TCP_LISTEN` (`data[1]`): loopback only.
+pub const LISTEN_LOCAL: u64 = 1;
+/// The loopback port of the local models' API (ADR-0055), kept from apps
+/// so that none can take its place.
+pub const MODELS_API_PORT: u16 = 11435;
 /// netd: take the next connection of listener `data[0]`; waits for one
 /// unless `data[1]` has `NOWAIT` (then `EAGAIN`). Reply: `data[0]` the new
 /// socket id, `data[1]` the peer's address, `data[2]` its port.
@@ -495,6 +510,11 @@ pub struct Status {
     pub dhcp6_state: u8,
     pub mtu6: u16,
     pub dns: [Option<IpAddr>; 6],
+    /// The Wi-Fi card is in use, not the cable.
+    pub wifi: bool,
+    /// The cable is in, or the Wi-Fi network is joined (true too when the
+    /// driver cannot tell).
+    pub link_up: bool,
 }
 
 impl Status {
@@ -548,6 +568,8 @@ impl Status {
             dhcp6_state: b[27],
             mtu6: u16::from_le_bytes([b[28], b[29]]),
             dns,
+            wifi: b[30] != 0,
+            link_up: b[31] != 0,
         }
     }
 }
@@ -917,6 +939,15 @@ impl Net {
     pub fn tcp_listen(&mut self, port: u16) -> Result<u64, i64> {
         let mut msg = Message::new(TCP_LISTEN);
         msg.data[0] = port as u64;
+        call(self.server, &mut msg)?;
+        Ok(msg.data[0])
+    }
+
+    /// Like [`Net::tcp_listen`], for programs of this computer only.
+    pub fn tcp_listen_local(&mut self, port: u16) -> Result<u64, i64> {
+        let mut msg = Message::new(TCP_LISTEN);
+        msg.data[0] = port as u64;
+        msg.data[1] = LISTEN_LOCAL;
         call(self.server, &mut msg)?;
         Ok(msg.data[0])
     }

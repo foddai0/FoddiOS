@@ -68,8 +68,8 @@ fn label(b: &[u8], out: &mut [u8; 11]) -> usize {
     if &out[..n] == b"NO NAME" { 0 } else { n }
 }
 
-/// Describes the area at `first`: a FAT32 volume (with its label) or
-/// another kind.
+/// Describes the area at `first`: a FAT32 or FoddiFS volume (with its
+/// label) or another kind.
 fn probe(
     disks: &mut Disks,
     disk: usize,
@@ -80,12 +80,16 @@ fn probe(
     name: &str,
 ) -> Item {
     let mut l = [0u8; 11];
-    if let Ok(b) = disks.read(disk, first, 1)
-        && is_fat32(b)
-    {
-        let n = label(b, &mut l);
-        let shown = if n > 0 { core::str::from_utf8(&l[..n]).unwrap_or(name) } else { name };
-        return Item::new(first, sectors, stg::KIND_FAT32, entry, shown);
+    if let Ok(b) = disks.read(disk, first, foddi_foddifs::PROBE_SECTORS.min(sectors as usize)) {
+        if is_fat32(b) {
+            let n = label(b, &mut l);
+            let shown = if n > 0 { core::str::from_utf8(&l[..n]).unwrap_or(name) } else { name };
+            return Item::new(first, sectors, stg::KIND_FAT32, entry, shown);
+        }
+        if let Some(v) = foddi_foddifs::find(b) {
+            let shown = if v.label().is_empty() { name } else { v.label() };
+            return Item::new(first, sectors, stg::KIND_FODDIFS, entry, shown);
+        }
     }
     Item::new(first, sectors, kind, entry, name)
 }

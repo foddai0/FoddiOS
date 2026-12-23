@@ -19,4 +19,5 @@ foddi-scan = { path = "../../../libc/scan" }
 foddi-crypto = { path = "../../../libc/crypto" }
 foddi-nvgpu = { path = "../../../libc/nvgpu" }
 foddi-health = { path = "../../../libc/health" }
+foddi-wifi = { path = "../../../libc/wifi" }
 foddi-events = { path = "../../../libc/events" }

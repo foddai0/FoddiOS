@@ -36,7 +36,7 @@ use libfoddi::fs::{Clients, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::llm::*;
 use libfoddi::println;
-use libfoddi::syscall::{self, EINVAL, ENOENT, ENOMEM};
+use libfoddi::syscall::{self, EAGAIN, EINVAL, ENOENT, ENOMEM, EPERM};
 
 libfoddi::entry!(main);
 libfoddi::heap!();
@@ -49,6 +49,8 @@ pub(crate) const MODELS_DIR: &str = "FoddiOS/models";
 /// The longest context kept (tokens); less if the model was trained with
 /// less.
 const MAX_CTX: usize = 4096;
+/// Holds `on` while the API for other programs (`llmapi`) is on.
+const API_FILE: &str = "FoddiOS/llm-api";
 /// How long one `LLM_NEXT` may work.
 const SLICE_MS: u64 = 150;
 
@@ -61,6 +63,8 @@ struct Loaded {
     format: Format,
     stops: Vec<u32>,
     name: String,
+    /// The reply to `LLM_LOAD`.
+    info: Message,
     /// Tokens whose keys and values are in the cache, in order.
     cached: Vec<u32>,
     _data: Vec<u8>,
@@ -77,6 +81,9 @@ struct Answer {
     text: TextStream,
     state: u64,
     writing_ms: u64,
+    /// Its number, which `LLM_NEXT` and `LLM_STOP` give.
+    id: u64,
+    background: bool,
 }
 
 struct Llmd {
@@ -84,6 +91,16 @@ struct Llmd {
     loaded: Option<Loaded>,
     answer: Option<Answer>,
     download: Option<download::Download>,
+    /// Answers started since the service runs.
+    answers: u64,
+    /// Until when (uptime in ms) the user's conversation keeps background
+    /// work away.
+    user_until: u64,
+    /// The model each client (badge) loaded last: its conversations go to
+    /// that one, also when another client loaded a different one since.
+    chosen: Vec<(u64, String)>,
+    /// The switch of the API for other programs, once read.
+    api: Option<bool>,
 }
 
 fn model_path(name: &str) -> Option<String> {
@@ -102,6 +119,24 @@ impl Llmd {
             self.disk = Mount::connect(VFS, "disk", DISK_BUF).ok();
         }
         self.disk.as_mut().ok_or(ENOENT)
+    }
+
+    fn api(&mut self) -> bool {
+        if let Some(on) = self.api {
+            return on;
+        }
+        let Ok(disk) = self.disk() else { return false };
+        let mut text = [0u8; 8];
+        let on = disk.read_file(API_FILE, &mut text).is_ok_and(|n| text[..n].trim_ascii() == b"on");
+        self.api = Some(on);
+        on
+    }
+
+    fn set_api(&mut self, on: bool) -> Result<(), i64> {
+        self.disk()?.save(API_FILE, if on { b"on\n" } else { b"off\n" })?;
+        self.api = Some(on);
+        println!("llmd: API for other programs turned {}", if on { "on" } else { "off" });
+        Ok(())
     }
 
     fn list(&mut self, buf: &mut [u8]) -> Result<(u64, u64), i64> {
@@ -127,8 +162,23 @@ impl Llmd {
         Ok((count, at as u64))
     }
 
+    /// The user comes first: background work is refused while the user is
+    /// in a conversation, and the user's requests mark one.
+    fn turn(&mut self, background: bool) -> Result<(), i64> {
+        let now = syscall::uptime_ms();
+        if !background {
+            self.user_until = now + BUSY_MS;
+        } else if now < self.user_until {
+            return Err(EAGAIN);
+        }
+        Ok(())
+    }
+
     fn load(&mut self, name: &str) -> Result<Message, i64> {
         let path = model_path(name).ok_or(EINVAL)?;
+        if let Some(l) = self.loaded.as_ref().filter(|l| l.name == name) {
+            return Ok(l.info);
+        }
         let start = syscall::uptime_ms();
         // Free the old model first: two may not fit in memory.
         self.answer = None;
@@ -180,8 +230,12 @@ impl Llmd {
         let params: u64 = file.tensors.iter().map(|t| t.elements()).sum();
         let ms = syscall::uptime_ms() - start;
         println!(
-            "llmd: loaded {name}: {} layers, {} wide, {} tokens, context {ctx}, {:?} chat, {ms} ms",
-            c.layers, c.dim, c.vocab, format
+            "llmd: loaded {name}: {} layers, {} wide, {} tokens, context {ctx}, {:?} chat, {ms} ms, {}",
+            c.layers,
+            c.dim,
+            c.vocab,
+            format,
+            foddi_llm::kernels::level().name()
         );
         let mut reply = Message::new(0);
         reply.data =
@@ -193,6 +247,7 @@ impl Llmd {
             format,
             stops,
             name: name.into(),
+            info: reply,
             cached: Vec::new(),
             _data: data,
         });
@@ -232,8 +287,10 @@ impl Llmd {
         let room = l.state.ctx - prompt.len();
         let max = if msg.data[2] == 0 { room } else { (msg.data[2] as usize).min(room) };
         let mut reply = Message::new(0);
+        self.answers += 1;
         reply.data[0] = prompt.len() as u64;
         reply.data[1] = reuse as u64;
+        reply.data[2] = self.answers;
         self.answer = Some(Answer {
             prompt,
             done: reuse,
@@ -243,17 +300,23 @@ impl Llmd {
             text: TextStream::new(),
             state: STATE_PROMPT,
             writing_ms: 0,
+            id: self.answers,
+            background: msg.data[4] == 1,
         });
         Ok(reply)
     }
 
-    fn next(&mut self, buf: &mut [u8]) -> Result<Message, i64> {
+    fn next(&mut self, id: u64, buf: &mut [u8]) -> Result<Message, i64> {
         let mut reply = Message::new(0);
-        let (Some(l), Some(a)) = (self.loaded.as_mut(), self.answer.as_mut()) else {
+        let answer = self.answer.as_mut().filter(|a| a.id == id);
+        let (Some(l), Some(a)) = (self.loaded.as_mut(), answer) else {
             reply.data[1] = STATE_IDLE;
             return Ok(reply);
         };
         let start = syscall::uptime_ms();
+        if !a.background {
+            self.user_until = start + BUSY_MS;
+        }
         let mut text = String::new();
         while a.state < STATE_DONE
             && syscall::uptime_ms() - start < SLICE_MS
@@ -328,7 +391,16 @@ impl Llmd {
 }
 
 fn main() -> i32 {
-    let mut d = Llmd { disk: None, loaded: None, answer: None, download: None };
+    let mut d = Llmd {
+        disk: None,
+        loaded: None,
+        answer: None,
+        download: None,
+        answers: 0,
+        user_until: 0,
+        chosen: Vec::new(),
+        api: None,
+    };
     let mut clients = Clients::new(CLIENTS_BASE);
     println!("llmd: ready, models in {MODELS_DIR}");
     let mut msg = Message::new(0);
@@ -355,16 +427,27 @@ fn main() -> i32 {
                     let len = (msg.data[0] as usize).min(buf.len());
                     let name = core::str::from_utf8(&buf[..len]).map_err(|_| EINVAL)?;
                     let name = String::from(name);
-                    d.load(&name)
+                    d.turn(msg.data[1] == 1)?;
+                    let info = d.load(&name)?;
+                    d.chosen.retain(|c| c.0 != badge);
+                    d.chosen.push((badge, name));
+                    Ok(info)
                 }
                 LLM_CHAT => {
                     let len = (msg.data[0] as usize).min(buf.len());
                     let conv: Vec<u8> = buf[..len].to_vec();
+                    d.turn(msg.data[4] == 1)?;
+                    if let Some((_, name)) = d.chosen.iter().find(|c| c.0 == badge) {
+                        let name = name.clone();
+                        d.load(&name)?;
+                    }
                     d.chat(&conv, &msg)
                 }
-                LLM_NEXT => d.next(buf),
+                LLM_NEXT => d.next(msg.data[0], buf),
                 LLM_STOP => {
-                    d.answer = None;
+                    if d.answer.as_ref().is_some_and(|a| a.id == msg.data[0]) {
+                        d.answer = None;
+                    }
                     Ok(Message::new(0))
                 }
                 LLM_DOWNLOAD => {
@@ -445,6 +528,17 @@ fn main() -> i32 {
                         buf[..n].copy_from_slice(&l.name.as_bytes()[..n]);
                         r.data[0] = n as u64;
                     }
+                    Ok(r)
+                }
+                LLM_API => {
+                    if msg.data[0] != 0 {
+                        if badge != BADGE_APP {
+                            return Err(EPERM);
+                        }
+                        d.set_api(msg.data[0] == 2)?;
+                    }
+                    let mut r = Message::new(0);
+                    r.data[0] = d.api() as u64;
                     Ok(r)
                 }
                 _ => Err(EINVAL),
