@@ -1,4 +1,4 @@
-# ADR-0096: Text input for Windows programs: layouts, keys and IMM32
+# ADR-0126: Text input for Windows programs: layouts, keys and IMM32
 
 - Status: accepted (2026-12-22)
 

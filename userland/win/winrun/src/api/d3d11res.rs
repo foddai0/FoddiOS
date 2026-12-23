@@ -1,4 +1,4 @@
-//! Direct3D 11 resources and views (ADR-0088, ADR-0089): buffers, 2D
+//! Direct3D 11 resources and views (ADR-0120, ADR-0089): buffers, 2D
 //! textures with mip levels and array slices in the uncompressed and
 //! block-compressed formats, and render target, shader resource and
 //! depth-stencil views. Written from Microsoft's public documentation of

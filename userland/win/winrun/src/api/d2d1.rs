@@ -1,7 +1,7 @@
 //! Direct2D (d2d1.dll): the factory, render targets on windows and on DXGI
 //! surfaces, solid and gradient brushes, geometries and stroke styles,
 //! written from Microsoft's public documentation of Direct2D and the
-//! MinGW-w64 headers (day 35 of the Windows plan; ADR-0092 lists the
+//! MinGW-w64 headers (day 35 of the Windows plan; ADR-0123 lists the
 //! sources).
 //!
 //! Drawing goes through `crate::raster`, the anti-aliased scan converter

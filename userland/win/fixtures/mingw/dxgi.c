@@ -1,4 +1,4 @@
-/* DXGI and the first part of Direct3D 11 (ADR-0088): the factory, the
+/* DXGI and the first part of Direct3D 11 (ADR-0120): the factory, the
  * software adapter and its output, a Direct3D 11 device, and swap chains
  * on a window: a flip-model one made with CreateSwapChainForHwnd and a
  * blit-model one made with D3D11CreateDeviceAndSwapChain. Each swap

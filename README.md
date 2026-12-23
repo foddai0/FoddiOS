@@ -109,7 +109,8 @@ connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 So is the system information Claude looks at for you (window titles, events,
-health, security, network devices, backups). If you turn on "An AI agent
+health, security, network devices, backups, Windows programs' missing
+functions). If you turn on "An AI agent
 explains problems and fixes", Claude also gets each incident with the health
 report and recent warnings, and for each automatic fix its kind, what was done
 and the name of the program it ended; if you turn on "Plan with an AI agent",
@@ -127,7 +128,8 @@ registered the app overall usage figures.
 If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task, what that task sends goes to that service: for the chat your
 messages and the files, folders, window titles and system information
-(events, health, security, network devices, backups) the assistant reads for
+(events, health, security, network devices, backups, Windows programs'
+missing functions) the assistant reads for
 you; for a diagnosis the incident with the health report and recent warnings;
 for the explanation of an automatic fix its kind and the name of the program
 it ended; for the storage optimization the disk report. It goes with your own

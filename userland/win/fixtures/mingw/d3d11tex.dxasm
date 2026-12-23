@@ -1,4 +1,4 @@
-// Shaders of d3d11tex.c, assembled by tools/dxbcasm.py (ADR-0091).
+// Shaders of d3d11tex.c, assembled by tools/dxbcasm.py (ADR-0122).
 
 shader vs_tex_bc vs_4_0
 isgn POSITION 0 v0 xy float

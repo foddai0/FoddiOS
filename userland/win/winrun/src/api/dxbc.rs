@@ -1,4 +1,4 @@
-//! DXBC shader bytecode (ADR-0090): the container, the input and output
+//! DXBC shader bytecode (ADR-0121): the container, the input and output
 //! signatures, and an interpreter for Shader Model 4 and 5 programs.
 //! Written from Microsoft's public documentation of the tokenized program
 //! format of the Direct3D driver kit and of the HLSL assembly

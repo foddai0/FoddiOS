@@ -2,7 +2,7 @@
 //! translating virtual keys to characters and back, scan codes, the key
 //! state and keys a program types itself (`SendInput`, `keybd_event`),
 //! written from Microsoft's public documentation of these functions
-//! (day 39 of the Windows plan, ADR-0096).
+//! (day 39 of the Windows plan, ADR-0126).
 //!
 //! FoddiOS has two layouts, US and Italian (`foddi_keymap`). Each virtual
 //! key is a key position (a HID usage), and the layout's own table gives

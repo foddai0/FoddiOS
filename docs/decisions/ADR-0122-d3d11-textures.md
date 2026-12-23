@@ -1,9 +1,9 @@
-# ADR-0091: Direct3D 11 textures in shaders, quads of pixels and instancing
+# ADR-0122: Direct3D 11 textures in shaders, quads of pixels and instancing
 
 - Status: accepted (2026-12-22)
 
 ## Context
-Day 34 of the Windows plan (ADR-0040). Day 33 (ADR-0090) gave winrun a
+Day 34 of the Windows plan (ADR-0040). Day 33 (ADR-0121) gave winrun a
 rasterizer and a DXBC interpreter, but shaders could not read textures.
 Nearly every real program samples textures, and Chromium's compositor
 does little else.

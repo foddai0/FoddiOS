@@ -1,4 +1,4 @@
-# ADR-0095: Uniscribe and composed text
+# ADR-0125: Uniscribe and composed text
 
 - Status: accepted (2026-12-22)
 
@@ -12,7 +12,7 @@ toolkits and older Chromium code paths lay out text with Uniscribe
 
 Italian text often arrives decomposed, as a letter followed by a
 combining accent (from macOS file names, web forms and some keyboards).
-The bundled faces (ADR-0093) hold precomposed Latin-1 letters only, so a
+The bundled faces (ADR-0124) hold precomposed Latin-1 letters only, so a
 decomposed "è" used to show as an "e" with nothing on it.
 
 All bundled faces hold the same characters: ASCII, Latin-1 and a few

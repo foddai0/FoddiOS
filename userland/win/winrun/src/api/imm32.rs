@@ -2,7 +2,7 @@
 //! association with windows, open and conversion status, composition and
 //! candidate windows, and composition strings with the `WM_IME_*`
 //! messages, written from Microsoft's public documentation of IMM32
-//! (day 39 of the Windows plan, ADR-0096).
+//! (day 39 of the Windows plan, ADR-0126).
 //!
 //! FoddiOS has no input method editor yet: Italian and English are typed
 //! straight from the keyboard. The contexts are real, so programs that

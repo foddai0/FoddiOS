@@ -1,9 +1,9 @@
-# ADR-0090: Direct3D 11 drawing: DXBC shaders and a software rasterizer
+# ADR-0121: Direct3D 11 drawing: DXBC shaders and a software rasterizer
 
 - Status: accepted (2026-12-21)
 
 ## Context
-Day 33 of the Windows plan (ADR-0040). After days 31 and 32 (ADR-0088,
+Day 33 of the Windows plan (ADR-0040). After days 31 and 32 (ADR-0120,
 ADR-0089), winrun's Direct3D 11 device has resources, views, copies and
 clears, but it cannot draw. Drawing needs three things:
 - shaders, which programs hand over as compiled DXBC bytecode;

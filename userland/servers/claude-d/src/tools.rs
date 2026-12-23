@@ -472,7 +472,7 @@ fn tail_lines(
     Ok(Some(kept))
 }
 
-/// The missing-function report kept by winrun (ADR-0087, ADR-0097).
+/// The missing-function report kept by winrun (ADR-0087, ADR-0127).
 pub const MISSING_PATH: &str = "FoddiOS/winrun-missing.log";
 /// How much of its end `windows_missing_functions` reads.
 const MISSING_TAIL: usize = 24 * 1024;

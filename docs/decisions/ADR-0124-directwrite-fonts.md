@@ -1,4 +1,4 @@
-# ADR-0093: DirectWrite over the bundled bitmap faces
+# ADR-0124: DirectWrite over the bundled bitmap faces
 
 - Status: accepted (2026-12-22)
 
@@ -81,7 +81,7 @@ GDI already draws every font with the nearest of them (`gdi::match_face`).
   - glyph outlines.
 
   Only `IDWriteFactory` is provided. Its later versions are later work.
-- **The ABI** is handled as for Direct2D (ADR-0092). Stubs move `FLOAT`
+- **The ABI** is handled as for Direct2D (ADR-0123). Stubs move `FLOAT`
   arguments out of the XMM registers and `FLOAT` results into XMM0.
 
 ## Consequences

@@ -291,7 +291,7 @@ $(WIN_APPS) &: tools/win-apps.sh
 # Lua's own test files that the runner uses (and two modules they load).
 LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
 
-# DXGI and Direct3D 11: swap chains cleared and presented (ADR-0088).
+# DXGI and Direct3D 11: swap chains cleared and presented (ADR-0120).
 build/win/dxgi.exe: userland/win/fixtures/mingw/dxgi.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ld3d11 -ldxgi -lgdi32
@@ -301,7 +301,7 @@ build/win/d3d11res.exe: userland/win/fixtures/mingw/d3d11res.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ld3d11
 
-# Direct3D 11 drawing: shaders assembled by tools/dxbcasm.py (ADR-0090).
+# Direct3D 11 drawing: shaders assembled by tools/dxbcasm.py (ADR-0121).
 build/win/d3d11draw_shaders.h: userland/win/fixtures/mingw/d3d11draw.dxasm tools/dxbcasm.py
 	mkdir -p build/win
 	python3 tools/dxbcasm.py $< $@
@@ -310,13 +310,13 @@ build/win/d3d11draw.exe: userland/win/fixtures/mingw/d3d11draw.c build/win/d3d11
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Ibuild/win $< -o $@ -ld3d11
 
-# Direct2D: render targets, brushes, geometries (ADR-0092). C++, as the C
+# Direct2D: render targets, brushes, geometries (ADR-0123). C++, as the C
 # declarations of MinGW's d2d1.h return structures the wrong way.
 build/win/d2d.exe: userland/win/fixtures/mingw/d2d.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ld2d1 -ld3d11 -luuid -lgdi32
 
-# DirectWrite, part 1: fonts, metrics, font files, text formats (ADR-0093).
+# DirectWrite, part 1: fonts, metrics, font files, text formats (ADR-0124).
 build/win/dwrite.exe: userland/win/fixtures/mingw/dwrite.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -luuid
@@ -326,17 +326,17 @@ build/win/dwlayout.exe: userland/win/fixtures/mingw/dwlayout.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -ld2d1 -ld3d11 -luuid
 
-# Text input: keyboard layouts, SendInput and IMM32 (ADR-0096).
+# Text input: keyboard layouts, SendInput and IMM32 (ADR-0126).
 build/win/ime.exe: userland/win/fixtures/mingw/ime.c
 	mkdir -p build/win
 	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -limm32 -lole32 -luser32
 
-# Uniscribe and composed text (ADR-0095).
+# Uniscribe and composed text (ADR-0125).
 build/win/usp10.exe: userland/win/fixtures/mingw/usp10.cpp
 	mkdir -p build/win
 	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -lusp10 -ldwrite -lgdi32 -luuid
 
-# Direct3D 11 textures and instancing (ADR-0091).
+# Direct3D 11 textures and instancing (ADR-0122).
 build/win/d3d11tex_shaders.h: userland/win/fixtures/mingw/d3d11tex.dxasm tools/dxbcasm.py
 	mkdir -p build/win
 	python3 tools/dxbcasm.py $< $@

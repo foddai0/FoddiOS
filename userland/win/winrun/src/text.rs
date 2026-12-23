@@ -1,6 +1,6 @@
 //! Character facts shared by GDI, Uniscribe and DirectWrite: scripts,
 //! combining marks, and the composition of a letter and a mark into the
-//! precomposed letter the bundled faces draw (ADR-0095). The data are
+//! precomposed letter the bundled faces draw (ADR-0125). The data are
 //! Unicode's (the Blocks and Scripts files and the canonical
 //! decompositions of UnicodeData.txt), written out for what FoddiOS
 //! needs.

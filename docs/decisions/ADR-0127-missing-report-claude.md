@@ -1,4 +1,4 @@
-# ADR-0097: The missing-function report lists every program's missing imports, and Claude can read it
+# ADR-0127: The missing-function report lists every program's missing imports, and Claude can read it
 
 - Status: accepted (2026-12-22)
 

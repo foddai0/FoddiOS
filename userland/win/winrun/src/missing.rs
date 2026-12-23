@@ -8,7 +8,7 @@
 //! The log holds the time, the program's file name and the functions; no
 //! paths, arguments or contents. Besides the call that ended a program,
 //! it lists, once, the imports each loaded program or DLL file lacks
-//! (ADR-0097), which Claude can read through a tool when the user asks.
+//! (ADR-0127), which Claude can read through a tool when the user asks.
 
 use crate::{api, files, process, user};
 use alloc::format;
@@ -79,7 +79,7 @@ pub fn report(function: &str) {
 const LACKS_MAX: usize = 48;
 
 /// Notes in the log, when a program or DLL file is loaded, the imports
-/// `missing` ("DLL!name") that FoddiOS does not provide (ADR-0097), so the
+/// `missing` ("DLL!name") that FoddiOS does not provide (ADR-0127), so the
 /// report lists what a program lacks even if it never calls them. A line
 /// already in the log for the same file and imports is not written again.
 pub fn note_load(name: &str, missing: &[String]) {

@@ -1,4 +1,4 @@
-# ADR-0088: DXGI, a software adapter, and the start of Direct3D 11
+# ADR-0120: DXGI, a software adapter, and the start of Direct3D 11
 
 - Status: accepted (2026-12-21)
 

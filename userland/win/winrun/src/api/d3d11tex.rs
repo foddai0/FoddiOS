@@ -1,4 +1,4 @@
-//! Texture sampling for the Direct3D 11 shaders (ADR-0091): shader
+//! Texture sampling for the Direct3D 11 shaders (ADR-0122): shader
 //! resource views and samplers bound to a stage, texel formats read back
 //! as shader values, address modes, point and linear filtering within and
 //! between mip levels, comparison sampling, `ld` and `resinfo`. Written

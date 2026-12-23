@@ -587,7 +587,7 @@ AGENT_STEPS = [
 # Claude's window back to the front.
 # Then it reads the system's events (ADR-0032) and the health report (A2):
 # the results must hold the boot mark eventd wrote and the report title.
-# Then it asks which functions missing.exe lacks (ADR-0097): winrun noted
+# Then it asks which functions missing.exe lacks (ADR-0127): winrun noted
 # them when it loaded the program earlier in the boot.
 APP_STEPS = [
     ("open_app", {"app": "about"}),

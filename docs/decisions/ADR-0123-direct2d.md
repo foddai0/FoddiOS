@@ -1,4 +1,4 @@
-# ADR-0092: Direct2D over the GDI+ rasterizer
+# ADR-0123: Direct2D over the GDI+ rasterizer
 
 - Status: accepted (2026-12-22)
 
@@ -42,7 +42,7 @@ gave it Direct3D 11 textures.
     Direct2D drawing on one texture see each other at once.
   - A window target keeps its own pixels. `EndDraw` and `Flush` show
     them in the client area through GDI, as a swap chain's `Present`
-    does (ADR-0088).
+    does (ADR-0120).
 - **The rest of the target state:**
   - anti-alias modes (per primitive or aliased);
   - transforms and DPI (`GetSize` is in device-independent pixels);

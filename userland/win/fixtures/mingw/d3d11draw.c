@@ -1,4 +1,4 @@
-/* Drawing with Direct3D 11 (ADR-0090): vertex and pixel shaders in DXBC
+/* Drawing with Direct3D 11 (ADR-0121): vertex and pixel shaders in DXBC
  * bytecode (assembled by tools/dxbcasm.py from d3d11draw.dxasm), input
  * layouts, constant buffers, Draw and DrawIndexed, the depth test,
  * blending, culling, the top-left fill rule, discard and perspective-
