@@ -223,6 +223,9 @@ release moves it under its version when `develop` is merged into `main`.
 ### Fixed
 - The SMB server answers the pings (ECHO) that idle clients send outside
   their session.
+- The kernel's log ring holds 256 KiB instead of 64 KiB: on a slow disk
+  eventd could wait so long at boot that lines were overwritten before it
+  read them, and an error went missing from the journal.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.
