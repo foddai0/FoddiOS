@@ -418,3 +418,75 @@ fn writing() {
     assert_eq!(e.at, 0);
     assert_eq!(lines("", 5, w).as_slice(), core::slice::from_ref(&(0..0)));
 }
+
+// ---- notifications
+
+fn listed(id: &str, date: i64, seen: bool) -> Summary {
+    Summary { id: id.into(), date, seen, ..Default::default() }
+}
+
+fn ids<'a>(v: &[&'a Summary]) -> Vec<&'a str> {
+    v.iter().map(|m| m.id.as_str()).collect()
+}
+
+#[test]
+fn new_messages_are_told_once() {
+    let mut n = notices::Notices::default();
+    n.choose(true);
+    let first = [listed("7.3", 30, false), listed("7.2", 20, true), listed("7.1", 10, false)];
+    // What was there before is not new.
+    assert!(n.new(1, &first).is_empty());
+    assert!(n.saw(1, &first));
+    assert!(!n.saw(1, &first));
+    // One came, and one that was read elsewhere already.
+    let mut now = vec![listed("7.5", 5, false), listed("7.4", 40, true)];
+    now.extend(first.clone());
+    assert_eq!(ids(&n.new(1, &now)), ["7.5"]);
+    // The other accounts have their own.
+    assert!(n.new(2, &now).is_empty());
+    n.saw(1, &now);
+    assert!(n.new(1, &now).is_empty());
+    // After a restart too.
+    let again = notices::Notices::parse(&n.write());
+    assert_eq!(again, n);
+    assert!(again.new(1, &now).is_empty());
+    n.forget(1);
+    assert_eq!(n.write(), "notices=on\n");
+}
+
+#[test]
+fn old_messages_are_not_new_when_others_go() {
+    let mut n = notices::Notices::default();
+    n.choose(true);
+    n.saw(1, &[listed("c", 30, false), listed("b", 20, false)]);
+    // The newest was deleted and an older one took a place in the page.
+    assert!(n.new(1, &[listed("b", 20, false), listed("a", 10, false)]).is_empty());
+    // All of them were: only the date tells.
+    let page = [listed("d", 40, false), listed("a", 10, false)];
+    assert_eq!(ids(&n.new(1, &page)), ["d"]);
+    // An empty inbox: what comes is new, what was moved back is not.
+    n.saw(1, &[]);
+    assert!(n.new(1, &[listed("c", 30, false)]).is_empty());
+    assert_eq!(ids(&n.new(1, &[listed("e", 50, false)])), ["e"]);
+    // Off and on again: nothing in between is told.
+    n.choose(false);
+    n.choose(true);
+    assert!(n.new(1, &page).is_empty());
+}
+
+#[test]
+fn the_file_of_the_notifications() {
+    use notices::Notices;
+    assert_eq!(Notices::parse("").on, None);
+    assert_eq!(Notices::parse("notices=off\n").on, Some(false));
+    let mut n = Notices::parse("notices=on\nseen=x|1|2\nseen=4\nseen=1|50|\nrubbish\n");
+    assert_eq!(n.on, Some(true));
+    assert_eq!(n.write(), "notices=on\nseen=1|50|\n");
+    // Many messages: only the newest are kept, as numbers.
+    let many: Vec<Summary> = (0..80).map(|i| listed(&format!("id{i}"), 99, false)).collect();
+    n.saw(1, &many);
+    let text = n.write();
+    assert_eq!(text.matches(',').count(), 49);
+    assert!(!text.contains("id1") && !text.contains('@'));
+    assert_ne!(notices::mark(1, "a"), notices::mark(2, "a"));
+}

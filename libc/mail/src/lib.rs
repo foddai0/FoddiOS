@@ -25,6 +25,7 @@ pub mod graph;
 pub mod html;
 pub mod imap;
 pub mod mime;
+pub mod notices;
 pub mod setup;
 pub mod smtp;
 #[cfg(test)]
