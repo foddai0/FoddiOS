@@ -44,7 +44,9 @@ flag them and they look like leaked keys.
   `make test-host` also runs those two crates' `release_trust` tests built as
   for a release, and `make test-release` checks with
   `tools/release-trust-check.py` that no file of the release initrd holds the
-  bytes of the test root or of the test update key. That replaces the planned
+  bytes of the test root or of the test update key; `make test` runs the
+  same script with `--expect` on the test initrd, which must carry both, so
+  the search is shown to find them. That replaces the planned
   check of a refused TLS connection to the test server: a release image runs
   nothing that would connect to it, and the byte check covers every program,
   not only one connection.

@@ -1039,6 +1039,9 @@ $(CT_HOST): tools/mkct-host.sh tools/ct-host/kernel.config $(shell find userland
 # test-deps builds, so tools/docker-gate.sh can run them side by side, each
 # in its own container (its own copy of build/ and its own network ports).
 test: test-deps
+	@# LEG5: the test image carries the test keys, which shows that the
+	@# release check of `make test-release` finds them.
+	tools/release-trust-check.py --expect build/initrd
 	@$(MAKE) --no-print-directory test-host
 	@$(MAKE) --no-print-directory test-boot-desktop
 	@$(MAKE) --no-print-directory test-boot-devices

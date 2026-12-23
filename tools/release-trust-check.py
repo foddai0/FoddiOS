@@ -62,9 +62,12 @@ def main():
             bad = True
     if bad:
         return 1
-    what = "carry" if expect else "carry neither"
-    print(f"release-trust-check: {count} files {what} the test root CA "
-          f"{'and' if expect else 'nor'} the test update key")
+    if expect:
+        print(f"release-trust-check: the test root CA and the test update key "
+              f"are among the {count} files")
+    else:
+        print(f"release-trust-check: {count} files carry neither the test root CA "
+              f"nor the test update key")
     return 0
 
 
