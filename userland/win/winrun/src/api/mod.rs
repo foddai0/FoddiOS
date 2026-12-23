@@ -74,8 +74,10 @@ pub mod winsock;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
+    pub const ACCESS_DENIED: u32 = 5;
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
+    pub const NOT_SUPPORTED: u32 = 50;
     pub const INVALID_PARAMETER: u32 = 87;
     pub const BUFFER_OVERFLOW: u32 = 111;
     pub const CALL_NOT_IMPLEMENTED: u32 = 120;

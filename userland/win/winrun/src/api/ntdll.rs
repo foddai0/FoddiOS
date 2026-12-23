@@ -30,8 +30,8 @@ const STATUS_BUFFER_OVERFLOW: NTSTATUS = 0x8000_0005;
 const STATUS_PORT_NOT_SET: NTSTATUS = 0xC000_0353;
 
 exports! {
-    NtClose, NtQueryInformationProcess, NtQueryInformationThread, NtQueryObject,
-    NtQuerySystemInformation,
+    NtClose, NtCreateSection, NtDuplicateObject, NtMapViewOfSection, NtQueryInformationProcess,
+    NtQueryInformationThread, NtQueryObject, NtQuerySystemInformation, NtUnmapViewOfSection,
     RtlAllocateHeap, RtlAnsiStringToUnicodeString, RtlCompareMemory, RtlCompareUnicodeString,
     RtlCopyMemory, RtlCopyUnicodeString, RtlCreateHeap, RtlDestroyHeap, RtlEqualUnicodeString,
     RtlFillMemory, RtlFreeAnsiString, RtlFreeHeap, RtlFreeUnicodeString, RtlGetCurrentPeb,
@@ -39,8 +39,8 @@ exports! {
     RtlInitString, RtlInitUnicodeString, RtlMoveMemory, RtlMultiByteToUnicodeN,
     RtlNtStatusToDosError, RtlReAllocateHeap, RtlSetLastWin32Error, RtlSizeHeap,
     RtlUnicodeStringToAnsiString, RtlUnicodeToMultiByteN, RtlUpcaseUnicodeChar, RtlZeroMemory,
-    ZwClose, ZwQueryInformationProcess, ZwQueryInformationThread, ZwQueryObject,
-    ZwQuerySystemInformation,
+    ZwClose, ZwCreateSection, ZwDuplicateObject, ZwMapViewOfSection, ZwQueryInformationProcess,
+    ZwQueryInformationThread, ZwQueryObject, ZwQuerySystemInformation, ZwUnmapViewOfSection,
 }
 
 /// What `kernel32` forwards here (`RtlZeroMemory` and friends).
@@ -1034,8 +1034,9 @@ extern "win64" fn NtQueryObject(
             s
         }
         OBJECT_HANDLE_FLAG_INFORMATION => {
-            // Inherit and ProtectFromClose: winrun keeps neither flag.
-            answer(&[0, 0], out, len, ret)
+            // Inherit (ADR-0099) and ProtectFromClose, which winrun does
+            // not keep.
+            answer(&[files::inheritable(handle) as u8, 0], out, len, ret)
         }
         _ => STATUS_INVALID_INFO_CLASS,
     }
@@ -1049,4 +1050,223 @@ extern "win64" fn ZwQueryObject(
     ret: *mut u32,
 ) -> NTSTATUS {
     NtQueryObject(handle, class, out, len, ret)
+}
+
+// ---- Sections (ADR-0099) ---------------------------------------------------------
+
+const STATUS_CONFLICTING_ADDRESSES: NTSTATUS = 0xC000_0018;
+const STATUS_NOT_SUPPORTED: NTSTATUS = 0xC000_00BB;
+const STATUS_INVALID_VIEW_SIZE: NTSTATUS = 0xC000_001F;
+/// `OBJ_INHERIT` in OBJECT_ATTRIBUTES and in `NtDuplicateObject`.
+const OBJ_INHERIT: u32 = 0x2;
+
+/// The NTSTATUS for a Windows error of the functions below.
+fn status_of(error: u32) -> NTSTATUS {
+    match error {
+        5 => STATUS_ACCESS_DENIED,
+        6 => STATUS_INVALID_HANDLE,
+        8 => STATUS_NO_MEMORY,
+        50 => STATUS_NOT_SUPPORTED,
+        487 => STATUS_CONFLICTING_ADDRESSES,
+        _ => STATUS_INVALID_PARAMETER,
+    }
+}
+
+/// The name and the inherit flag of an OBJECT_ATTRIBUTES (length,
+/// root directory, name, attributes): the name without the object
+/// directory it is in.
+fn object_attributes(oa: *const u8) -> (Option<String>, bool) {
+    if oa.is_null() {
+        return (None, false);
+    }
+    // SAFETY: the program passed an OBJECT_ATTRIBUTES.
+    let (name, attributes) = unsafe {
+        ((oa.add(16) as *const u64).read_unaligned(), (oa.add(24) as *const u32).read_unaligned())
+    };
+    let name = (name != 0).then(|| String::from_utf16_lossy(&units_of(name as *const u8)));
+    let name = name.map(|n| match n.rsplit_once("\\BaseNamedObjects\\") {
+        Some((_, base)) => String::from(base),
+        None => n,
+    });
+    (name.filter(|n| !n.is_empty()), attributes & OBJ_INHERIT != 0)
+}
+
+extern "win64" fn NtCreateSection(
+    out: *mut u64,
+    _access: u32,
+    oa: *const u8,
+    max_size: *const u64,
+    protect: u32,
+    _attributes: u32,
+    file: u64,
+) -> NTSTATUS {
+    if out.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    let size = if max_size.is_null() {
+        0
+    } else {
+        // SAFETY: the program passed a LARGE_INTEGER.
+        unsafe { max_size.read_unaligned() }
+    };
+    let (name, inherit) = object_attributes(oa);
+    let file = if file == 0 { u64::MAX } else { file };
+    let h = super::filemap::create(file, protect, (size >> 32) as u32, size as u32, name);
+    if h == 0 {
+        return status_of(process::last_error());
+    }
+    files::set_inheritable(h, inherit);
+    // SAFETY: checked above: room for the handle.
+    unsafe { out.write_unaligned(h) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn ZwCreateSection(
+    out: *mut u64,
+    access: u32,
+    oa: *const u8,
+    max_size: *const u64,
+    protect: u32,
+    attributes: u32,
+    file: u64,
+) -> NTSTATUS {
+    NtCreateSection(out, access, oa, max_size, protect, attributes, file)
+}
+
+const PAGE_READWRITE: u32 = 0x04;
+const PAGE_WRITECOPY: u32 = 0x08;
+const PAGE_EXECUTE_READWRITE: u32 = 0x40;
+const PAGE_EXECUTE_WRITECOPY: u32 = 0x80;
+
+/// Maps a view of a section in this process or in a child that waits at
+/// its start. The address is winrun's choice: a requested one gives
+/// `STATUS_CONFLICTING_ADDRESSES`.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn NtMapViewOfSection(
+    section: u64,
+    target: u64,
+    base: *mut u64,
+    _zero_bits: u64,
+    _commit: u64,
+    offset: *const u64,
+    view_size: *mut u64,
+    _inherit: u32,
+    _allocation: u32,
+    protect: u32,
+) -> NTSTATUS {
+    let Some(Object::Mapping(m)) = files::get(section) else { return STATUS_INVALID_HANDLE };
+    let m = m.clone();
+    if base.is_null() || view_size.is_null() {
+        return STATUS_INVALID_PARAMETER;
+    }
+    // SAFETY: the program passed the base address and view size.
+    let (want, len) = unsafe { (base.read_unaligned(), view_size.read_unaligned()) };
+    if want != 0 {
+        return STATUS_CONFLICTING_ADDRESSES;
+    }
+    let offset = if offset.is_null() {
+        0
+    } else {
+        // SAFETY: the program passed a LARGE_INTEGER.
+        unsafe { offset.read_unaligned() }
+    };
+    if offset > m.size || len > m.size - offset {
+        return STATUS_INVALID_VIEW_SIZE;
+    }
+    let copy = matches!(protect & 0xff, PAGE_WRITECOPY | PAGE_EXECUTE_WRITECOPY);
+    let write = copy || matches!(protect & 0xff, PAGE_READWRITE | PAGE_EXECUTE_READWRITE);
+    let mapped = if target == CURRENT_PROCESS {
+        crate::mapping::map_view(&m, offset, len, write, copy)
+    } else {
+        match super::synch::child_pid(target) {
+            Some(pid) => crate::control::map(pid, &m, offset, len, write),
+            None => Err(super::error::INVALID_HANDLE),
+        }
+    };
+    match mapped {
+        Ok(addr) => {
+            let len = if len == 0 { m.size - offset } else { len };
+            // SAFETY: as above.
+            unsafe {
+                base.write_unaligned(addr);
+                view_size.write_unaligned(crate::layout::page_up(len));
+            }
+            STATUS_SUCCESS
+        }
+        Err(e) => status_of(e),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn ZwMapViewOfSection(
+    section: u64,
+    target: u64,
+    base: *mut u64,
+    zero_bits: u64,
+    commit: u64,
+    offset: *const u64,
+    view_size: *mut u64,
+    inherit: u32,
+    allocation: u32,
+    protect: u32,
+) -> NTSTATUS {
+    NtMapViewOfSection(
+        section, target, base, zero_bits, commit, offset, view_size, inherit, allocation, protect,
+    )
+}
+
+extern "win64" fn NtUnmapViewOfSection(target: u64, base: u64) -> NTSTATUS {
+    let r = if target == CURRENT_PROCESS {
+        if crate::mapping::unmap_view(base) { Ok(()) } else { Err(487) }
+    } else {
+        match super::synch::child_pid(target) {
+            Some(pid) => crate::control::unmap(pid, base),
+            None => Err(super::error::INVALID_HANDLE),
+        }
+    };
+    match r {
+        Ok(()) => STATUS_SUCCESS,
+        Err(487) => STATUS_INVALID_PARAMETER,
+        Err(e) => status_of(e),
+    }
+}
+
+extern "win64" fn ZwUnmapViewOfSection(target: u64, base: u64) -> NTSTATUS {
+    NtUnmapViewOfSection(target, base)
+}
+
+/// `DuplicateHandle` with NT's arguments: `OBJ_INHERIT` in the
+/// attributes, the same options.
+extern "win64" fn NtDuplicateObject(
+    source_process: u64,
+    source: u64,
+    target_process: u64,
+    target: *mut u64,
+    _access: u32,
+    attributes: u32,
+    options: u32,
+) -> NTSTATUS {
+    let inherit = attributes & OBJ_INHERIT != 0;
+    match super::synch::duplicate(source_process, source, target_process, inherit, options) {
+        Ok(h) => {
+            if !target.is_null() {
+                // SAFETY: the program passed room for the handle.
+                unsafe { target.write_unaligned(h) };
+            }
+            STATUS_SUCCESS
+        }
+        Err(e) => status_of(e),
+    }
+}
+
+extern "win64" fn ZwDuplicateObject(
+    source_process: u64,
+    source: u64,
+    target_process: u64,
+    target: *mut u64,
+    access: u32,
+    attributes: u32,
+    options: u32,
+) -> NTSTATUS {
+    NtDuplicateObject(source_process, source, target_process, target, access, attributes, options)
 }

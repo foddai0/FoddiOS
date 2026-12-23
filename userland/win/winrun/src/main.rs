@@ -28,6 +28,7 @@ mod cc32;
 mod clipboard;
 mod comctl;
 mod console;
+mod control;
 mod controls;
 mod cxx32;
 mod env;
@@ -71,7 +72,7 @@ libfoddi::entry!(main);
 
 pub const VFS: Handle = 0;
 const PATH_MEMORY: Handle = 1;
-const DISPLAY: Handle = 2;
+pub const DISPLAY: Handle = 2;
 /// The shell (`libfoddi::shell`, apps' badge), right after the display
 /// when bit 63 of start argument 3 is set: ShellExecute opens documents
 /// and folders through it.
@@ -230,14 +231,21 @@ fn main() -> i32 {
     let shell = (start[3] & SHELL_FLAG != 0) as Handle;
     let net = (start[3] & NET_FLAG != 0) as Handle;
     let audio = (start[3] & AUDIO_FLAG != 0) as Handle;
-    api::procapi::adopt_std_handles(
-        start[3] & !(SHELL_FLAG | NET_FLAG | AUDIO_FLAG),
-        DISPLAY + (start[2] == 1) as Handle + shell + net + audio,
-    );
+    let control = (start[3] & control::CONTROL_FLAG != 0) as Handle;
     if let Err(e) = process::early_environment() {
         println!("winrun: {path}: out of memory ({e})");
         return 3;
     }
+    // The parent's set-up (handles it passes on, views it maps), before
+    // this process opens handles of its own (its standard pipes too), so
+    // inherited handles keep their values (ADR-0099).
+    control::gate();
+    // Standard handles the parent passed as pipes take free values after
+    // the inherited ones are in place.
+    api::procapi::adopt_std_handles(
+        start[3] & !(SHELL_FLAG | NET_FLAG | AUDIO_FLAG | control::CONTROL_FLAG),
+        DISPLAY + (start[2] == 1) as Handle + shell + net + audio + control,
+    );
     api::msvcrt::init();
     // The rest of the launch block needs the TEB (last errors) and files.
     process::get().startup = launch.startup;

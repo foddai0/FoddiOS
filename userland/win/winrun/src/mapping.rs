@@ -108,6 +108,12 @@ pub fn create(
     Ok(register(m))
 }
 
+/// A mapping over a memory object another process passed on (ADR-0099):
+/// no file, no name, never written back.
+pub fn adopt(mem: Handle, size: u64, access: Access, executable: bool) -> Arc<Mapping> {
+    register(Mapping { mem, size, access, file: None, name: None, executable, shared: None })
+}
+
 fn register(m: Mapping) -> Arc<Mapping> {
     let m = Arc::new(m);
     let s = state();

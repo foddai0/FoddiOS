@@ -33,11 +33,11 @@ exports! {
     CreateSemaphoreExA, CreateSemaphoreExW, CreateSemaphoreW, CreateThread, OpenEventA, OpenEventW,
     OpenMutexA, OpenMutexW, OpenSemaphoreA, OpenSemaphoreW,
     DeleteCriticalSection, DuplicateHandle, EnterCriticalSection, ExitThread,
-    GetExitCodeThread, GetThreadId, GetThreadPriority, InitOnceExecuteOnce,
+    GetExitCodeThread, GetHandleInformation, GetThreadId, GetThreadPriority, InitOnceExecuteOnce,
     InitializeConditionVariable, InitializeCriticalSection,
     InitializeCriticalSectionAndSpinCount, InitializeCriticalSectionEx, InitializeSRWLock,
     LeaveCriticalSection, ReleaseMutex, ReleaseSRWLockExclusive, ReleaseSRWLockShared,
-    ReleaseSemaphore, ResetEvent, ResumeThread, SetEvent, SetThreadPriority,
+    ReleaseSemaphore, ResetEvent, ResumeThread, SetEvent, SetHandleInformation, SetThreadPriority,
     SleepConditionVariableCS, SleepConditionVariableSRW, SleepEx, SwitchToThread,
     TryAcquireSRWLockExclusive, TryAcquireSRWLockShared, TryEnterCriticalSection,
     WaitForMultipleObjects, WaitForMultipleObjectsEx, WaitForSingleObject,
@@ -750,6 +750,16 @@ extern "win64" fn GetExitCodeThread(handle: u64, code_out: *mut u32) -> BOOL {
 pub(super) extern "win64" fn ResumeThread(handle: u64) -> u32 {
     match object(handle).as_deref().map(Waitable::kind) {
         Some(Kind::Thread { id, .. }) => threads::resume(*id) as u32,
+        // The main thread of a child started suspended (ADR-0099): it was
+        // suspended once.
+        Some(Kind::Process { pid, .. }) if crate::control::waiting(*pid) => {
+            if crate::control::resume(*pid) {
+                1
+            } else {
+                fail(error::INVALID_HANDLE, u32::MAX)
+            }
+        }
+        Some(Kind::Process { .. }) => 0,
         _ => fail(error::INVALID_HANDLE, u32::MAX),
     }
 }
@@ -770,21 +780,100 @@ extern "win64" fn GetThreadPriority(_handle: u64) -> i32 {
     0
 }
 
-/// Only within this process: another handle for the same object.
-extern "win64" fn DuplicateHandle(
-    _source_process: u64,
+const DUPLICATE_CLOSE_SOURCE: u32 = 1;
+const HANDLE_FLAG_INHERIT: u32 = 1;
+
+/// The Windows process id behind a handle to a child process.
+pub(super) fn child_pid(handle: u64) -> Option<u32> {
+    match files::get(handle)? {
+        Object::Waitable(w) => match *w.kind() {
+            Kind::Process { pid, .. } => Some(pid),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// Another handle for the same object: in this process (events, mutexes,
+/// semaphores, threads, processes and sections), or in a child that waits
+/// at its start (sections and files, ADR-0099).
+pub(super) fn duplicate(
+    source_process: u64,
     handle: u64,
-    _target_process: u64,
+    target_process: u64,
+    inherit: bool,
+    options: u32,
+) -> Result<u64, u32> {
+    if source_process != crate::process::CURRENT_PROCESS {
+        return Err(error::NOT_SUPPORTED);
+    }
+    let new = if target_process == crate::process::CURRENT_PROCESS {
+        if let Some(o) = object(handle) {
+            files::insert(Object::Waitable(o))
+        } else {
+            match files::get(handle) {
+                Some(Object::Mapping(m)) => {
+                    let m = m.clone();
+                    files::insert(Object::Mapping(m))
+                }
+                Some(_) => return Err(error::NOT_SUPPORTED),
+                None => return Err(error::INVALID_HANDLE),
+            }
+        }
+    } else {
+        let Some(pid) = child_pid(target_process) else { return Err(error::INVALID_HANDLE) };
+        let Some(o) = files::get(handle) else { return Err(error::INVALID_HANDLE) };
+        if !crate::control::waiting(pid) {
+            // A child that already runs takes no handles from outside.
+            return Err(error::ACCESS_DENIED);
+        }
+        crate::control::give(pid, o, None)?
+    };
+    if inherit && target_process == crate::process::CURRENT_PROCESS {
+        files::set_inheritable(new, true);
+    }
+    if options & DUPLICATE_CLOSE_SOURCE != 0 {
+        files::close(handle);
+    }
+    Ok(new)
+}
+
+extern "win64" fn DuplicateHandle(
+    source_process: u64,
+    handle: u64,
+    target_process: u64,
     out: *mut u64,
     _access: u32,
-    _inherit: BOOL,
-    _options: u32,
+    inherit: BOOL,
+    options: u32,
 ) -> BOOL {
-    let Some(o) = object(handle) else { return fail(error::INVALID_HANDLE, FALSE) };
-    let new = files::insert(Object::Waitable(o));
-    if !out.is_null() {
-        // SAFETY: the program passed room for a handle.
-        unsafe { out.write_unaligned(new) };
+    match duplicate(source_process, handle, target_process, inherit != 0, options) {
+        Ok(new) => {
+            if !out.is_null() {
+                // SAFETY: the program passed room for a handle.
+                unsafe { out.write_unaligned(new) };
+            }
+            TRUE
+        }
+        Err(e) => fail(e, FALSE),
+    }
+}
+
+extern "win64" fn GetHandleInformation(handle: u64, flags: *mut u32) -> BOOL {
+    if files::get(handle).is_none() {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    store(flags, if files::inheritable(handle) { HANDLE_FLAG_INHERIT } else { 0 });
+    TRUE
+}
+
+/// Only the inherit flag is kept; "protect from close" is accepted.
+extern "win64" fn SetHandleInformation(handle: u64, mask: u32, flags: u32) -> BOOL {
+    if files::get(handle).is_none() {
+        return fail(error::INVALID_HANDLE, FALSE);
+    }
+    if mask & HANDLE_FLAG_INHERIT != 0 {
+        files::set_inheritable(handle, flags & HANDLE_FLAG_INHERIT != 0);
     }
     TRUE
 }

@@ -272,6 +272,49 @@ pub fn insert(o: Object) -> u64 {
     HANDLE_BASE + i as u64 * 4
 }
 
+/// Puts `o` at handle `value` when that slot is free (a handle a parent
+/// passes on keeps its value, ADR-0099); false if it is taken.
+pub fn insert_at(value: u64, o: Object) -> Result<(), Object> {
+    let Some(i) = index(value) else { return Err(o) };
+    let h = &mut process::get().handles;
+    if i >= h.len() {
+        if i > 0xffff {
+            return Err(o);
+        }
+        h.resize_with(i + 1, || None);
+    }
+    if h[i].is_some() {
+        return Err(o);
+    }
+    h[i] = Some(o);
+    Ok(())
+}
+
+/// Takes the object out of a handle without closing it (it moves to
+/// another handle).
+pub fn take(handle: u64) -> Option<Object> {
+    let i = index(handle)?;
+    let o = process::get().handles.get_mut(i)?.take();
+    if o.is_some() {
+        process::get().inheritable.retain(|&h| h != handle);
+    }
+    o
+}
+
+/// Marks a handle as inherited by child processes, or not.
+pub fn set_inheritable(handle: u64, on: bool) {
+    let list = &mut process::get().inheritable;
+    list.retain(|&h| h != handle);
+    if on && get(handle).is_some() {
+        list.push(handle);
+    }
+}
+
+/// Whether child processes inherit the handle.
+pub fn inheritable(handle: u64) -> bool {
+    process::get().inheritable.contains(&handle)
+}
+
 /// Every open handle of the files table, lowest first.
 pub fn open_handles() -> alloc::vec::Vec<u64> {
     let h = &process::get().handles;
@@ -299,7 +342,11 @@ pub fn file(handle: u64) -> Option<&'static mut OpenFile> {
 pub fn close(handle: u64) -> bool {
     let Some(i) = index(handle) else { return false };
     let Some(slot) = process::get().handles.get_mut(i) else { return false };
-    match slot.take() {
+    let taken = slot.take();
+    if taken.is_some() {
+        process::get().inheritable.retain(|&h| h != handle);
+    }
+    match taken {
         Some(Object::File(f)) => {
             if let Ok(m) = mount(f.mount) {
                 m.close(f.info);

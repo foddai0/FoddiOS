@@ -175,6 +175,18 @@ extern "win64" fn SetStdHandle(which: u32, handle: u64) -> BOOL {
     TRUE
 }
 
+/// Marks `handle` inheritable when the SECURITY_ATTRIBUTES at `sec` ask
+/// for it (`bInheritHandle`), and returns it.
+pub(super) fn inheriting(sec: u64, handle: u64) -> u64 {
+    if sec != 0 && handle != 0 && handle != u64::MAX {
+        // SAFETY: the program passed a SECURITY_ATTRIBUTES (length,
+        // descriptor, then bInheritHandle at offset 16).
+        let inherit = unsafe { ((sec + 16) as *const i32).read_unaligned() };
+        crate::files::set_inheritable(handle, inherit != 0);
+    }
+    handle
+}
+
 pub(super) fn store(out: *mut u32, value: u32) {
     if !out.is_null() {
         // SAFETY: the program passed a pointer to a DWORD.
