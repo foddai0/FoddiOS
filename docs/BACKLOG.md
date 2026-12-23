@@ -199,3 +199,7 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 ## Claude service (from the legal review of the quick panel)
 - claude-d: a question about an incident or a fix that was already taken can wait up to an hour for a busy local model and then go to the next agent; check the switch "An AI agent explains problems and fixes" again before each step (what still waits in healthd is dropped when the switch goes off).
 - Settings: check on the host that the notice before saving an agent fits its card for every service in both languages (`line_count`).
+## Wi-Fi (from the legal review of steps 1 and 2, ADR-0097)
+- With the encrypted store and the first real card: say in the README ("Privacy") and on the website's privacy page where names and passwords of saved networks are kept, that they go neither to the project nor to an AI service, how to forget them, whether a backup of the `FoddiOS` folder includes them, and that nearby access points see the card's address.
+- A "home network" switch for a saved network, so that the home network map and the local firewall rules work there (today every Wi-Fi network counts as public).
+- With the MT7921 driver: a legal review of `LICENCE.mediatek` and of where the driver's facts come from.

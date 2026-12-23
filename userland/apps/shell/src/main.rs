@@ -20,7 +20,8 @@
 //! Settings), 14 = the Security Center
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
-//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT). Start argument 0: the system slot (0
+//! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = the Wi-Fi
+//! service (passed on to Settings only, ADR-0097). Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -92,6 +93,9 @@ pub const NVGPU: ipc::Handle = 18;
 /// settings (ADR-0090) and mints a badge for each Windows program and for
 /// Settings.
 pub const AUDIO: ipc::Handle = 19;
+/// The Wi-Fi service (`wifid`), passed on to Settings and to nothing else:
+/// it is told passwords.
+pub const WIFI: ipc::Handle = 20;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

@@ -50,6 +50,16 @@ release moves it under its version when `develop` is merged into `main`.
   sees only the files it makes there. Only in builds registered with the
   provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
   not yet against the real services.
+- Wi-Fi, first two steps (M38, ADR-0097): sign-in to WPA2, WPA3 and open
+  networks, checked against the standard's test vectors and against hostapd
+  in a virtual machine; Settings > Network > Wi-Fi with the networks around,
+  saved networks (kept until the restart for now) and on/off; the change
+  between cable and Wi-Fi. **There is no driver for a Wi-Fi card yet**: this
+  runs only with the stand-in card of the tests.
+- Network: when the cable has been out for more than 10 seconds and is
+  plugged in again, FoddiOS ends open connections, asks for a new address
+  unless it is set by hand, and starts the home network map again (Intel
+  and Realtek cards).
 - Virtual machines (V5): what is typed in a machine's screen window goes to
   its keyboard (an emulated PS/2 keyboard); Shut down asks a Linux guest to
   turn itself off (the ACPI power button) and Force stop asks for

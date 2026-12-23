@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models llmapi \
-                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +45,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick
+.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi
 
 all: iso
 
@@ -400,6 +400,7 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/soundtest.iso soundtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/wifitest.iso wifitest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/winappstest.iso winappstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
@@ -940,6 +941,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
 	@$(MAKE) --no-print-directory test-nics
+	@$(MAKE) --no-print-directory test-wifi
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
 	@$(MAKE) --no-print-directory test-foddifs
@@ -2226,6 +2228,34 @@ test-vmx:
 	  "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
 	  "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
 	  "vm1: guest: ping 10.0.2.15: reply" "vm5: guest: ping 10.0.2.2: no ARP reply"
+# Wi-Fi with a stand-in card and three access points (ADR-0097): QEMU has
+# no Wi-Fi card. wifi-check joins WPA2, WPA3 and open networks, opens a
+# page over each and pulls the cable in and out; then the same is done by
+# hand in Settings. The log must show no network name and no password.
+WIFI_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:welcome:_ready until:wifi-check:_done wait:1 \
+  app:settings until:settings:_ready wait:0.5 \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 dump:build/screen-wifi-network-$$fw.ppm \
+  move:-2000,-2000 move:710,282 press release until:settings:_page_wifi wait:3 \
+  move:-2000,-2000 move:700,307 press release wait:0.3 w r o n g spc o n e dump:build/screen-wifi-password-$$fw.ppm \
+  ret until:settings:_wifi:_Join_ok until:wifid:_not_joined:_the_password_is_not_accepted wait:1 dump:build/screen-wifi-wrong-$$fw.ppm \
+  move:-2000,-2000 move:700,387 press release wait:0.3 \
+  move:-2000,-2000 move:883,654 press release until:wifid:_connected_with_open wait:4 dump:build/screen-wifi-joined-$$fw.ppm
+
+test-wifi: $(DISK)
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-wifi-$$fw.img; mmd -i build/disk-wifi-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  echo on | mcopy -o -i build/disk-wifi-$$fw.img - ::/FoddiOS/network-discovery; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-wifi-$$fw.img QEMU_IDLE_TIMEOUT=60 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(WIFI_SCRIPT)" \
+	  tools/qemu-test.sh build/test/wifitest.iso $$fw timeout \
+	    "wifi-check: 3 networks listed" "wifi-check: wrong passwords refused, WPA2 and WPA3" \
+	    "wifi-check: joined with open, page opened" "wifi-check: joined with WPA2, page opened" \
+	    "wifi-check: joined with WPA3, page opened" "wifi-check: back by itself after a disconnection" \
+	    "wifi-check: moved to the other saved network" "wifi-check: cable in and out, a page over each" \
+	    "wifi-check: leave, off, on and forget ok" "wifi-check: done" "settings: page wifi" "settings: wifi: Join ok" || exit 1; \
+	  if grep -a "wifi-check: FAILED\|Sim-Net\|Sim-Pass" build/test/wifitest-$$fw.log; then \
+	    echo "FAIL: the Wi-Fi test failed, or the log shows a network name or a password"; exit 1; fi; \
+	done
 
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
