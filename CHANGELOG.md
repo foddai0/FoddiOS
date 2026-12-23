@@ -115,6 +115,9 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The crash test's boots may last up to six minutes, so that eventd has
+  time to save its errors on a slow emulated disk; they still end as soon
+  as every expected line is there.
 - eventd says when an error reached the journal on the disk, and the crash
   test waits for that before it stops the machine: on a slow disk the test
   could stop it before the write. The crash test's journal checks now say
