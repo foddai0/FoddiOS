@@ -17,6 +17,12 @@ that interaction was made the same day (outside the repository, with
 sample data): a talk button in the taskbar, a small listening bubble above
 the taskbar, a side panel that moves the open window out of its way, a
 spoken plan with a "yes" by voice, and the files moving into folders.
+Valerio liked it and asked for more on the same day: the whole
+conversation hands-free (no clicks, not even to confirm), and four kinds
+of request to show and then build: tidy the files of the open folder,
+play my favourite playlist, read my mail and add the appointments in it
+to the calendar, and scan the computer for threats and find out why it is
+slow (programs working in the background) and fix it.
 
 Facts that shape the decision (checked on 2026-12-23):
 - The Claude API takes text and images and returns text. Audio input is
@@ -100,26 +106,50 @@ Facts that shape the decision (checked on 2026-12-23):
     music panel is open at a time.
   - *Chat* and *full screen*, as today. The keyboard button in the bubble
     and in the side panel switches to typing at any moment.
+- **A conversation, not one command.** After an answer to a spoken
+  request the assistant keeps listening for about eight seconds without
+  the wake word, so the user simply goes on talking ("now play my
+  playlist"); a confirmation question keeps listening until it is
+  answered. The bubble and the side panel say so ("Go ahead, I'm
+  listening"), and the red sign stays on.
+- **What it can be asked first.** The agent's existing tools, reached by
+  voice: files (list, tidy into folders, move, open Files), music (play a
+  playlist in the music player of ADR-0095's taskbar; streaming services
+  only where their terms allow control by an assistant), mail and calendar
+  (read new mail, propose the appointments found, add them), health and
+  security (the scan of ADR-0061 and the Security Center, the programs and
+  background jobs that use the processor, pausing a background job until
+  a time). Each one is a typed action of the agent, with its own entry in
+  the activity log.
 - **Spoken answers.** The agent's text is spoken sentence by sentence as
   it streams, and is always shown too. Speech stops at once when the user
   clicks, presses Escape or starts talking. While FoddiOS speaks, the
   wake word is not listened for (the system would hear itself) until echo
   cancellation exists.
 - **Confirmations by voice.** The agent's rules do not change
-  (ADR-0012, ADR-0100). A plan that only moves, copies or creates
-  (tidying a folder) may be accepted by voice ("sì", "vai", "ok"), and
-  undone afterwards. Deleting, replacing, anything security relevant, and
-  anything that ADR-0100 asks to confirm needs a click or the keyboard:
-  a voice in the room may not be the user's (a television, a visitor).
-  Transcripts carry the origin "voice" in the activity log.
+  (ADR-0012, ADR-0100): what needs a confirmation still needs one. What
+  changes is how it may be given. A plan that can be undone and only
+  moves, copies, creates or pauses (tidying a folder, adding calendar
+  events found in mail, pausing a background job until tonight) may be
+  accepted by voice ("sì", "vai", "ok"); the card names where the plan
+  comes from (for example "from 2 mails") and offers Undo afterwards.
+  Deleting, replacing, sending anything on the user's behalf (a mail, a
+  message), payments, and security changes (turning protection off,
+  allowing a program) need a click or the keyboard: a voice in the room
+  may not be the user's (a television, a visitor). Transcripts carry the
+  origin "voice" in the activity log.
 - **The answers are short by design.** When a request came by voice,
   the agent is asked for one or two spoken sentences; details go in the
   panel.
 
 ## Steps
-1. **The panel and push-to-talk.** The side size of the panel with the
-   window moved aside, the bubble, the Foddi button, `voiced` with capture
-   and the speech-to-text engine (base model), typed fallback. Test:
+1. **The speech engine and the panel.** Done first: `libc/speech`, the
+   log-mel front end and the encoder-decoder, checked against an
+   independent reference on tiny random models (`tools/speech/mktiny.py`).
+   Then the side size of the panel with the window moved aside, the
+   bubble, the Foddi button, `voiced` with capture and the engine (base
+   model), the converter from the published weights to GGUF, typed
+   fallback. Test:
    in test mode `voiced` reads a recorded WAV of "apri File" from the
    initrd instead of the microphone; Files must open, and the host checks
    the transcript against the reference implementation's tokens.
