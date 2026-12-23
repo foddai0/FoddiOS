@@ -22,6 +22,11 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Thread dump for hangs: on an NMI (QEMU's monitor command `nmi`) the kernel
+  prints every thread with what it waits for (a call names the endpoint and
+  the server thread that has it) and where it is in its program. The boot
+  tests ask for it when a line they wait for does not come, so a hang in a
+  test log names the stuck call.
 - Voice service (ADR-0109): `voiced` listens for one sentence through the
   microphone permission, lowers the music meanwhile, finds the end of the
   sentence from the silence after it and turns it into text on the
@@ -407,6 +412,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Two backups made in the same second, or around a small clock correction,
   keep their order. Before, the newer one could be listed as the older, and
   a plan that keeps only the last backups could delete it.
+- A click on the Start menu (or another glass panel of the desktop) could
+  go to the desktop or the window behind it when it came while the shell was
+  drawing the panel again, for example right after the pointer moved over
+  it; on a slow or busy computer this happened often enough that the menu
+  seemed frozen. Glass panels now always take the clicks on them.
 - When the assistant brought a window to the front that was already in front,
   the desktop hid it instead.
 - The Start menu fits the screen again: with Mail and Calendar in it, its top

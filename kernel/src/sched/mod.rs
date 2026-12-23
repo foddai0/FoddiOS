@@ -55,6 +55,26 @@ pub enum State {
     Dead,
 }
 
+/// What a blocked thread waits for, kept for the thread dump of
+/// [`crate::diag`]. Set just before the thread blocks; only meaningful
+/// while its state is [`State::Blocked`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Wait {
+    /// Not recorded (a kernel thread's own wait).
+    Unknown,
+    /// A reply to a call on the endpoint with this id; then the last
+    /// thread that received on that endpoint (0: none yet), the server
+    /// the call is for.
+    Call(u64, ThreadId),
+    /// The next call on the endpoint with this id (or its bound
+    /// notification).
+    Recv(u64),
+    /// A signal on the notification with this id.
+    Notification(u64),
+    /// A futex at this user address.
+    Futex(u64),
+}
+
 pub type ThreadId = u64;
 
 struct Thread {
@@ -83,6 +103,8 @@ struct Thread {
     /// The process is ending: the thread exits instead of returning to
     /// user mode.
     killed: bool,
+    /// What the thread waits for while blocked (diagnostics only).
+    wait: Wait,
 }
 
 /// CPU time of the idle thread and of the other kernel threads, in
@@ -182,6 +204,7 @@ pub fn init() {
         fault_handler: 0,
         deadline: None,
         killed: false,
+        wait: Wait::Unknown,
     });
     without_interrupts(|| {
         let mut threads = Vec::with_capacity(16);
@@ -277,6 +300,7 @@ where
             fault_handler,
             deadline: None,
             killed,
+            wait: Wait::Unknown,
         }));
         sched.reserve_queues();
         sched.make_ready(id);
@@ -373,6 +397,17 @@ pub fn join(id: ThreadId) {
         }
         sleep_ms(10);
     }
+}
+
+/// Records what the running thread is about to wait for (see [`Wait`]).
+/// Call it right before [`prepare_block`] or [`prepare_block_until`].
+pub fn note_wait(wait: Wait) {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return };
+        let current = sched.current;
+        sched.thread_mut(current).wait = wait;
+    })
 }
 
 /// Marks the current thread as blocked. The caller must then release its
@@ -761,6 +796,58 @@ pub fn schedule() {
         // thread); `new_rsp` was saved by a previous switch or `init_stack`.
         unsafe { switch_context(switch.0, switch.1) };
     });
+}
+
+/// One thread as the thread dump of [`crate::diag`] shows it.
+pub struct DumpEntry {
+    pub id: ThreadId,
+    pub name: &'static str,
+    pub pid: Option<Pid>,
+    pub process: Option<alloc::string::String>,
+    pub state: State,
+    pub wait: Wait,
+    pub killed: bool,
+    /// Page-table root, to read the thread's user stack.
+    pub root: u64,
+    /// Top of the kernel stack (where the user registers were saved on
+    /// entry to the kernel), if the thread has its own.
+    pub stack_top: Option<u64>,
+}
+
+/// Every thread, for the thread dump. Allocates, so it must not run in an
+/// interrupt handler.
+pub fn dump_entries() -> Vec<DumpEntry> {
+    // Only plain data is copied under the lock; the names are cloned after.
+    let raw: Vec<(DumpEntry, Option<Arc<Process>>)> = without_interrupts(|| {
+        let guard = SCHED.lock();
+        let Some(sched) = guard.as_ref() else { return Vec::new() };
+        sched
+            .threads
+            .iter()
+            .map(|t| {
+                (
+                    DumpEntry {
+                        id: t.id,
+                        name: t.name,
+                        pid: t.process.as_ref().map(|p| p.pid),
+                        process: None,
+                        state: t.state,
+                        wait: t.wait,
+                        killed: t.killed,
+                        root: t.root(),
+                        stack_top: t.stack.as_ref().map(|s| s.top()),
+                    },
+                    t.process.clone(),
+                )
+            })
+            .collect()
+    });
+    raw.into_iter()
+        .map(|(mut e, p)| {
+            e.process = p.map(|p| p.name.clone());
+            e
+        })
+        .collect()
 }
 
 /// Information about one thread, for diagnostics (the future `ps`).

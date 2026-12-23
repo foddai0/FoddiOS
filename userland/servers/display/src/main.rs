@@ -1337,8 +1337,17 @@ impl Server {
             if !s.frame().contains(x, y) {
                 continue;
             }
-            if s.alpha && s.rect.contains(x, y) && s.pixel(x, y) >> 24 == 0 {
-                // Fully transparent: clicks go to what is below.
+            // Fully transparent: clicks go to what is below. Not on a glass
+            // pane, which is solid wherever its program has drawn it so
+            // far: a program repaints its pane in place (the shell clears
+            // the Start menu and draws it again when the pointer moves over
+            // it), and a click that came in the middle of that would fall
+            // through to the window or the desktop below.
+            if s.alpha
+                && s.rect.contains(x, y)
+                && s.pixel(x, y) >> 24 == 0
+                && !s.glass_rect().is_some_and(|g| g.contains(x, y))
+            {
                 continue;
             }
             if s.rect.contains(x, y) {

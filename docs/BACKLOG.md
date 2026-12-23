@@ -264,3 +264,7 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - `test-release`: check that a release image never prints "voiced: test mode" even with `FoddiOS/llm-test/voice-test` on the disk.
 - When the shell registers voiced's audiod badge 5 for the microphone permission: voiced listens only for clients the shell granted it to (first only the Claude app), and the permission prompt names the app on whose behalf voiced listens, so one permission does not silently cover every app (ADR-0090).
 - Least privilege: give voiced read-only vfs access limited to `FoddiOS/models` (and `FoddiOS/llm-test` in test images) once vfs offers narrower badges.
+
+## Desktop redraws (from the hunt for the desktop freeze, 2026-12-23)
+- The shell clears the whole Start menu and draws it again for every hover change (and the taskbar likewise), which takes seconds on an emulated machine under load; meanwhile other programs' updates show the half-drawn panel. Redraw only the rows whose state changed, or draw into a scratch buffer and copy it at once. Since the fix, the display server no longer lets clicks on a glass panel fall through while it is redrawn.
+- NMI: tell a hardware error NMI (system control port 0x61, bits 6-7: I/O check, SERR/parity) from a thread dump request, and report it (`[kernel] NMI: hardware error reported`) instead of only dumping (legal review of the thread dump, 2026-12-23).
