@@ -237,7 +237,9 @@ replay_from = None
 for i, action in enumerate(actions):
     if action.startswith("log:"):
         log_path = action[4:]
-        seen = os.path.getsize(log_path) if os.path.exists(log_path) else 0
+        # Counted as `wait_for` reads it, without the terminal codes (a
+        # UEFI firmware writes many).
+        seen = len(read_log()) if os.path.exists(log_path) else 0
         replay_from = None
         continue
     if action.startswith("seen:"):
