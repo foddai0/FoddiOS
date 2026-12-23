@@ -908,7 +908,8 @@ impl Stack {
     pub fn port_reserved(&self, badge: u64, kind: Proto, port: u16) -> bool {
         proto::is_app(badge)
             && (port < 1024
-                || (kind == Proto::Tcp && port == proto::MODELS_API_PORT)
+                || (kind == Proto::Tcp
+                    && [proto::MODELS_API_PORT, proto::MCP_PORT].contains(&port))
                 || self
                     .fw
                     .rules()

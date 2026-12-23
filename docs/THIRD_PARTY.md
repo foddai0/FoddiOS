@@ -20,6 +20,8 @@ FoddiOS code is written from scratch. The following third-party components are u
 
 The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the ggml weight formats defined by the ggml/llama.cpp project (MIT). It contains no code from that project.
 
+`libc/mcp` (ADR-0101) implements the Model Context Protocol from its public specification (Apache-2.0). It contains no code from that project.
+
 ### Test guest built at build time (not stored in the repository or the images)
 
 | Component | Used for | License |
@@ -75,6 +77,9 @@ Google Drive is a trademark of Google LLC. OneDrive is a trademark of the
 Microsoft group of companies; FoddiOS is not affiliated with or endorsed by
 them either. Other names are trademarks of their
 owners and are used only to describe compatibility.
+Model Context Protocol (MCP) is a project of LF Projects, LLC; FoddiOS
+implements its public specification and is not affiliated with, endorsed or
+certified by it.
 
 Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
 Apple and iCloud are trademarks of Apple Inc. Google Calendar and Gmail are

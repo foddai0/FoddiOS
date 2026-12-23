@@ -79,6 +79,8 @@ pub struct Page {
     pub items: Vec<Item>,
     /// The `href` of each link, as written in the page.
     pub links: Vec<String>,
+    /// The `<a>` element of each link.
+    pub link_nodes: Vec<u32>,
     pub areas: Vec<LinkArea>,
     /// Where the form controls are.
     pub controls: Vec<ControlArea>,
@@ -93,6 +95,15 @@ pub struct Page {
 }
 
 impl Page {
+    /// The `<a>` element of the link under the point, if any.
+    pub fn link_node_at(&self, x: i32, y: i32) -> Option<usize> {
+        self.areas
+            .iter()
+            .find(|a| x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h)
+            .and_then(|a| self.link_nodes.get(a.link as usize))
+            .map(|&n| n as usize)
+    }
+
     /// The link under the point, if any.
     pub fn link_at(&self, x: i32, y: i32) -> Option<&str> {
         self.areas
@@ -514,6 +525,7 @@ impl Layouter<'_> {
         {
             self.link = Some(self.page.links.len() as u32);
             self.page.links.push(String::from(href));
+            self.page.link_nodes.push(n as u32);
         }
         match e.name.as_str() {
             "br" => {

@@ -168,6 +168,17 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - Windows exception contexts (`CONTEXT`, `RtlCaptureContext`) carry the SSE registers only, not the upper halves of the AVX ones.
 - Run one chat, one diagnosis, one optimization and one security review (batch) with a real Claude key: all of them have run only against the stand-in.
 
+## Follow-ups for A15 and A16 (ADR-0100, ADR-0101)
+
+- A15b: one question for all the changes of a round (a list with a box for each), so sorting many files by content does not take a click per file.
+- A15d (first of this list, since other AI programs write there too): a size or age limit for `FoddiOS/claude-activity.log`, like the journal's 14 days, and a button that empties it.
+- A15e: when a question appears, the window that asks comes to the front, so another window (one the agent just opened, say) cannot cover part of it.
+- A16a (ADR-0101): change the folders and permissions of a program already allowed, without a new key.
+- A16b: a date after which a program's key stops working, and the last time it was used, in Settings.
+- A16d: show the text another AI program wants to write before it is allowed.
+- A16c: clear the clipboard by itself a minute after a key was copied from Settings.
+- A15c: a web search needs no answer today, but its words leave the computer, and after a file was read they could carry some of its text; show the search in the chat, and ask before one that follows a file.
+
 ## Waiting on Valerio (do not block on these)
 
 - Update server domain and the release signing key's place (D1).
@@ -222,3 +233,9 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - M37h: clusters over 64 KiB, once a published description of their encoding is found.
 - M37i: winrun, the shell (Windows programs in the Start menu) and `nfsd` (mounted paths) still log names and paths that are on another disk; Files leaves them out.
 - M37j: boot test: remove the NFS share of a Windows folder and check that its old handle is refused.
+## Browser JavaScript (from the legal review of D10)
+- Page console (D10): before logs are kept on disk or included in diagnoses or Claude reports, keep `browser: console` lines out of them, or log only their count and level unless a developer setting is on.
+- `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).
+
+## Music player (A9)
+- Spotify is a later nice-to-have, not planned now. Notes from its developer policy, read on 2026-12-23, version effective 2027-01-07, https://developer.spotify.com/policy (check again before starting): an app that streams may not be used commercially and may stream only to Premium subscribers, may not be controlled by voice or by an AI assistant, and may not feed its content to an AI model. So the assistant and the voice commands must stay away from it unless Spotify agrees.

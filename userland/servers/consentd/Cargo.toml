@@ -1,0 +1,9 @@
+[package]
+name = "consentd"
+version = "0.1.0"
+edition = "2024"
+description = "Puts a service's question to the user on the desktop and keeps the answer"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }

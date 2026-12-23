@@ -93,6 +93,7 @@ dependencies = [
 name = "claude"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-gfx",
  "foddi-locale",
  "foddi-qr",
@@ -111,7 +112,15 @@ dependencies = [
  "foddi-json",
  "foddi-lan",
  "foddi-locale",
+ "foddi-mcp",
  "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
+name = "consentd"
+version = "0.1.0"
+dependencies = [
  "libfoddi",
 ]
 
@@ -192,6 +201,7 @@ name = "foddi-agents"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-json",
 ]
 
 [[package]]
@@ -289,6 +299,13 @@ name = "foddi-image"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-js"
+version = "0.1.0"
+dependencies = [
+ "foddi-math",
+]
+
+[[package]]
 name = "foddi-json"
 version = "0.1.0"
 
@@ -321,6 +338,14 @@ dependencies = [
 [[package]]
 name = "foddi-math"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-mcp"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-json",
+]
 
 [[package]]
 name = "foddi-netfilter"
@@ -416,6 +441,9 @@ dependencies = [
 [[package]]
 name = "foddi-web"
 version = "0.1.0"
+dependencies = [
+ "foddi-js",
+]
 
 [[package]]
 name = "foddi-wifi"
@@ -530,6 +558,17 @@ dependencies = [
  "foddi-online",
  "foddi-qr",
  "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
+name = "mcpd"
+version = "0.1.0"
+dependencies = [
+ "foddi-chatapi",
+ "foddi-http",
+ "foddi-json",
+ "foddi-mcp",
  "libfoddi",
 ]
 
@@ -665,6 +704,7 @@ dependencies = [
  "foddi-lan",
  "foddi-locale",
  "foddi-math",
+ "foddi-mcp",
  "foddi-nvgpu",
  "foddi-qr",
  "foddi-scan",
@@ -731,6 +771,7 @@ dependencies = [
 name = "terminal"
 version = "0.1.0"
 dependencies = [
+ "foddi-agents",
  "foddi-gfx",
  "foddi-locale",
  "libfoddi",
