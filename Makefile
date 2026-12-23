@@ -2923,6 +2923,11 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
 ACCOUNT3_SCRIPT = wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:the_key_of_the_encrypted_files_is_damaged \
   wait:1 dump@0:build/screen-account-damaged.ppm move:-3000,-2000 move:924,606 press release wait:2
+# On a copy without the files' key: the switch must not make a new one.
+ACCOUNT4_SCRIPT = wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
+  move:-3000,-2000 move:924,606 press release until:settings:_accounts:_the_key_of_the_encrypted_files_is_damaged_or_missing \
+  wait:1 dump@0:build/screen-account-lost.ppm
 ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API seen:securityd:_encrypted_files_wait wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
   until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
   seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
@@ -2976,11 +2981,20 @@ test-accounts: $(DISK)
 	  tools/qemu-test.sh build/test/account3.iso bios timeout "authd: password accepted" "authd: the key of the encrypted files does not open" \
 	    "settings: accounts: the key of the encrypted files is damaged" || exit 1; \
 	mtype -i build/disk-account-damaged.img ::/FoddiOS/files-key | cmp - build/account-bad-key || { echo "the damaged key was written over"; exit 1; }; \
+	cp build/disk-account.img build/disk-account-lost.img; \
+	for f in files-key files-key.copy; do mdel -i build/disk-account-lost.img ::/FoddiOS/$$f || exit 1; done; \
+	cp build/test/account1.iso build/test/account4.iso; \
+	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=2 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account-lost.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT4_SCRIPT)" \
+	  tools/qemu-test.sh build/test/account4.iso bios timeout "authd: password accepted" "authd: there are encrypted files and their key is missing" \
+	    "settings: accounts: the key of the encrypted files is damaged or missing" || exit 1; \
+	if mdir -i build/disk-account-lost.img ::/FoddiOS/files-key >/dev/null 2>&1; then echo "a new key was made for files that need the lost one"; exit 1; fi; \
 	mtype -i build/disk-account.img ::/FoddiOS/backup/passphrase | head -c 4 | grep -qx FBS1 || { echo "the backup passphrase is not sealed"; exit 1; }; \
 	if mdir -i build/disk-account.img ::/FoddiOS/backup/device-key >/dev/null 2>&1; then echo "backupd keeps a key of its own"; exit 1; fi; \
-	mtype -i build/disk-account.img ::/FoddiOS/backup/plan | sed -e 's/^schedule .*/schedule hourly 1/' -e 's|^source .*|source /disk/docs|' > build/account-plan; \
+	mtype -i build/disk-account.img ::/FoddiOS/backup/plan | sed -e 's/^schedule .*/schedule hourly 1/' -e 's|^source .*|source /disk/docs\nsource /disk/FoddiOS/kept|' > build/account-plan; \
 	grep -qx "source /disk/docs" build/account-plan && grep -qx "schedule hourly 1" build/account-plan || exit 1; \
 	mcopy -o -i build/disk-account.img build/account-plan ::/FoddiOS/backup/plan; \
+	mmd -i build/disk-account.img ::/FoddiOS/kept && echo system | mcopy -i build/disk-account.img - ::/FoddiOS/kept/data.txt || exit 1; \
 	python3 tools/fat-shorten.py build/disk-account.img "LETTER  TXT" 69 68 || exit 1; \
 	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT2_SCRIPT)" \
@@ -2995,6 +3009,8 @@ test-accounts: $(DISK)
 	  mtype -i build/disk-account.img "::/Users/Valerio/$$note" | cmp - build/account-note.txt || { echo "$$note did not come back"; exit 1; }; \
 	done; \
 	mdir -b -/ -i build/disk-account.img "::/Users/Valerio/Restored backups" | grep -v "/$$" | grep -q . || { echo "nothing was restored into the user's folder"; exit 1; }; \
+	if mdir -b -/ -i build/disk-account.img "::/Users/Valerio/Restored backups" | grep -q data.txt; then echo "the system's data was restored into the user's folder"; exit 1; fi; \
+	mdir -b -/ -i build/disk-account.img ::/FoddiOS/restored | grep -q "/kept/data.txt" || { echo "the system's data was not restored"; exit 1; }; \
 	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
 

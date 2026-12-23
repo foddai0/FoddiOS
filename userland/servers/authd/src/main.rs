@@ -209,7 +209,7 @@ struct Authd {
     watchers: Vec<(u64, Handle, u64)>,
     /// The user's files are encrypted.
     files_on: bool,
-    /// Their key is there and does not open.
+    /// Their key does not open, or it is gone while there are such files.
     files_damaged: bool,
 }
 
@@ -275,12 +275,32 @@ impl Authd {
         Ok(())
     }
 
+    fn any_encrypted(&self) -> Result<bool, i64> {
+        let mut msg = Message::new(fs::FS_ANY_ENCRYPTED);
+        ipc::call(FAT, &mut msg).and_then(|()| fs::check(&msg))?;
+        Ok(msg.data[0] == 1)
+    }
+
     /// The user turns the encryption of files on or off.
     fn encrypt_files(&mut self, on: bool) -> Result<(), i64> {
         if on && !self.vault.has_password() {
             return Err(ENOENT);
         }
         let mut device = self.vault.key().map_err(errno)?;
+        let first = matches!(files::load(&mut self.vault.files, &device), Ok(None));
+        // A new key would hide that the one of these files is lost, and
+        // changing them back with it would destroy them.
+        if first {
+            let lost = self.any_encrypted();
+            if !matches!(lost, Ok(false)) {
+                wipe(&mut device);
+            }
+            if lost? {
+                self.files_damaged = true;
+                println!("authd: there are encrypted files and their key is missing");
+                return Err(EACCES);
+            }
+        }
         let key = files::switch(&mut self.vault.files, &device, on);
         wipe(&mut device);
         self.hand_over(&key.map_err(errno)?)?;

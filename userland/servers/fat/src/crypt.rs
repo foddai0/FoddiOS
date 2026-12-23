@@ -37,6 +37,16 @@ pub fn inside(path: &[u8]) -> bool {
     parts.next().is_some_and(|p| p.eq_ignore_ascii_case(FOLDER)) && parts.next().is_some()
 }
 
+/// Whether any file on the volume is encrypted.
+pub fn any(vol: &mut Volume) -> Result<bool, i64> {
+    let (root, mut found) = (vol.root_cluster, false);
+    maint::each_file(vol, root, &mut |node: &Node| {
+        found = node.encrypted;
+        !found
+    })?;
+    Ok(found)
+}
+
 /// The cipher for the key that `authd` sent.
 pub fn cipher(key: &[u8; 32]) -> Option<xts::Xts> {
     let (mut prk, mut both) = ([0u8; 32], [0u8; xts::KEY]);

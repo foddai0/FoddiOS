@@ -23,6 +23,12 @@ password is known only after the shell runs, while many services read
   calendars in `Calendars` and restored files in `Restored backups`, which
   no backup takes in. Files that an older version put into folders of these
   names at the root of the disk stay there.
+- A restore of a whole backup puts what was in the system's own folder
+  (`FoddiOS/`: calendars, mail account names, logs) into `FoddiOS/restored`,
+  not into the user's folder: there the assistant, other AI programs and
+  network shares could read the copies, which they cannot do with the
+  originals. These copies are not encrypted, like the originals, and no
+  backup takes them in.
 - A bit in the file's own directory entry says that it is encrypted (`0x40`
   of byte 12, which FAT reserves; Windows uses other bits of that byte). It
   follows the file when it is renamed or moved.
@@ -48,8 +54,11 @@ password is known only after the shell runs, while many services read
   is made while there is one. Host tests cut the power at every write. When
   a key file is there but neither copy opens, Settings says that files still
   encrypted have to come from a backup, the switch does nothing and new files
-  are not encrypted. When both copies are missing, FoddiOS cannot tell this
-  from encryption never turned on: the switch shows off.
+  are not encrypted. When both copies are missing, the switch first shows
+  off, as if encryption had never been turned on. Turning it on makes `authd`
+  ask `fat` whether any file on the volume is encrypted; if so no new key is
+  made and Settings says that the key is missing. A new key would hide the
+  loss, and changing the files back with it would destroy them.
 
 ### Changing the files
 - Files that exist are changed in the background, one at a time, in steps of

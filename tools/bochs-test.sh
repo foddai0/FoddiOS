@@ -29,7 +29,7 @@ display_library: nogui
 romimage: file=$BOCHS/BIOS-bochs-latest
 vgaromimage: file=$BOCHS/VGABIOS-lgpl-latest.bin
 cpu: model=${BOCHS_CPU:-corei7_haswell_4770}, count=1, ips=200000000, reset_on_triple_fault=0
-memory: guest=512, host=512
+memory: guest=768, host=768
 pci: enabled=1, chipset=i440fx, slot1=e1000
 e1000: enabled=1, mac=52:54:00:12:34:56, ethmod=slirp
 ata0: enabled=1, ioaddr1=0x1f0, ioaddr2=0x3f0, irq=14

@@ -115,7 +115,7 @@ impl Page {
             auth::Status::default()
         });
         if self.status.files_damaged {
-            println!("settings: accounts: the key of the encrypted files is damaged");
+            println!("settings: accounts: the key of the encrypted files is damaged or missing");
         }
         self.focus = self.first();
         self.read_files();
@@ -412,6 +412,10 @@ impl Settings<'_> {
                 let typed = p.focus;
                 p.read_status();
                 p.focus = typed;
+                if p.status.files_damaged {
+                    // The card says what is wrong.
+                    p.note = None;
+                }
             }
             Action::Save => {
                 let [_, new, again] = &p.fields;
