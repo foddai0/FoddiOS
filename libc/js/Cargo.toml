@@ -1,0 +1,9 @@
+[package]
+name = "foddi-js"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS JavaScript engine: an ECMAScript parser, bytecode compiler and interpreter (no JIT)"
+publish = false
+
+[dependencies]
+foddi-math = { path = "../math" }

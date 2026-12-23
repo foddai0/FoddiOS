@@ -69,6 +69,14 @@ pub struct Account {
     pub error: Option<foddi_calendar::Error>,
 }
 
+impl Account {
+    /// What the account's password, token or private address is for: kept
+    /// with it, so that nobody who changes the file gets it sent elsewhere.
+    pub fn target(&self) -> String {
+        alloc::format!("{}|{}|{}", self.kind.code(), clean(&self.address), clean(&self.user))
+    }
+}
+
 pub struct Cal {
     pub id: u32,
     /// 0: on this computer.

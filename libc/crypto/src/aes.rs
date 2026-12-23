@@ -117,6 +117,11 @@ impl Aes {
         Aes { round_keys, rounds }
     }
 
+    /// Round key `r`, for [`crate::xts`].
+    pub(crate) fn round_key(&self, r: usize) -> [u8; 16] {
+        self.round_keys[r].to_le_bytes()
+    }
+
     /// Encrypts one block in place.
     pub fn encrypt_block(&self, block: &mut [u8; 16]) {
         let mut s = u128::from_le_bytes(*block) ^ self.round_keys[0];

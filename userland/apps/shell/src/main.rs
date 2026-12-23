@@ -21,7 +21,10 @@
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
 //! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `authd` (the password,
-//! ADR-0096), 21 = the Wi-Fi service (passed on to Settings only, ADR-0097).
+//! ADR-0096), 21 = the Wi-Fi service (passed on to Settings only, ADR-0097),
+//! 22 = `claude-d` and 23 = the shell itself with the badges of Mail (passed on
+//! to Mail), 24 = `consentd` (passed on to nobody, ADR-0101),
+//! 25 = the music service (ADR-0110).
 //! Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
@@ -35,10 +38,12 @@
 #![no_main]
 
 mod calendar;
+mod consent_card;
 mod desktop;
 mod health_card;
 mod input;
 mod lock;
+mod music;
 mod notify;
 mod profile;
 mod quick;
@@ -104,6 +109,14 @@ pub const WIFI: ipc::Handle = 21;
 /// claude-d and the shell itself with Mail's badges, passed on to Mail.
 pub const CLAUDE_MAIL: ipc::Handle = 22;
 pub const SHELL_MAIL: ipc::Handle = 23;
+/// Questions about other AI programs (`consentd`): kept here, so that no
+/// app can answer them.
+pub const CONSENT: ipc::Handle = 24;
+/// The container service (`containersd`), unbadged: the shell mints a
+/// badge for each Terminal (ADR-0056).
+pub const CONTAINERS: ipc::Handle = 25;
+/// The music service (`musicd`): the player next to the taskbar.
+pub const MUSIC: ipc::Handle = 26;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -128,13 +141,24 @@ pub const POWER_BUTTON: u64 = 1 << 6;
 pub const SOUND: u64 = 1 << 16;
 /// The sound settings are saved a moment after they changed.
 pub const TIMER_SOUND: u64 = 1 << 17;
+/// consentd signals it when the open question changes.
+pub const CONSENT_CHANGED: u64 = 1 << 62;
+/// The question card may be answered now.
+pub const CONSENT_READY: u64 = 1 << 61;
 /// One bit per running app (`desktop::MAX_RUNNING`, 8), from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
 /// The next frame of the quick panel's opening (above the running apps
 /// and the two bits of the sound control).
 pub const TIMER_QUICK: u64 = 1 << 18;
+/// musicd signals it when another song plays, or the songs change.
+pub const MUSIC_CHANGED: u64 = 1 << 19;
+/// The next frame of the music player.
+pub const TIMER_MUSIC: u64 = 1 << 20;
 
 fn main() -> i32 {
+    // Nobody is signed in yet, also when the shell starts again after a
+    // fault: until the desktop is there no other AI program gets anything.
+    let _ = libfoddi::consent::locked(CONSENT, true);
     let mut display = match Display::connect(DISPLAY) {
         Ok(d) => d,
         Err(e) => {

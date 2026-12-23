@@ -8,7 +8,8 @@
 //! (bootloader and system slots, served as `/system`). Short
 //! (8.3) and long (VFAT) names are supported; lookups ignore case. Files
 //! and directories can be created, written, shortened, renamed, moved and
-//! removed; every change is written to the disk at once.
+//! removed; every change is written to the disk at once. The files in
+//! `Users/` can be encrypted (`crypt.rs`, ADR-0112).
 //!
 //! Capabilities: 0 = the fat endpoint (receive), 1 = the block endpoint.
 //! Start argument 0: 0 the data volume (`/disk`), 1 the boot partition
@@ -19,20 +20,25 @@
 #![no_std]
 #![no_main]
 
+extern crate alloc;
+
+mod crypt;
 mod dir;
 mod maint;
 mod volume;
 
 use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use crypt::Converter;
 use dir::Node;
 use libfoddi::fs::{self, BUF_SIZE, Clients};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::openfiles::OpenFiles;
 use libfoddi::println;
-use libfoddi::syscall::{EAGAIN, EBUSY, EINVAL, EISDIR, ENODEV, ENOTDIR};
+use libfoddi::syscall::{EACCES, EAGAIN, EBUSY, EINVAL, EISDIR, ENODEV, ENOTDIR, EPERM};
 use volume::{Disk, Volume, Which};
 
 libfoddi::entry!(main);
+libfoddi::heap!();
 
 const ENDPOINT: Handle = 0;
 const BLOCK: Handle = 1;
@@ -58,6 +64,9 @@ pub fn cluster_buf() -> &'static mut [u8; BUF_SIZE] {
     unsafe { &mut *core::ptr::addr_of_mut!(CLUSTER) }
 }
 
+/// How long to wait between two steps of the work on encrypted files, so
+/// that it never keeps others from the disk.
+const CRYPT_PAUSE_MS: u64 = 4;
 /// Files moved per defragmentation call when the client names no number.
 const DEFRAG_FILES: u64 = 16;
 
@@ -228,9 +237,20 @@ fn main() -> i32 {
 
     let mut clients = Clients::new(CLIENTS_BASE);
     let open = open_files();
+    let mut crypt = Converter::default();
+    let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n)).ok();
+    let mut armed = false;
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
+        if msg.label == ipc::NOTIFICATION {
+            armed = false;
+            if let Some(vol) = vol.as_mut() {
+                crypt.step(vol, |slot, cluster, encrypted| {
+                    open.edit(slot, |n| (n.cluster, n.encrypted) = (cluster, encrypted))
+                });
+            }
+        }
         let mut reply = Message::new(0);
         let result: Result<(), i64> = (|| {
             if msg.label == fs::FS_ATTACH {
@@ -242,6 +262,29 @@ fn main() -> i32 {
             if msg.label == fs::FS_DETACH {
                 open.detach(badge);
                 clients.detach(badge);
+                return Ok(());
+            }
+            if msg.label == fs::FS_ENCRYPT {
+                // Only the data volume has a user's files.
+                if badge != fs::KEYS_BADGE || role != 0 {
+                    return Err(EPERM);
+                }
+                let vol = vol.as_mut().ok_or(ENODEV)?;
+                let mut key = [0u8; 32];
+                for (b, w) in key.chunks_exact_mut(8).zip(&mut msg.data[1..5]) {
+                    b.copy_from_slice(&w.to_le_bytes());
+                    // SAFETY: a valid, exclusive reference; volatile, so
+                    // that the compiler keeps the write.
+                    unsafe { core::ptr::write_volatile(w, 0) };
+                }
+                vol.key = crypt::cipher(&key);
+                foddi_crypto::wipe(&mut key);
+                let on = msg.data[0] == 1;
+                println!(
+                    "fat: the user's files can be opened, encryption {}",
+                    ["off", "on"][on as usize]
+                );
+                crypt.choose(vol, on);
                 return Ok(());
             }
             let buf = clients.buffer(badge).ok_or(EINVAL)?;
@@ -256,6 +299,9 @@ fn main() -> i32 {
             match msg.label {
                 fs::FS_OPEN => {
                     let node = dir::lookup(vol, arg(buf, msg.data[0])?)?;
+                    if node.encrypted && vol.key.is_none() {
+                        return Err(EACCES);
+                    }
                     let id = open.add(badge, node)?;
                     describe(&mut reply, id, &node);
                     Ok(())
@@ -302,7 +348,9 @@ fn main() -> i32 {
                     Ok(())
                 }
                 fs::FS_CREATE => {
-                    let node = dir::create(vol, arg(buf, msg.data[0])?, msg.data[1] != 0)?;
+                    let path = arg(buf, msg.data[0])?;
+                    let encrypted = crypt.is_on() && crypt::inside(path);
+                    let node = dir::create(vol, path, msg.data[1] != 0, encrypted)?;
                     let id = open.add(badge, node)?;
                     describe(&mut reply, id, &node);
                     Ok(())
@@ -313,6 +361,7 @@ fn main() -> i32 {
                     if !open.may_access(msg.data[0] as usize, msg.data[1], len as u64, true) {
                         return Err(EAGAIN);
                     }
+                    crypt.interrupt(vol, node.entry);
                     let n = dir::write(vol, &mut node, msg.data[1], &buf[..len]);
                     // Even a failed write may have grown the file.
                     if let Some(slot) = node.entry {
@@ -324,6 +373,7 @@ fn main() -> i32 {
                 }
                 fs::FS_TRUNCATE => {
                     let mut node = open.get(badge, msg.data[0])?;
+                    crypt.interrupt(vol, node.entry);
                     let result = dir::truncate(vol, &mut node, msg.data[1]);
                     if let Some(slot) = node.entry {
                         open.update(slot, Some(node));
@@ -333,24 +383,25 @@ fn main() -> i32 {
                 fs::FS_RENAME => {
                     let (a, b) = (msg.data[0] as usize, msg.data[1] as usize);
                     let names = buf.get(..a.checked_add(b).ok_or(EINVAL)?).ok_or(EINVAL)?;
-                    if let Ok(n) = dir::lookup(vol, &names[..a])
-                        && let Some(slot) = n.entry
-                        && !open.deletable(slot)
-                    {
+                    let file = dir::lookup(vol, &names[..a]).ok().and_then(|n| n.entry);
+                    if file.is_some_and(|slot| !open.deletable(slot)) {
                         return Err(EBUSY);
                     }
+                    crypt.moving(vol, file);
                     let (old, node) = dir::rename(vol, &names[..a], &names[a..])?;
                     open.update(old, Some(node));
+                    if crypt.is_on() && crypt::inside(&names[a..]) && !crypt::inside(&names[..a]) {
+                        crypt.look_again();
+                    }
                     Ok(())
                 }
                 fs::FS_REMOVE => {
                     let path = arg(buf, msg.data[0])?;
-                    if let Ok(n) = dir::lookup(vol, path)
-                        && let Some(slot) = n.entry
-                        && !open.deletable(slot)
-                    {
+                    let file = dir::lookup(vol, path).ok().and_then(|n| n.entry);
+                    if file.is_some_and(|slot| !open.deletable(slot)) {
                         return Err(EBUSY);
                     }
+                    crypt.moving(vol, file);
                     let slot = dir::remove(vol, path)?;
                     open.update(slot, None);
                     Ok(())
@@ -387,6 +438,7 @@ fn main() -> i32 {
                     Ok(())
                 }
                 fs::FS_DEFRAG => {
+                    crypt.interrupt(vol, None);
                     let limit = if msg.data[0] == 0 { DEFRAG_FILES } else { msg.data[0] };
                     let step = maint::defrag(vol, limit, |slot, c| {
                         // Every open copy of the file now starts there.
@@ -396,6 +448,15 @@ fn main() -> i32 {
                         println!("fat: defragmented {} file(s), {} left", step.moved, step.left);
                     }
                     reply.data[..3].copy_from_slice(&[step.moved, step.left, step.no_room]);
+                    Ok(())
+                }
+                fs::FS_ENCRYPTION => {
+                    reply.data[..4].copy_from_slice(&[
+                        crypt.is_on() as u64 | (vol.key.is_some() as u64) << 1,
+                        crypt.done,
+                        crypt.failed(),
+                        crypt.working() as u64,
+                    ]);
                     Ok(())
                 }
                 _ => Err(EINVAL),
@@ -408,7 +469,15 @@ fn main() -> i32 {
                 open.clear();
             }
         }
-        let _ = ipc::reply(token, &reply);
+        if msg.label != ipc::NOTIFICATION {
+            let _ = ipc::reply(token, &reply);
+        }
+        if crypt.working()
+            && !armed
+            && let Some(n) = timer
+        {
+            armed = ipc::notify_after(n, 1, CRYPT_PAUSE_MS).is_ok();
+        }
         match ipc::recv_badged(ENDPOINT, &mut msg) {
             Ok((t, b)) => (token, badge) = (t, b),
             Err(_) => return 1,

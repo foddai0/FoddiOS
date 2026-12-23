@@ -29,9 +29,11 @@ use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
+use crate::consent_card::ConsentCard;
 use crate::health_card::HealthCard;
 use crate::input;
 use crate::lock::Lock;
+use crate::music::{self, MusicUi};
 use crate::notify::{Center, Click};
 use crate::profile;
 use crate::quick::{self, Quick};
@@ -39,8 +41,9 @@ use crate::setup::Name;
 use crate::sound::{self, SoundUi};
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, POWER_BUTTON, SOUND, TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH,
-    TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, MUSIC_CHANGED, POWER_BUTTON, SOUND,
+    TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_MUSIC, TIMER_QUICK, TIMER_SOUND,
+    TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -73,6 +76,8 @@ const MENU_GAP: i32 = 10;
 const MENU_MARGIN: i32 = 16;
 const MENU_W: i32 = 300;
 const ROW_H: i32 = 40;
+/// As low as a row gets on a small screen: the icon and a little air.
+const ROW_H_MIN: i32 = 26;
 /// The strip with the power buttons at the bottom of the Start menu.
 const POWER_H: i32 = 56;
 const MAX_TASKS: usize = 8;
@@ -165,8 +170,15 @@ const LAUNCH_COPY: u64 = 0x1720_0000;
 const MAX_LAUNCH: u64 = 128 << 10;
 
 /// The height of the Start menu's panel with `rows` rows.
-const fn menu_height(rows: usize) -> i32 {
-    76 + rows as i32 * ROW_H + 8 + POWER_H
+/// What the Start menu has besides its rows.
+const MENU_REST: i32 = 76 + 8 + POWER_H;
+
+/// The height of the Start menu on a screen `sh` high: its rows get lower
+/// when they would not all fit.
+fn menu_height(geom: &BarGeom, rows: usize, sh: i32) -> i32 {
+    let bar = if geom.vertical() { 0 } else { geom.depth() + MENU_GAP };
+    let fits = (sh - bar - MENU_GAP - MENU_REST) / rows as i32;
+    MENU_REST + rows as i32 * fits.clamp(ROW_H_MIN, ROW_H)
 }
 
 /// Where the taskbar is and how its buttons are laid out (ADR-0069),
@@ -190,8 +202,8 @@ struct BarGeom {
     tray_end: i32,
     /// The clock's length along the bar.
     clock: i32,
-    /// Tray buttons before the bell: the volume, and the sign that a
-    /// program records.
+    /// Tray buttons before the bell: the volume, the music player when it
+    /// has no place next to the bar, and the sign that a program records.
     extras: i32,
 }
 
@@ -218,7 +230,9 @@ impl BarGeom {
             let len = (FLOAT_PAD + centre + FLOAT_SPLIT + tray + FLOAT_PAD).min(along);
             (len, (along - len) / 2, FLOAT_PAD, len - FLOAT_PAD)
         } else {
-            (along, 0, (along - centre) / 2, along - 8)
+            // In the middle, or as far before it as the tray needs.
+            let end = along - 8;
+            (along, 0, ((along - centre) / 2).min(end - tray - centre).max(0), end)
         };
         let margin = if cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 };
         // The surface: along the edge it is the bar (a floating one with
@@ -291,6 +305,15 @@ impl BarGeom {
         Rect::new(bell.x + dx, bell.y + dy, bell.w, bell.h)
     }
 
+    /// The width of the music player next to the bar on a screen `sw`
+    /// wide; 0 where there is no place for it.
+    fn music_room(&self, sw: i32) -> i32 {
+        if self.vertical() || !self.cfg.floating || self.bar.h < music::CHIP_H {
+            return 0;
+        }
+        MusicUi::chip_width(sw - self.strip.x - self.bar.right())
+    }
+
     /// How far the bar's inner side is from its screen edge.
     fn depth(&self) -> i32 {
         self.cfg.thickness() + if self.cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 }
@@ -340,6 +363,9 @@ enum Target {
     TrayBell,
     /// The speaker among the system icons: opens the volume flyout.
     TrayVolume,
+    /// The music player among the system icons, when it is not next to the
+    /// taskbar.
+    TrayMusic,
     /// The microphone among the system icons, there while a program
     /// records: opens Settings > Sound.
     TrayMicrophone,
@@ -420,6 +446,8 @@ pub struct Desktop<'a> {
     /// The notification centre, if its surfaces could be made.
     notices: Option<Center>,
     health: Option<HealthCard>,
+    /// Questions about other AI programs.
+    consent: Option<ConsentCard>,
     /// The keyboard layout.
     layout: Layout,
     /// The disk, where the appearance (when Settings changes it) and the
@@ -445,6 +473,10 @@ pub struct Desktop<'a> {
     online: Option<bool>,
     /// The volume and the microphone, with a sound card.
     sound: Option<SoundUi>,
+    /// The music player (ADR-0110), with a sound card.
+    music: Option<MusicUi>,
+    /// The music player has a button in the tray.
+    music_button: bool,
     /// The page the next start of Settings opens on (start argument 0,
     /// bits 24-31; 0 = Home).
     settings_page: u64,
@@ -476,7 +508,7 @@ impl<'a> Desktop<'a> {
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
         let sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
-        let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, tray_extras(&sound));
+        let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, tray_extras(&sound, false));
         let g = geom.strip;
         let bar = d.create(g.w, g.h, p.x + g.x, p.y + g.y, LAYER_TOP | FLAG_ALPHA, "")?;
         let mut win = [None; winmenu::MAX];
@@ -484,7 +516,7 @@ impl<'a> Desktop<'a> {
         if win_count > 0 {
             println!("shell: start menu has {win_count} Windows program(s)");
         }
-        let menu_h = menu_height(APPS.len() + win_count);
+        let menu_h = menu_height(&geom, APPS.len() + win_count, h);
         let m = MENU_MARGIN;
         let (mx, my) = geom.flyout(w, h, MENU_W + 2 * m, menu_h + 2 * m, m, false);
         let menu = d.create(
@@ -519,6 +551,7 @@ impl<'a> Desktop<'a> {
             net_badge: NET_BADGE_BASE,
             notices: None,
             health: None,
+            consent: None,
             layout,
             disk,
             calendar: None,
@@ -529,6 +562,8 @@ impl<'a> Desktop<'a> {
             online: None,
             no_tip: false,
             sound,
+            music: None,
+            music_button: false,
             settings_page: 0,
             win,
             win_count,
@@ -553,11 +588,17 @@ impl<'a> Desktop<'a> {
             .map_err(|e| println!("shell: no quick panel: error {e}"))
             .ok();
         desk.place_sound(d);
+        if desk.sound.is_some() {
+            desk.music = MusicUi::new(d, MUSIC_CHANGED);
+        }
+        desk.place_music(d);
         desk.place_walls(d, &outputs);
         println!("shell: wallpaper {}", foddi_gfx::theme::get().wallpaper.id());
         desk.motion.arm(d, aurora::FRAME_MS);
         desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
+        // The songs found before the shell was there.
+        desk.check_music(d);
         desk.draw_menu(d);
         desk.arm_clock(d);
         let bits = (TIMER_DISKS, TIMER_UPDATES);
@@ -575,6 +616,9 @@ impl<'a> Desktop<'a> {
                 .map_err(|e| println!("shell: no health card: error {e}"))
                 .ok();
         desk.check_health(d);
+        desk.consent = ConsentCard::new(d, (p.x, p.y), w, h)
+            .map_err(|e| println!("shell: no questions from other AI programs: error {e}"))
+            .ok();
         // The power button shuts down like Start > Shut down (ADR-0071).
         match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
             Ok(true) => println!("shell: the power button shuts down the computer"),
@@ -632,8 +676,14 @@ impl<'a> Desktop<'a> {
     fn place_bar(&mut self, d: &mut Display) {
         let (ox, oy) = self.origin;
         let (w, h) = (self.width, self.height);
-        let extras = tray_extras(&self.sound);
-        self.geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, extras);
+        let cfg = foddi_gfx::theme::get().taskbar;
+        // The music player is next to a floating bar when it fits there,
+        // else it has a button.
+        let without = BarGeom::new(cfg, w, h, tray_extras(&self.sound, false));
+        self.music_button =
+            self.music.as_ref().is_some_and(|m| m.any()) && without.music_room(w) == 0;
+        let extras = tray_extras(&self.sound, self.music_button);
+        self.geom = BarGeom::new(cfg, w, h, extras);
         let g = self.geom.strip;
         if (self.bar.width, self.bar.height) == (g.w, g.h) {
             let _ = d.move_to(&self.bar, ox + g.x, oy + g.y);
@@ -663,9 +713,13 @@ impl<'a> Desktop<'a> {
             let _ = d.move_to(&q.surface, ox + qx, oy + qy);
         }
         self.place_sound(d);
+        self.place_music(d);
         let space = self.geom.card_space();
         if let Some(n) = &self.notices {
             n.place(d, self.origin, w, h, space);
+        }
+        if let Some(c) = &self.consent {
+            c.place(d, self.origin, self.width, self.height);
         }
         if let Some(c) = &self.health {
             c.place(d, self.origin, w, h, space);
@@ -684,6 +738,25 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    /// Puts the music player in its place.
+    fn place_music(&mut self, d: &Display) {
+        let (ox, oy) = self.origin;
+        let g = self.geom;
+        let bar = Rect::new(ox + g.strip.x + g.bar.x, oy + g.strip.y + g.bar.y, g.bar.w, g.bar.h);
+        let next_to = (g.music_room(self.width) > 0).then_some(bar);
+        let screen = Rect::new(ox, oy, self.width, self.height);
+        if let Some(m) = &mut self.music {
+            let end = match g.cfg.edge {
+                BarEdge::Left => bar.right() + MENU_GAP + music::PANEL_W,
+                BarEdge::Right => bar.x - MENU_GAP,
+                _ => bar.right(),
+            };
+            let depth = if g.vertical() { MENU_GAP } else { g.depth() + MENU_GAP };
+            m.place(d, screen, next_to, end, (depth, g.cfg.edge == BarEdge::Top));
+            m.draw_all(d, self.fonts, self.lang);
+        }
+    }
+
     /// Settings changed the theme or the mode: redraw everything and save
     /// it for the next boot.
     fn restyle(&mut self, d: &mut Display, code: u32) {
@@ -699,6 +772,7 @@ impl<'a> Desktop<'a> {
             self.set_calendar(d, false);
             self.set_quick(d, false);
             self.set_volume_open(d, false);
+            self.set_music(d, false);
             self.place_bar(d);
             self.log_bar();
         }
@@ -719,6 +793,12 @@ impl<'a> Desktop<'a> {
         }
         if let Some(s) = self.sound.as_mut() {
             s.restyle(d, self.fonts, self.lang);
+        }
+        if let Some(m) = self.music.as_mut() {
+            m.draw_all(d, self.fonts, self.lang);
+        }
+        if let Some(c) = self.consent.as_mut() {
+            c.draw(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
     }
@@ -821,7 +901,13 @@ impl<'a> Desktop<'a> {
 
     /// The microphone sign, while a program records.
     fn microphone_rect(&self) -> Option<Rect> {
-        (self.geom.extras > 1).then(|| self.geom.extra(1))
+        let k = 1 + self.music_button as i32;
+        (self.geom.extras > k).then(|| self.geom.extra(k))
+    }
+
+    /// The music player's button, when it is not next to the bar.
+    fn music_rect(&self) -> Option<Rect> {
+        (self.music_button && self.geom.extras > 1).then(|| self.geom.extra(1))
     }
 
     fn state(&self, t: Target) -> State {
@@ -883,6 +969,10 @@ impl<'a> Desktop<'a> {
             (r, sound::volume_icon(s.now), state, !s.open)
         });
         let microphone = self.microphone_rect().map(|r| (r, self.state(Target::TrayMicrophone)));
+        let music = self.music_rect().map(|r| {
+            let open = self.music.as_ref().is_some_and(|m| m.open);
+            (r, if open { State::Hover } else { self.state(Target::TrayMusic) })
+        });
         let mut tip_text = [0u8; 160];
         let sound = self.sound.as_ref();
         let tip = match self.hover.filter(|_| !self.no_tip) {
@@ -898,6 +988,7 @@ impl<'a> Desktop<'a> {
             Some(Target::TrayMicrophone) => microphone
                 .zip(sound)
                 .map(|(m, s)| (m.0, s.recording_tip(lang, &f.medium14, &mut tip_text))),
+            Some(Target::TrayMusic) => music.map(|m| (m.0, tr(lang, "music.title"))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
             _ => None,
@@ -1019,6 +1110,11 @@ impl<'a> Desktop<'a> {
             hover_pill(&mut c, r, state, tray_round);
             let at = centred(r, s);
             icon::draw(&mut c, glyph, at.x, at.y, s, color::foreground());
+        }
+        if let Some((r, state)) = music {
+            hover_pill(&mut c, r, state, tray_round);
+            let at = centred(r, s);
+            icon::draw(&mut c, icons::MUSIC, at.x, at.y, s, color::foreground());
         }
         hover_pill(&mut c, bell, if list_open { State::Hover } else { bell_state }, tray_round);
         let (bx, by) = (bell.x + (bell.w - s) / 2, bell.y + (bell.h - s) / 2);
@@ -1193,17 +1289,24 @@ impl<'a> Desktop<'a> {
         self.draw_menu(d);
     }
 
+    /// The height of a row, from that of the menu.
+    fn row_h(&self) -> i32 {
+        let rows = (APPS.len() + self.win_count) as i32;
+        (self.menu.height - 2 * MENU_MARGIN - MENU_REST) / rows
+    }
+
     /// Menu rows in menu-surface coordinates.
     fn menu_rows(&self) -> [Rect; MAX_ROWS] {
         let m = MENU_MARGIN;
-        core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
+        let h = self.row_h();
+        core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * h, MENU_W - 16, h))
     }
 
     /// The Restart and Shut down buttons, side by side under the apps
     /// (menu-surface coordinates).
     fn power_rects(&self) -> [Rect; 2] {
         let m = MENU_MARGIN;
-        let y = m + 76 + (APPS.len() + self.win_count) as i32 * ROW_H + 8 + 10;
+        let y = m + 76 + (APPS.len() + self.win_count) as i32 * self.row_h() + 8 + 10;
         let w = (MENU_W - 16 - 8) / 2;
         [Rect::new(m + 8, y, w, 36), Rect::new(m + 8 + w + 8, y, w, 36)]
     }
@@ -1337,6 +1440,7 @@ impl<'a> Desktop<'a> {
                 | Target::TrayQuick
                 | Target::TrayBell
                 | Target::TrayVolume
+                | Target::TrayMusic
                 | Target::TrayMicrophone
                 | Target::TrayClaude
                 | Target::TrayLayout
@@ -1671,6 +1775,81 @@ impl<'a> Desktop<'a> {
         self.chat_from = None;
     }
 
+    // ---- music ------------------------------------------------------------
+
+    fn set_music(&mut self, d: &Display, open: bool) {
+        let Some(m) = self.music.as_mut() else { return };
+        if m.open != open {
+            m.set_open(d, self.fonts, self.lang, open);
+            self.draw_bar(d);
+        }
+    }
+
+    /// Opens the player or closes it, after a click on its glass or its
+    /// button.
+    fn toggle_music(&mut self, d: &Display) {
+        self.set_menu(d, false);
+        self.set_quick(d, false);
+        self.set_calendar(d, false);
+        self.set_volume_open(d, false);
+        let open = self.music.as_ref().is_some_and(|m| !m.open && !m.just_dismissed());
+        self.no_tip = open;
+        self.set_music(d, open);
+    }
+
+    /// musicd signalled: another song, or other songs.
+    fn check_music(&mut self, d: &mut Display) {
+        let Some(m) = self.music.as_mut() else { return };
+        if m.refresh(d, self.fonts, self.lang) {
+            // The first song came or the last one went.
+            self.set_music(d, false);
+            self.place_bar(d);
+            self.log_bar();
+        }
+    }
+
+    /// Input on the music player. Returns true when it was for it.
+    fn music_event(&mut self, d: &Display, e: &Event) -> bool {
+        let (f, lang) = (self.fonts, self.lang);
+        let Some(m) = self.music.as_mut().filter(|m| m.owns(e.surface)) else { return false };
+        let part = m.part_at(e.surface, e.x, e.y);
+        if e.is(EventKind::Dismissed) {
+            m.dismissed();
+            self.draw_bar(d);
+        } else if e.is(EventKind::Key) && m.open {
+            match e.code {
+                key::ESCAPE => self.set_music(d, false),
+                key::BACKSPACE => m.typed(d, f, lang, None),
+                key::ENTER => m.enter(),
+                code => {
+                    if let Some(ch) = typed(code).and_then(char::from_u32) {
+                        m.typed(d, f, lang, Some(ch));
+                    }
+                }
+            }
+        } else if e.is(EventKind::Scroll) {
+            if m.on_panel(e.surface) {
+                m.wheel(d, f, lang, e.code as i32);
+            } else if let Some(s) = self.sound.as_mut() {
+                s.wheel(e.code as i32);
+            }
+        } else if e.is(EventKind::MouseMove) {
+            m.moved(d, f, lang, part, e.x);
+        } else if e.is(EventKind::Leave) {
+            m.moved(d, f, lang, None, e.x);
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            m.press(part, e.x);
+            m.draw_all(d, f, lang);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            if m.release(part) {
+                self.toggle_music(d);
+            } else {
+                m.draw_all(d, f, lang);
+            }
+        }
+        true
+    }
+
     // ---- sound ------------------------------------------------------------
 
     fn set_volume_open(&mut self, d: &Display, open: bool) {
@@ -1685,7 +1864,7 @@ impl<'a> Desktop<'a> {
     fn check_sound(&mut self, d: &mut Display) {
         let Some(s) = self.sound.as_mut() else { return };
         let changed = s.check(d, self.fonts, self.lang);
-        if tray_extras(&self.sound) != self.geom.extras {
+        if tray_extras(&self.sound, self.music_button) != self.geom.extras {
             // The sign came or went: a floating bar changes its length.
             self.place_bar(d);
             self.log_bar();
@@ -1852,6 +2031,7 @@ impl<'a> Desktop<'a> {
         let mut net_cap = None;
         let mut storage_cap = None;
         let mut audio_cap = None;
+        let mut containers_cap = None;
         let net_grants;
         let monitor_grants;
         let net_files_grants;
@@ -2030,14 +2210,24 @@ impl<'a> Desktop<'a> {
                 match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
                     Ok(h) => {
                         net_cap = Some(h);
+                        // containersd keeps one shared buffer per badge.
+                        containers_cap = ipc::cap_mint(
+                            crate::CONTAINERS,
+                            rights::SEND | rights::GRANT,
+                            self.net_badge,
+                        )
+                        .ok();
                         terminal_grants = [
                             Grant::all(cap),
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::all(crate::SYSTEM),
                             Grant::only(crate::CLAUDE, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(containers_cap.unwrap_or(h), rights::SEND),
                         ];
-                        &terminal_grants[..]
+                        // Without a containers badge the Terminal gets
+                        // only the first five.
+                        &terminal_grants[..if containers_cap.is_some() { 6 } else { 5 }]
                     }
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
@@ -2088,7 +2278,7 @@ impl<'a> Desktop<'a> {
         if let Some(h) = net_cap {
             let _ = ipc::cap_close(h);
         }
-        for h in [storage_cap, audio_cap].into_iter().flatten() {
+        for h in [storage_cap, audio_cap, containers_cap].into_iter().flatten() {
             let _ = ipc::cap_close(h);
         }
     }
@@ -2238,6 +2428,8 @@ impl<'a> Desktop<'a> {
                 Some(Target::TrayQuick)
             } else if self.volume_rect().is_some_and(|r| r.contains(e.x, e.y)) {
                 Some(Target::TrayVolume)
+            } else if self.music_rect().is_some_and(|r| r.contains(e.x, e.y)) {
+                Some(Target::TrayMusic)
             } else if self.microphone_rect().is_some_and(|r| r.contains(e.x, e.y)) {
                 Some(Target::TrayMicrophone)
             } else if self.bell_rect().contains(e.x, e.y) {
@@ -2300,12 +2492,16 @@ impl<'a> Desktop<'a> {
     fn rescan_windows_programs(&mut self, d: &mut Display) {
         let before = self.win_count;
         self.win_count = winmenu::scan(&mut self.disk, &mut self.win);
-        if self.win_count == before {
+        if self.win_count != before {
+            println!("shell: start menu has {} Windows program(s)", self.win_count);
+        }
+        let m = MENU_MARGIN;
+        let rows = APPS.len() + self.win_count;
+        let (w, h) = (MENU_W + 2 * m, menu_height(&self.geom, rows, self.height) + 2 * m);
+        // The screen or the taskbar may have changed too.
+        if h == self.menu.height {
             return;
         }
-        println!("shell: start menu has {} Windows program(s)", self.win_count);
-        let m = MENU_MARGIN;
-        let (w, h) = (MENU_W + 2 * m, menu_height(APPS.len() + self.win_count) + 2 * m);
         let (mx, my) = self.geom.flyout(self.width, self.height, w, h, m, false);
         let (ox, oy) = self.origin;
         match d.create(w, h, ox + mx, oy + my, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "") {
@@ -2327,6 +2523,20 @@ impl<'a> Desktop<'a> {
         }
         println!("shell: opening {}", APPS[i].program);
         self.start_app(d, i);
+    }
+
+    /// Brings window `id` to the front for the AI. The display server hides a
+    /// window that is activated while in front (a click on the icon of the
+    /// app in front), so that one is left alone.
+    fn bring_to_front(&self, d: &Display, id: u32) -> Result<(), i64> {
+        let mut at = 0;
+        while let Some(w) = d.window(at)? {
+            if w.id == id && w.focused {
+                return Ok(());
+            }
+            at += 1;
+        }
+        d.activate(id)
     }
 
     fn activate(&mut self, d: &mut Display, t: Target) {
@@ -2365,6 +2575,7 @@ impl<'a> Desktop<'a> {
                 let open = self.sound.as_ref().is_some_and(|s| !s.open && !s.just_dismissed());
                 self.set_volume_open(d, open);
             }
+            Target::TrayMusic => self.toggle_music(d),
             Target::TrayMicrophone => {
                 self.set_menu(d, false);
                 self.open_sound_settings(d);
@@ -2468,6 +2679,12 @@ impl<'a> Desktop<'a> {
         if self.sound_event(d, &e) {
             return;
         }
+        if self.music_event(d, &e) {
+            return;
+        }
+        if let Some(c) = self.consent.as_mut().filter(|c| c.surface_id() == e.surface) {
+            return c.event(d, self.fonts, self.lang, &e);
+        }
         if self.health_click(d, &e) {
             return;
         }
@@ -2496,6 +2713,7 @@ impl<'a> Desktop<'a> {
                                 | Target::TrayQuick
                                 | Target::TrayBell
                                 | Target::TrayVolume
+                                | Target::TrayMusic
                                 | Target::TrayMicrophone
                                 | Target::TrayClaude
                                 | Target::TrayLayout
@@ -2587,10 +2805,16 @@ impl<'a> Desktop<'a> {
                 let name = core::str::from_utf8(&name[..n]).unwrap_or("");
                 match APPS.iter().position(|a| !a.program.is_empty() && a.program == name) {
                     Some(i) => {
-                        println!("shell: Claude opens {name}");
+                        println!("shell: the assistant opens {name}");
                         self.set_menu(d, false);
-                        self.open_app(d, i);
-                        Ok(())
+                        let open = self.windows_of(i).next().map(|w| w.id);
+                        match open {
+                            Some(id) => self.bring_to_front(d, id),
+                            None => {
+                                self.open_app(d, i);
+                                Ok(())
+                            }
+                        }
                     }
                     None => Err(syscall::ENOENT),
                 }
@@ -2606,8 +2830,8 @@ impl<'a> Desktop<'a> {
                 Err(e) => Err(e),
             },
             SHELL_FOCUS => {
-                println!("shell: Claude brings window {} to the front", msg.data[0]);
-                d.activate(msg.data[0] as u32)
+                println!("shell: the assistant brings window {} to the front", msg.data[0]);
+                self.bring_to_front(d, msg.data[0] as u32)
             }
             _ => Err(syscall::EINVAL),
         };
@@ -2629,11 +2853,14 @@ impl<'a> Desktop<'a> {
         self.set_calendar(d, false);
         self.set_notice_list(d, false);
         self.set_quick(d, false);
+        self.set_music(d, false);
         let motion = core::mem::replace(&mut self.motion, WallClock::new());
         self.lock = Lock::new(d, self.fonts, self.lang, self.name, motion);
         if self.lock.is_none() {
             println!("shell: cannot make the lock screen");
             self.motion.arm(d, aurora::FRAME_MS);
+        } else if let Some(c) = self.consent.as_mut() {
+            c.locked(d, self.fonts, self.lang, true);
         }
     }
 
@@ -2664,6 +2891,9 @@ impl<'a> Desktop<'a> {
                         self.motion = lock.close(d);
                         self.motion.arm(d, aurora::FRAME_MS);
                         self.draw_bar(d);
+                        if let Some(c) = self.consent.as_mut() {
+                            c.locked(d, self.fonts, self.lang, false);
+                        }
                     }
                     continue;
                 }
@@ -2741,6 +2971,14 @@ impl<'a> Desktop<'a> {
             if bits & SOUND != 0 {
                 self.check_sound(d);
             }
+            if bits & MUSIC_CHANGED != 0 {
+                self.check_music(d);
+            }
+            if bits & TIMER_MUSIC != 0
+                && let Some(m) = &mut self.music
+            {
+                m.tick(d, self.fonts, self.lang);
+            }
             if bits & TIMER_SOUND != 0
                 && let Some(s) = &mut self.sound
             {
@@ -2748,6 +2986,11 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
+            }
+            if bits & (CONSENT_CHANGED | CONSENT_READY) != 0
+                && let Some(c) = self.consent.as_mut()
+            {
+                c.check(d, self.fonts, self.lang);
             }
             if bits & POWER_BUTTON != 0 {
                 println!("shell: power button pressed");
@@ -2778,9 +3021,9 @@ const SETTINGS_PAGE_HISTORY: u64 = 2;
 const SETTINGS_PAGE_SOUND: u64 = 3;
 
 /// How many tray buttons sound adds: the volume, and the sign that a
-/// program records.
-fn tray_extras(sound: &Option<SoundUi>) -> i32 {
-    sound.as_ref().map_or(0, |s| 1 + s.recording() as i32)
+/// program records; and the music player's button, if it has one.
+fn tray_extras(sound: &Option<SoundUi>, music: bool) -> i32 {
+    sound.as_ref().map_or(0, |s| 1 + music as i32 + s.recording() as i32)
 }
 
 /// The shell's own copy of a launch block (see winrun's `Launch`), so

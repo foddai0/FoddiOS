@@ -31,6 +31,7 @@ pub mod p256;
 pub mod password;
 pub mod sig;
 pub mod x25519;
+pub mod xts;
 
 /// Compares two byte strings in time that depends only on their lengths.
 pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {

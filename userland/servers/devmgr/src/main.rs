@@ -452,6 +452,51 @@ fn start_r8169(bus: u8, dev: u8, func: u8, device: u32) {
     }
 }
 
+/// The BCM5709 (copper and SerDes), the only NetXtreme II the bnx2 driver
+/// supports: the four built-in ports of Dell's 11th generation servers.
+fn is_bcm5709(vendor: u32, device: u32) -> bool {
+    vendor == 0x14e4 && matches!(device, 0x1639 | 0x163a)
+}
+
+/// Starts the bnx2 driver for a BCM5709 port. Its registers are in BAR0
+/// (64-bit, 32 MiB); the driver needs the first 128 KiB (the registers it
+/// writes directly and the mailboxes). The register window and mailbox
+/// word swap are switched on here through configuration space, as the
+/// controller expects before any other register access (ADR-0102).
+fn start_bnx2(bus: u8, dev: u8, func: u8, device: u32) {
+    let command = read(bus, dev, func, 0x04) & 0xffff;
+    let Some(base) = memory_bar(bus, dev, func, 0) else {
+        println!("devmgr: Broadcom network card without a register BAR, skipped");
+        return;
+    };
+    // Memory decoding and bus mastering on, legacy interrupts off.
+    write(bus, dev, func, 0x04, command | 0x2 | 0x4 | 1 << 10);
+    write(bus, dev, func, 0x68, 1 << 7 | 1 << 3);
+    let size = 0x20000;
+    let mem = match libfoddi::ipc::mem_device(DEVICE_MEMORY, base, size) {
+        Ok(m) => m,
+        Err(e) => {
+            println!("devmgr: cannot map the network card's registers: error {e}");
+            return;
+        }
+    };
+    let grants = [
+        Grant::all(mem),
+        Grant::only(NIC_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+    ];
+    match process::spawn("bnx2", &grants, [size, func as u64, device as u64, 0]) {
+        Ok(p) => {
+            NIC_STARTED.store(true, Ordering::Relaxed);
+            println!(
+                "devmgr: started bnx2 (pid {}) for 14e4:{device:04x} at {bus:02x}:{dev:02x}.{func}",
+                process::pid(p)
+            )
+        }
+        Err(e) => println!("devmgr: cannot start bnx2: error {e}"),
+    }
+}
+
 /// Starts the virtio block driver for the device at bus/dev/func, serving
 /// `endpoint`.
 fn start_virtio_blk(bus: u8, dev: u8, func: u8, endpoint: Handle) {
@@ -852,8 +897,11 @@ fn driver_note(vendor: u32, device: u32, class: u8, subclass: u8, interface: u8)
         (0x02, 0x00) if vendor == 0x10ec && is_realtek_gigabit(device) => {
             " (Realtek: supported, not yet tried on real hardware)"
         }
+        (0x02, _) if is_bcm5709(vendor, device) => {
+            " (Broadcom BCM5709: supported on the first port, not yet tried on real hardware)"
+        }
         (0x02, _) if is_netxtreme2(vendor, device) => {
-            " (Broadcom NetXtreme II: no driver yet; use an Intel gigabit card)"
+            " (Broadcom NetXtreme II: no driver for this model yet; use an Intel gigabit card)"
         }
         (0x02, _) => " (no driver yet)",
         (0x03, _) if vendor == NVIDIA_VENDOR => {
@@ -897,6 +945,7 @@ fn main() -> i32 {
     };
     let mut intel_nic = None;
     let mut realtek_nic = None;
+    let mut broadcom_nic = None;
     // Bus, device, function, id, and whether it is part of a graphics card.
     let mut hda: Option<(u8, u8, u8, u32, bool)> = None;
     for bus in 0..=255u8 {
@@ -952,6 +1001,9 @@ fn main() -> i32 {
                 {
                     realtek_nic = Some((bus, dev, func, id >> 16));
                 }
+                if c == 0x02 && broadcom_nic.is_none() && is_bcm5709(id & 0xffff, id >> 16) {
+                    broadcom_nic = Some((bus, dev, func, id >> 16));
+                }
                 if id & 0xffff == VIRTIO_VENDOR && id >> 16 == VIRTIO_NET_LEGACY {
                     start_virtio_net(bus, dev, func);
                 }
@@ -1002,6 +1054,13 @@ fn main() -> i32 {
         && let Some((bus, dev, func, device)) = realtek_nic
     {
         start_r8169(bus, dev, func, device);
+    }
+    // Then the built-in Broadcom ports (an added Intel card comes first:
+    // it is the better-tested driver).
+    if !NIC_STARTED.load(Ordering::Relaxed)
+        && let Some((bus, dev, func, device)) = broadcom_nic
+    {
+        start_bnx2(bus, dev, func, device);
     }
     // The first HD Audio controller serves the sound card endpoint. devmgr
     // keeps no receive right on it: without a driver (or once the driver

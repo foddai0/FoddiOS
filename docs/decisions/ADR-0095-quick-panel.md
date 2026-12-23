@@ -58,5 +58,10 @@ of the shapes and of the motion on 2026-12-21.
   screen; it runs at the slower frame rate of large animations.
 - The assistant's window is still there: Ctrl+Space and the icon in the
   taskbar's app row open it.
-- Not done yet: a music tile (there is no player), a list of past
+- The music player (A9, not built yet) gets its own small glass to the
+  right of the taskbar, not to its left (Valerio, 2026-12-23): cover, title
+  and play. A click grows it upwards like the quick panel, with the
+  position in the song, previous, play and next, a search and the list of
+  songs. Only one of the panels is open at a time.
+- Not done yet: that player, a list of past
   conversations, notifications that expand in place.

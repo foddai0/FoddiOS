@@ -90,9 +90,18 @@ impl Switch {
         Switch { ports: [const { None }; MAX_PORTS] }
     }
 
+    /// Opens the port of `badge`. A badge stands for one machine slot,
+    /// whose owner (vmmd, containersd, init) runs one monitor in it at a
+    /// time, so a new open from the same badge comes from the slot's next
+    /// monitor: it replaces the port the earlier one left behind.
     pub fn open(&mut self, badge: u64, kind: Kind, mac: [u8; 6], notify: Handle) -> bool {
-        if self.port(badge).is_some() || mac[0] & 1 != 0 || self.owner(&mac).is_some() {
+        let taken = |p: &Option<Port>| p.as_ref().is_some_and(|p| p.mac == mac && p.badge != badge);
+        if mac[0] & 1 != 0 || self.ports.iter().any(taken) {
             return false;
+        }
+        let same = self.ports.iter_mut().find(|p| p.as_ref().is_some_and(|p| p.badge == badge));
+        if let Some(old) = same.and_then(Option::take) {
+            let _ = ipc::cap_close(old.notify);
         }
         let Some(slot) = self.ports.iter_mut().find(|p| p.is_none()) else { return false };
         *slot = Some(Port {

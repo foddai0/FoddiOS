@@ -8,7 +8,30 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Security
+- Programs without system control get a coarse performance record (SEC7,
+  ADR-0072): no APERF/MPERF, temperatures in whole degrees and times in
+  whole milliseconds, since fine-grained values can be used as side
+  channels. The event counters stay exact, so this narrows the leak but
+  does not close it. The Task Manager still gets the exact values.
+- An AI agent that has read a file, a web page, the system's events or what
+  other devices say now asks before every change, even with full control on,
+  and the question names the file or the page (ADR-0100). Hidden
+  instructions in a document the agent reads cannot delete, move or write
+  anything without your answer; they can still influence what it says and
+  what else it reads. The activity log says where each action came from.
+
 ### Added
+- Speech to text engine, first step of the voice assistant (ADR-0109):
+  `libc/speech` turns 16 kHz sound into a log-mel spectrogram and runs a
+  Whisper-type encoder-decoder on the CPU with greedy decoding, written
+  from the paper; the host tests check it against an independent Python
+  reference on tiny random models (`tools/speech/mktiny.py`).
+- Calendar and Mail stay signed in: passwords, sign-in tokens and private
+  calendar addresses are kept encrypted by `authd`, for each app apart and
+  only for the server they were given for. Without a FoddiOS password the
+  key is on the same disk. Removing an account deletes them.
+- Network on the Dell PowerEdge R710's built-in ports (ADR-0102): a `bnx2` driver for the Broadcom NetXtreme II BCM5709 (first port, polled) with Broadcom's on-chip firmware, its chip logic tested on the host against a model of the controller; `make test-r710` now boots the installer from a USB stick on a USB 2 controller.
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and
@@ -31,10 +54,23 @@ release moves it under its version when `develop` is merged into `main`.
   menu; the display server shows nothing else on any screen meanwhile.
   Wrong passwords bring growing pauses. A recovery code, shown once, sets a
   new password when the old one is forgotten.
+- Encryption of the files in your folder (ADR-0112), off until you turn it
+  on in Settings > Accounts; it needs a password. The contents of the files
+  in `Users` can then be opened only after the sign-in. Names, sizes, dates
+  and files outside `Users` (the attachments Mail saves in `Downloads`,
+  exported calendars, restored backups) stay readable, and traces of older
+  contents can remain on the disk. After the sign-in every program can open the files,
+  also while the screen is locked. If you lose both the password and the
+  recovery code, the files are lost: make a backup first. Older FoddiOS
+  versions and other systems cannot open the encrypted files and can damage
+  them if they write to the disk or defragment it: turn the encryption off,
+  and wait until it has finished, before you use one. The code has not been
+  audited.
 - Secrets on the disk: with a password, the key that seals the Claude key
-  and those of other AI services, the backup passphrase and the credentials
-  of backup destinations (cloud sign-ins included) is itself encrypted with
-  it (Argon2id). Files are not encrypted. After a restart scheduled backups
+  and those of other AI services, the sign-ins of Calendar and Mail, the
+  backup passphrase and the credentials of backup destinations (cloud
+  sign-ins included) is itself encrypted with it (Argon2id). The password
+  alone does not encrypt files (see the entry above). After a restart scheduled backups
   and the background work of the AI agents wait until the user has signed in. New service `authd`, which can also
   keep the secrets of apps, each apart from the others
   (`docs/abi/auth.md`). Backups no longer contain
@@ -63,6 +99,14 @@ release moves it under its version when `develop` is merged into `main`.
   Everyone.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
+- Music player (ADR-0110): a small glass to the right of the taskbar plays
+  the MP3, FLAC and WAV files of the disk's `Music` folder, with their
+  titles and covers. A click makes it grow into a panel with the position
+  in the song, a search and the list of songs. Playlists (`.m3u`, `.m3u8`)
+  and artists start by name when you ask the assistant ("play the playlist
+  ..."). The music goes on while windows are closed; the journal never says
+  which songs were played. With a docked taskbar the player is a button
+  among the system icons.
 - Quick panel (ADR-0095): a new button in the taskbar opens a small panel
   with the network, Do not disturb, the dark mode, the animations, the
   volume, Settings and Shut down, and a field to ask the assistant.
@@ -78,6 +122,8 @@ release moves it under its version when `develop` is merged into `main`.
   files, links and cloud files that are not on the disk are refused with a
   reason. New: tested on disk images, not yet on a volume made by Windows
   itself.
+- Containers (V7, ADR-0056, step 4): the Terminal's `containers` command lists, pulls, runs and removes images and stops the running container, asking before the first download from a registry; containersd serves programs through `libfoddi::containers` and does pulls and runs on a worker thread; the container's output comes back through the job disk.
+- Containers (V7, ADR-0056, step 3): containersd runs pulled Linux images in the container host, a small Linux virtual machine whose only program is our own agent `ct-agent` (`userland/ct-host`): it unpacks the layers, starts the image's command in its own namespaces with the image's user, folder and environment, and reports the exit code. `tools/mkct-host.sh` builds the host's kernel and initramfs; the job disk format is `libc/ctjob`.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - Installing next to another system (M36, ADR-0098): on a disk that already
   holds Windows, Linux or another system and has at least 1 GiB of free
@@ -85,6 +131,11 @@ release moves it under its version when `develop` is merged into `main`.
   they are. A menu at start-up chooses between FoddiOS and the other system.
   If the installation fails, the partition table goes back to what it was.
   Tried on virtual disks only so far: back up important files first.
+- JavaScript in the built-in browser (D10, ADR-0103), first part: our own
+  JavaScript engine (no JIT, with time and memory limits) runs the page's
+  scripts, which can build and change the page, react to clicks on links
+  and buttons, and use timers. Many sites still need more (modules, network
+  requests from scripts, full CSS selectors).
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.
@@ -108,6 +159,15 @@ release moves it under its version when `develop` is merged into `main`.
   sees only the files it makes there. Only in builds registered with the
   provider (`docs/CLOUD-REGISTRATION.md`); tested against stand-in servers,
   not yet against the real services.
+- Other AI programs of this computer can use FoddiOS's tools through the
+  Model Context Protocol, only if you allow them (ADR-0101): off by default,
+  in Settings > AI agents > Other AI programs. Each program has its own
+  access key and permissions, and reaches only the folders you choose for
+  it; before you allow it Settings says what it
+  can receive. Every change it asks for waits for your answer on the desktop,
+  whatever full control says, and every action it runs or asks you to allow
+  is in the activity log. Before you sign in and while the screen is locked
+  they can neither read nor change anything.
 - Wi-Fi, first two steps (M38, ADR-0097): sign-in to WPA2, WPA3 and open
   networks, checked against the standard's test vectors and against hostapd
   in a virtual machine; Settings > Network > Wi-Fi with the networks around,
@@ -224,8 +284,19 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- When the assistant brought a window to the front that was already in front,
+  the desktop hid it instead.
+- The Start menu fits the screen again: with Mail and Calendar in it, its top
+  with the padlock was cut off on screens 800 pixels high or less. The rows
+  get lower when they would not all fit.
 - The SMB server answers the pings (ECHO) that idle clients send outside
   their session.
+- eventd writes the events to the disk before the day's long log, and that
+  log in parts, so errors no longer wait behind it on a slow disk; it says
+  when the journal cannot be written.
+- The FAT32 server takes free clusters in runs and writes the ones that
+  follow each other with one request: adding 64 KiB to a file on a disk
+  with 512-byte clusters took more than 800 disk requests.
 - The crash test's boots may last up to six minutes, so that eventd has
   time to save its errors on a slow emulated disk; they still end as soon
   as every expected line is there.

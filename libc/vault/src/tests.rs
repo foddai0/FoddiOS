@@ -115,7 +115,7 @@ fn a_password_hides_the_key() {
     assert_eq!(v.key(), Ok(k));
     assert!(!holds(&v.files, &k) && !holds(&v.files, p.as_bytes()));
     assert!(!holds(&v.files, code.as_bytes()));
-    assert_eq!(v.files.files.keys().collect::<Vec<_>>(), [USER_KEYS]);
+    assert_eq!(v.files.files.keys().collect::<Vec<_>>(), [USER_KEYS, USER_KEYS_COPY]);
 
     let mut v = load(&v.files);
     assert!(v.has_password() && !v.is_open());
@@ -173,7 +173,7 @@ fn power_cuts() {
     let cases: [(&Disk, Change); 3] = [(&plain, &set), (&locked, &change), (&locked, &remove)];
     for (n, (disk, run)) in cases.into_iter().enumerate() {
         let mut finished = false;
-        for cut in 0..12 {
+        for cut in 0..16 {
             let mut v = load(disk);
             v.files.left = Some(cut);
             let done = run(&mut v).is_ok();
@@ -289,4 +289,83 @@ fn app_secrets() {
     let file = s.seal(&k, &mut |b| random(b));
     assert_eq!(file.len(), FILE_MAX);
     assert!(Secrets::open(&k, &file).is_some());
+}
+
+#[test]
+fn the_copy_replaces_a_damaged_file() {
+    let (p, q, code) = (word(), word(), word());
+    let mut v = load(&Disk::default());
+    let k = v.key().unwrap();
+    v.set_password("", &p, &code).unwrap();
+    for damage in [None, Some(std::vec![0; FILE]), Some(std::vec![1; 9])] {
+        let mut d = v.files.clone();
+        match damage {
+            None => d.files.remove(USER_KEYS),
+            Some(bytes) => d.files.insert(USER_KEYS.into(), bytes),
+        };
+        let mut v = load(&d);
+        assert!(v.note.is_some() && v.has_password());
+        v.sign_in(&p).unwrap();
+        assert_eq!(v.key(), Ok(k));
+        assert_eq!(v.files.files[USER_KEYS], v.files.files[USER_KEYS_COPY]);
+    }
+    // The copy follows a change, and goes with the password.
+    v.set_password(&p, &q, &code).unwrap();
+    v.files.files.remove(USER_KEYS);
+    let mut v = load(&v.files);
+    assert_eq!(v.sign_in(&p), Err(Error::Wrong));
+    v.remove_password(&q).unwrap();
+    assert_eq!(v.files.files.keys().collect::<Vec<_>>(), [DEVICE_KEY]);
+}
+
+#[test]
+fn files_key() {
+    let (device, other) = (key(), key());
+    let mut d = Disk::default();
+    assert!(files::load(&mut d, &device).unwrap().is_none());
+    let k = files::switch(&mut d, &device, true).unwrap().key;
+    assert!(!holds(&d, &k));
+    let found = files::load(&mut d, &device).unwrap().unwrap();
+    assert!(found.on && found.key == k);
+    // Under another device key: refused, and nothing is written over it.
+    let before = d.files.clone();
+    assert_eq!(files::load(&mut d, &other).err(), Some(Error::Wrong));
+    assert_eq!(files::switch(&mut d, &other, true).err(), Some(Error::Wrong));
+    assert_eq!(d.files, before);
+    // A damaged file comes back from the copy.
+    d.files.get_mut(files::FILES_KEY).unwrap()[30] ^= 1;
+    assert_eq!(files::load(&mut d, &device).unwrap().unwrap().key, k);
+    assert_eq!(d.files, before);
+    // Off keeps the key, which is needed to change the files back.
+    let off = files::switch(&mut d, &device, false).unwrap();
+    assert!(!off.on && off.key == k);
+}
+
+/// Whatever a power cut leaves, the key of files that may be encrypted is
+/// still there.
+#[test]
+fn files_key_power_cuts() {
+    let device = key();
+    let mut on = Disk::default();
+    let k = files::switch(&mut on, &device, true).unwrap().key;
+    let mut finished = false;
+    for cut in 0..10 {
+        let mut d = Disk { left: Some(cut), ..on.clone() };
+        finished |= files::switch(&mut d, &device, false).is_ok();
+        let mut d = Disk { left: None, ..d };
+        let found = files::load(&mut d, &device).unwrap().expect("a key");
+        assert_eq!(found.key, k, "cut {cut}");
+        assert!(!d.files.contains_key(files::FILES_KEY_NEW), "cut {cut}");
+        assert_eq!(d.files[files::FILES_KEY], d.files[files::FILES_KEY_COPY], "cut {cut}");
+        // The first time: no key yet, or one that counts. Half a file does
+        // not stop the user from trying again.
+        let mut d = Disk { left: Some(cut), ..Disk::default() };
+        let made = files::switch(&mut d, &device, true).map(|f| f.key);
+        let mut d = Disk { left: None, ..d };
+        if let Ok(made) = made {
+            assert_eq!(files::load(&mut d, &device).unwrap().unwrap().key, made);
+        }
+        assert!(files::switch(&mut d, &device, true).is_ok(), "first time, cut {cut}");
+    }
+    assert!(finished);
 }
