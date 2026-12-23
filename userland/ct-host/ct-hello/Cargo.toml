@@ -1,0 +1,9 @@
+[package]
+name = "ct-hello"
+version = "0.1.0"
+edition = "2024"
+description = "A test program for FoddiOS containers: shows what a container sees (ADR-0056)"
+publish = false
+
+[dependencies]
+linux-rt = { path = "../linux-rt" }

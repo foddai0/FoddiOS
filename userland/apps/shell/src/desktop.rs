@@ -1881,6 +1881,7 @@ impl<'a> Desktop<'a> {
         let mut net_cap = None;
         let mut storage_cap = None;
         let mut audio_cap = None;
+        let mut containers_cap = None;
         let net_grants;
         let monitor_grants;
         let net_files_grants;
@@ -2059,14 +2060,24 @@ impl<'a> Desktop<'a> {
                 match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
                     Ok(h) => {
                         net_cap = Some(h);
+                        // containersd keeps one shared buffer per badge.
+                        containers_cap = ipc::cap_mint(
+                            crate::CONTAINERS,
+                            rights::SEND | rights::GRANT,
+                            self.net_badge,
+                        )
+                        .ok();
                         terminal_grants = [
                             Grant::all(cap),
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::all(crate::SYSTEM),
                             Grant::only(crate::CLAUDE, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(containers_cap.unwrap_or(h), rights::SEND),
                         ];
-                        &terminal_grants[..]
+                        // Without a containers badge the Terminal gets
+                        // only the first five.
+                        &terminal_grants[..if containers_cap.is_some() { 6 } else { 5 }]
                     }
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
@@ -2117,7 +2128,7 @@ impl<'a> Desktop<'a> {
         if let Some(h) = net_cap {
             let _ = ipc::cap_close(h);
         }
-        for h in [storage_cap, audio_cap].into_iter().flatten() {
+        for h in [storage_cap, audio_cap, containers_cap].into_iter().flatten() {
             let _ = ipc::cap_close(h);
         }
     }

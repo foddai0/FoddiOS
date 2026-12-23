@@ -831,8 +831,16 @@ impl Display {
         }
         if out[0].is_none() {
             let (width, height) = (self.width as i32, self.height as i32);
-            out[0] =
-                Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true, away: false });
+            out[0] = Some(Output {
+                index: 0,
+                x: 0,
+                y: 0,
+                width,
+                height,
+                primary: true,
+                ease: true,
+                away: false,
+            });
         }
         if let Some(p) = out.iter().flatten().find(|o| o.primary) {
             (self.width, self.height) = (p.width as u32, p.height as u32);
