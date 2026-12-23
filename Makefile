@@ -928,7 +928,7 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   dump:build/screen-mail-write-$$fw.ppm move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,172 press release until:mail:_message_shown wait:1 dump:build/screen-mail-$$fw.ppm move:-2000,-2000 move:1052,109 press release wait:2 \
   ret until:calendar:_an_event_from_Mail until:calendar:_ready wait:2 dump:build/screen-mail-event-$$fw.ppm ret until:calendar:_event_saved wait:1 \
-  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
+  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_not_read wait:1 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
   ret until:calendar:_event_saved wait:1 app:mail wait:1 move:-2000,-2000 move:400,109 press release type:pacco ret until:mail:_account_1:_1_messages wait:2 \
   esc until:account_2:_2_messages wait:2 move:-2000,-2000 move:400,238 press release until:mail:_message_shown wait:1 r wait:2 type:Ricevuto. wait:1 \
   move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \

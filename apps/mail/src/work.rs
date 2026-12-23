@@ -142,7 +142,9 @@ pub enum Done {
     Read {
         account: u32,
         id: String,
-        result: Result<Box<mime::Message>, Error>,
+        /// The message, and whether it counts as read: the server has it so,
+        /// or is asked again over a new connection.
+        result: Result<(Box<mime::Message>, bool), Error>,
     },
     /// A change was refused by the server.
     NotChanged {
@@ -319,8 +321,14 @@ fn failed(account: u32, t: &Task, e: Error) -> Done {
     }
 }
 
-/// Does `t` over an open IMAP connection.
-fn over_imap<S: Stream>(c: &mut Imap<S>, account: u32, t: &Task) -> Result<Option<Done>, Error> {
+/// Does `t` over an open IMAP connection. What is left to do over a new one
+/// goes to `rest`.
+fn over_imap<S: Stream>(
+    c: &mut Imap<S>,
+    account: u32,
+    t: &Task,
+    rest: &mut Option<Task>,
+) -> Result<Option<Done>, Error> {
     Ok(Some(match t {
         Task::Folders { .. } => Done::Folders { account, result: Ok(c.folders()?) },
         Task::List { folder, skip, search, serial } => {
@@ -333,14 +341,23 @@ fn over_imap<S: Stream>(c: &mut Imap<S>, account: u32, t: &Task) -> Result<Optio
         }
         Task::Read { folder, id, unread } => {
             let m = mime::parse(&c.fetch(folder, id)?);
+            let mut seen = true;
             if *unread {
-                // Read all the same when the folder cannot be changed.
-                match c.mark(folder, id, Mark::Seen(true)) {
-                    Err(Error::Connect) | Ok(()) => {}
-                    Err(e) => println!("mail: not marked as read: {e:?}"),
+                let mark = Mark::Seen(true);
+                match c.mark(folder, id, mark) {
+                    Ok(()) => {}
+                    Err(Error::Connect) => {
+                        println!("mail: connection lost, marking as read again");
+                        *rest = Some(Task::Mark { folder: folder.clone(), id: id.clone(), mark });
+                    }
+                    // Shown all the same when the folder cannot be changed.
+                    Err(e) => {
+                        println!("mail: not marked as read: {e:?}");
+                        seen = false;
+                    }
                 }
             }
-            Done::Read { account, id: id.clone(), result: Ok(Box::new(m)) }
+            Done::Read { account, id: id.clone(), result: Ok((Box::new(m), seen)) }
         }
         Task::Mark { folder, id, mark } => {
             c.mark(folder, id, *mark)?;
@@ -420,8 +437,14 @@ impl Worker {
         let (mut l, mut task) = (l, task);
         let mut first = true;
         loop {
-            match over_imap(&mut c, account, &task) {
-                Ok(d) => d.into_iter().for_each(tell),
+            let mut rest = None;
+            match over_imap(&mut c, account, &task, &mut rest) {
+                Ok(d) => {
+                    d.into_iter().for_each(tell);
+                    if let Some(t) = rest {
+                        return Some(Job::Mail(l, t));
+                    }
+                }
                 // The server closed a connection that was waiting: once
                 // more over a new one.
                 Err(Error::Connect) if !first => return Some(Job::Mail(l, task)),
@@ -549,10 +572,15 @@ impl Worker {
                 }
                 Task::Read { id, unread, .. } => {
                     let m = mime::parse(&g.fetch(id)?);
-                    if *unread {
-                        let _ = g.mark(id, Mark::Seen(true));
+                    let marked = if *unread { g.mark(id, Mark::Seen(true)) } else { Ok(()) };
+                    if let Err(e) = &marked {
+                        println!("mail: not marked as read: {e:?}");
                     }
-                    Done::Read { account, id: id.clone(), result: Ok(Box::new(m)) }
+                    Done::Read {
+                        account,
+                        id: id.clone(),
+                        result: Ok((Box::new(m), marked.is_ok())),
+                    }
                 }
                 Task::Mark { id, mark, .. } => {
                     g.mark(id, *mark)?;

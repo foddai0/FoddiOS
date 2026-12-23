@@ -510,14 +510,25 @@ impl App {
         if !self.ask(item.account, task) {
             return;
         }
-        if unread {
-            self.list[n].m.seen = true;
-            self.count_unread(&item, -1);
-        }
         self.body_scroll = 0;
-        let mut item = item;
-        item.m.seen = true;
         self.open = Some(Open { item, message: None, lines: Vec::new(), width: 0 });
+    }
+
+    /// The server has a message as read. Not sooner: one that could not be
+    /// opened is still unread, and opening it again has to mark it.
+    fn now_read(&mut self, account: u32, id: &str) {
+        let mut found = self.list.iter_mut().filter(|i| i.account == account && i.m.id == id);
+        if let Some(i) = found.next().filter(|i| !i.m.seen) {
+            i.m.seen = true;
+            let i = i.clone();
+            self.count_unread(&i, -1);
+        }
+        if let Some(o) = &mut self.open
+            && o.item.account == account
+            && o.item.m.id == id
+        {
+            o.item.m.seen = true;
+        }
     }
 
     /// Takes the message shown out of the list and shows the next one.
@@ -1066,12 +1077,15 @@ impl App {
                 }
             }
             Done::Read { account, id, result } => {
+                if let Ok((_, true)) = &result {
+                    self.now_read(account, &id);
+                }
                 let Some(o) = &mut self.open else { return };
                 if o.item.account != account || o.item.m.id != id {
                     return;
                 }
                 match result {
-                    Ok(m) => {
+                    Ok((m, _)) => {
                         println!("mail: message shown, {} attachments", m.attachments.len());
                         o.message = Some(m);
                         o.width = 0;
