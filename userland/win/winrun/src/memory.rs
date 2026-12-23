@@ -465,6 +465,14 @@ impl Virtual {
         self.regions.iter().map(|r| r.size).sum()
     }
 
+    /// Bytes committed with `VirtualAlloc`.
+    pub fn committed(&self) -> u64 {
+        self.regions
+            .iter()
+            .map(|r| r.pages.iter().filter(|p| p.committed).count() as u64 * PAGE)
+            .sum()
+    }
+
     /// Reserves `size` bytes of address space.
     pub fn reserve(&mut self, size: u64) -> Option<u64> {
         let size = size.checked_add(GRANULE - 1)? & !(GRANULE - 1);

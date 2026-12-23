@@ -72,6 +72,7 @@ release moves it under its version when `develop` is merged into `main`.
 - The missing-function report lists the imports every Windows program lacks when it is loaded, and Claude can read the report with a new tool to answer which functions a program needs (ADR-0097).
 - ntdll's query functions answer the process, thread, system and object information classes that runtimes and browsers ask for, and Windows programs run in session 1 (ADR-0098).
 - Windows programs can start a child suspended, pass it inherited sections and files through a handle list, map sections into it and duplicate handles into it before it runs (ADR-0099).
+- Windows programs can put their children in job objects with an active process limit, kill on job close, a memory limit and clipboard restrictions, and follow them through I/O completion ports (ADR-0100).
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function

@@ -795,8 +795,18 @@ fn process_entry() -> Vec<u8> {
 
 /// The object type index of each NT type name (`ObjectTypeIndex` in the
 /// handle list; Windows numbers types from 2).
-const TYPES: [&str; 8] =
-    ["Process", "Thread", "File", "Key", "Section", "Event", "Mutant", "Semaphore"];
+const TYPES: [&str; 10] = [
+    "Process",
+    "Thread",
+    "File",
+    "Key",
+    "Section",
+    "Event",
+    "Mutant",
+    "Semaphore",
+    "Job",
+    "IoCompletion",
+];
 
 fn type_index(name: &str) -> u8 {
     TYPES.iter().position(|t| *t == name).map_or(0, |i| i as u8 + 2)
@@ -971,6 +981,8 @@ fn type_name(handle: u64) -> Option<&'static str> {
             crate::sync::Kind::Semaphore { .. } => "Semaphore",
             crate::sync::Kind::Thread { .. } => "Thread",
             crate::sync::Kind::Process { .. } => "Process",
+            crate::sync::Kind::Job(_) => "Job",
+            crate::sync::Kind::Port(_) => "IoCompletion",
             crate::sync::Kind::Named { kind, .. } => match kind {
                 libfoddi::winobj::KIND_EVENT => "Event",
                 libfoddi::winobj::KIND_MUTEX => "Mutant",

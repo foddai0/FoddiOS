@@ -35,6 +35,7 @@ const OP_FILE: u64 = 2;
 const OP_MAP: u64 = 3;
 const OP_UNMAP: u64 = 4;
 const OP_RESUME: u64 = 5;
+const OP_LIMITS: u64 = 6;
 
 /// Reply labels.
 const OK: u64 = 0;
@@ -116,6 +117,17 @@ fn access_word(m: &Mapping) -> u64 {
 /// A capability for `mem` to send (the parent keeps its own).
 fn copy_cap(mem: Handle) -> Result<Handle, u32> {
     ipc::cap_dup(mem, u32::MAX).map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)
+}
+
+/// Hands the child the limits of the job it joins (ADR-0100): the
+/// job's limit flags, the most memory it may commit (0: no limit) and its
+/// user-interface restrictions.
+pub fn limit(pid: u32, flags: u32, memory: u64, ui: u32) -> Result<(), u32> {
+    let mut msg = Message::new(OP_LIMITS);
+    msg.data[0] = flags as u64;
+    msg.data[1] = memory;
+    msg.data[2] = ui as u64;
+    request(pid, msg).map(|_| ())
 }
 
 /// Gives the child a handle for `object` (a section or a file), at the
@@ -321,6 +333,10 @@ fn serve(msg: &Message) -> Result<u64, u32> {
             } else {
                 Err(487) // ERROR_INVALID_ADDRESS
             }
+        }
+        OP_LIMITS => {
+            crate::jobs::set_own(msg.data[0] as u32, msg.data[1], msg.data[2] as u32);
+            Ok(0)
         }
         OP_RESUME => Ok(0),
         _ => Err(crate::api::error::INVALID_PARAMETER),

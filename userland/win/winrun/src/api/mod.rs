@@ -42,6 +42,7 @@ pub mod iconapi;
 pub mod imm32;
 pub mod inet;
 pub mod iphlpapi;
+pub mod jobapi;
 pub mod kernel32;
 pub mod keyboard;
 pub mod mmdevapi;
@@ -77,6 +78,7 @@ pub mod error {
     pub const ACCESS_DENIED: u32 = 5;
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
+    pub const BAD_LENGTH: u32 = 24;
     pub const NOT_SUPPORTED: u32 = 50;
     pub const INVALID_PARAMETER: u32 = 87;
     pub const BUFFER_OVERFLOW: u32 = 111;
@@ -190,6 +192,7 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| filemap::lookup(name))
         .or_else(|| synch::lookup(name))
         .or_else(|| procapi::lookup(name))
+        .or_else(|| jobapi::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))

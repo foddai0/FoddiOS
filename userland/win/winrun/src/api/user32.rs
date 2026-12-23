@@ -2162,6 +2162,10 @@ extern "win64" fn SetClipboardData(format: u32, mem: u64) -> u64 {
     if !clipboard::is_open() || mem == 0 {
         return 0;
     }
+    if crate::jobs::ui_forbids(crate::jobs::UI_WRITE_CLIPBOARD) {
+        process::set_last_error(super::error::ACCESS_DENIED);
+        return 0;
+    }
     let Some(size) = HEAP.size(mem as *mut u8) else { return 0 };
     // SAFETY: the program's global block of `size` bytes.
     let data = unsafe { core::slice::from_raw_parts(mem as *const u8, size as usize) }.to_vec();
@@ -2172,6 +2176,10 @@ extern "win64" fn SetClipboardData(format: u32, mem: u64) -> u64 {
 
 extern "win64" fn GetClipboardData(format: u32) -> u64 {
     if !clipboard::is_open() {
+        return 0;
+    }
+    if crate::jobs::ui_forbids(crate::jobs::UI_READ_CLIPBOARD) {
+        process::set_last_error(super::error::ACCESS_DENIED);
         return 0;
     }
     let Some(data) = clipboard::get(format) else { return 0 };

@@ -37,6 +37,7 @@ mod gdi;
 mod gui32;
 mod icons;
 mod input;
+mod jobs;
 mod layout;
 mod lists;
 mod loader;
