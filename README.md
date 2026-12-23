@@ -167,7 +167,8 @@ Settings > Accounts for the files in your folder in `Users`; it is off by
 default. The attachments you save, the calendars you export and restored
 backups go into that folder too. The names, sizes and dates of these files stay
 readable, and so do the files outside `Users`, such as calendar events, the
-names and addresses of your mail accounts and the logs. Files restored with
+names and addresses of your mail accounts and the logs. So do the copies of
+such data from a restored backup, in `FoddiOS/restored`. Files restored with
 version 1.1.0 or earlier are outside it too, in `Restored backups` at the root
 of the disk. From the sign-in until the next restart, every program, AI agents
 and network shares included, can open the encrypted files, also while the
@@ -224,12 +225,11 @@ encrypted backups if you set them up. A calendar you export and an attachment
 you save (to `Calendars` and `Downloads` in your folder in `Users`) are
 ordinary files: the assistant can read them when it works for you, and so can
 another AI program if you allow it that folder. Through FoddiOS's tools neither
-can open your mailboxes or the calendars kept in the `FoddiOS` folder. A backup
-you restore is different: the copies in `Restored backups` in your folder can
-include calendars, the names and addresses of your mail accounts and logs, and
-the assistant, network shares and programs allowed to use your folder can read
-them. Delete them when you no longer need them. What you export and save is
-encrypted only if you encrypt the files in your folder; the calendars in the
+can open your mailboxes or the calendars kept in the `FoddiOS` folder. When you
+restore a backup, the copies of what was in that folder (calendars, the names
+and addresses of your mail accounts, logs) go to `FoddiOS/restored`, where the
+same holds; delete them when you no longer need them. What you export and save
+is encrypted only if you encrypt the files in your folder; the calendars in the
 `FoddiOS` folder are never encrypted, since it is outside yours. Passwords,
 sign-in tokens and the private addresses of published calendars are kept there
 encrypted, so that you stay signed in, until you remove the account in the app.

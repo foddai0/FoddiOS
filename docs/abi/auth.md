@@ -17,14 +17,14 @@ second, which follows it. The reply's label is 0 or a negative error code.
 
 | Label | Name | Parts | Reply |
 |---|---|---|---|
-| 1 | `AUTH_STATUS` | – | `data[0]` bit 0 there is a password, bit 1 the device key is open; `data[1]` how long sign-in is still paused (ms); `data[2]` 1 when there is a disk to keep a password on; `data[3]` (known after the sign-in) bit 0 the user's files are encrypted, bit 1 their key does not open |
+| 1 | `AUTH_STATUS` | – | `data[0]` bit 0 there is a password, bit 1 the device key is open; `data[1]` how long sign-in is still paused (ms); `data[2]` 1 when there is a disk to keep a password on; `data[3]` (known after the sign-in) bit 0 the user's files are encrypted, bit 1 their key does not open, or `AUTH_ENCRYPT_FILES` found since the start that it is missing |
 | 2 | `AUTH_SIGN_IN` | password | `EACCES` wrong (`data[1]` the pause it brought, ms), `EBUSY` paused (`data[1]`) |
 | 3 | `AUTH_SET` | password there is (empty without one), new password | the new recovery code, `data[1]` its length |
 | 4 | `AUTH_REMOVE` | password | |
 | 5 | `AUTH_RECOVER` | recovery code, new password | the new recovery code; also signs in |
 | 6 | `AUTH_KEY` | – | `data[0..4]` the device key; `EAGAIN` before the first sign-in |
 | 7 | `AUTH_WATCH` | `cap` a notification, `data[0]` bits | signals the bits at the sign-in that opens the device key; `data[0]` 1 if it is open already. One for each badge |
-| 8 | `AUTH_ENCRYPT_FILES` | `data[0]` 1 on, 0 off; no object | `ENOENT` on without a password, `EAGAIN` before the sign-in, `EACCES` when the files' key does not open (ADR-0112) |
+| 8 | `AUTH_ENCRYPT_FILES` | `data[0]` 1 on, 0 off; no object | `ENOENT` on without a password, `EAGAIN` before the sign-in, `EACCES` when the files' key does not open, or is missing while there are encrypted files (ADR-0112) |
 | 16 | `SECRET_PUT` | name (at most 64 bytes), value (at most 8 KiB) | `ENOSPC` past 32 secrets |
 | 17 | `SECRET_GET` | name | the value, `data[1]` its length; `ENOENT` |
 | 18 | `SECRET_DELETE` | name | `ENOENT` |

@@ -152,6 +152,10 @@ pub const FS_ENCRYPT: u64 = 24;
 /// files left out (no room for a second copy, or an error); `data[3]` 1
 /// while there are more to change.
 pub const FS_ENCRYPTION: u64 = 25;
+/// FS, `/disk` only, from `authd` like [`FS_ENCRYPT`]: whether any file on
+/// the volume is encrypted. Reply: `data[0]` 1 or 0. It looks at every
+/// folder, so it is only asked before a first key is made.
+pub const FS_ANY_ENCRYPTED: u64 = 26;
 /// `authd`'s badge on the server of `/disk`; `vfs` counts its own from 1.
 pub const KEYS_BADGE: u64 = 1 << 63;
 /// Groups of a user at most ([`FS_IDENTITY`]).

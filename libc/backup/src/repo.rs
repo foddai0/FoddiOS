@@ -23,7 +23,7 @@ pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
 /// credentials, and the keys that only make sense on this machine (the AI
 /// agents' keys and the apps' secrets with the key that opens them, sealed or
 /// not (ADR-0096), the web panel's and the remote desktop's).
-pub const NEVER: [&str; 14] = [
+pub const NEVER: [&str; 15] = [
     "FoddiOS/backup",
     "FoddiOS/device-key",
     "FoddiOS/user-keys",
@@ -38,7 +38,13 @@ pub const NEVER: [&str; 14] = [
     "FoddiOS/claude-key",
     "FoddiOS/tls",
     "FoddiOS/remote-tls",
+    SYSTEM_RESTORED,
 ];
+/// The system's folder on a volume, which AI agents' file tools, network
+/// shares and Windows programs may not open.
+const SYSTEM: &str = "FoddiOS";
+/// Where a restore of everything puts the copies of what was in it.
+pub const SYSTEM_RESTORED: &str = "FoddiOS/restored";
 /// The folder for restored files, in the user's folder (`Users/<name>/`) or,
 /// before version 1.2, at the root of the disk. Left out of backups: it only
 /// holds copies of what is in them.
@@ -963,6 +969,49 @@ impl<S: Store> Repository<S> {
             }
         }
         Ok(stats)
+    }
+
+    /// Restores everything in a snapshot into `target`, but what was in the
+    /// system's folder on `/disk` (calendars, mail accounts, logs) into
+    /// `system`, which is only made when there is some. Returns what went
+    /// into each.
+    pub fn restore_all(
+        &mut self,
+        snapshot: &Id,
+        sink: &mut dyn Sink,
+        target: &str,
+        system: &str,
+    ) -> Result<(RestoreStats, RestoreStats), Error> {
+        let (mut user, mut apart) = (RestoreStats::default(), RestoreStats::default());
+        sink.create_dir(target)?;
+        let snap = self.load_snapshot(snapshot)?;
+        for node in self.load_tree(&snap.tree)?.nodes {
+            let path = snap.paths.iter().find(|p| last_part(p) == node.name);
+            let path = path.map_or("", |p| p.trim_matches('/'));
+            let mut parts = path.split('/');
+            let on_disk = parts.next() == Some("disk");
+            match (on_disk, parts.next(), &node.content) {
+                (true, Some(top), _) if top.eq_ignore_ascii_case(SYSTEM) => {
+                    sink.create_dir(system)?;
+                    self.restore_node(&node, sink, system, &mut apart)?;
+                }
+                (true, None, Content::Dir(tree)) => {
+                    let dir = join(target, &node.name);
+                    sink.create_dir(&dir)?;
+                    user.dirs += 1;
+                    for child in self.load_tree(tree)?.nodes {
+                        if child.name.eq_ignore_ascii_case(SYSTEM) {
+                            sink.create_dir(system)?;
+                            self.restore_node(&child, sink, system, &mut apart)?;
+                        } else {
+                            self.restore_node(&child, sink, &dir, &mut user)?;
+                        }
+                    }
+                }
+                _ => self.restore_node(&node, sink, target, &mut user)?,
+            }
+        }
+        Ok((user, apart))
     }
 
     fn restore_node(

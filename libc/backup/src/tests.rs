@@ -683,6 +683,36 @@ fn restored_files_are_left_out() {
 }
 
 #[test]
+fn the_systems_data_is_restored_apart() {
+    let mut rng = TestRng(13);
+    let mut store = MemStore::default();
+    new_repo(&mut store, &mut rng);
+    let mut fs = sample();
+    let system = ["/disk/FoddiOS/calendar/a.ics", "/disk/FoddiOS/restored/old/b.ics"];
+    let own = ["/disk/Users/Anna/d.txt", "/disk/Users/Anna/FoddiOS/e.txt", "/usb/FoddiOS/f.txt"];
+    system.iter().chain(&own).for_each(|p| fs.add(p, b"text".to_vec(), 1));
+    let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+    let mut restore = |paths: &[&str], time| {
+        let (id, _) = repo.backup(&mut fs, &opts(paths, &[], time), &mut rng).unwrap();
+        let mut out = MemFs::default();
+        let (_, apart) = repo.restore_all(&id, &mut out, "/new", "/apart").unwrap();
+        (files_under(&out, "/new"), files_under(&out, "/apart"), apart.files)
+    };
+    let (user, apart, files) = restore(&["/disk", "/usb"], 100);
+    assert!(own.iter().all(|p| user.contains_key(*p)), "{:?}", user.keys());
+    assert!(!user.keys().any(|p| p.starts_with("/disk/FoddiOS")), "{:?}", user.keys());
+    // Copies of an earlier restore are not backed up.
+    assert_eq!(apart.keys().collect::<Vec<_>>(), ["/FoddiOS/calendar/a.ics"]);
+    assert_eq!(files, 1);
+    // Also when the plan names a folder inside it.
+    let (user, apart, _) = restore(&["/disk/FoddiOS/calendar", "/disk/Users"], 200);
+    assert!(user.contains_key("/Users/Anna/d.txt") && !user.contains_key("/calendar/a.ics"));
+    assert_eq!(apart.keys().collect::<Vec<_>>(), ["/calendar/a.ics"]);
+    // Nothing of the system's: no folder for it.
+    assert_eq!(restore(&["/disk/Users"], 300).2, 0);
+}
+
+#[test]
 fn passphrase_change() {
     let mut rng = TestRng(11);
     let mut store = MemStore::default();

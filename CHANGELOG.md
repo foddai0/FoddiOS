@@ -187,17 +187,23 @@ release moves it under its version when `develop` is merged into `main`.
   in Settings > Accounts; it needs a password. The contents of the files in
   `Users` can then be opened only after the sign-in. Names, sizes, dates and
   files outside `Users` stay readable, and traces of older contents can remain
-  on the disk. The attachments Mail saves, exported calendars and restored
-  backups go into your folder, so they are covered. Backups leave out the
-  folder `Restored backups`. Files restored with FoddiOS 1.1.0 or earlier stay
-  in `Restored backups` at the root of the disk and are not encrypted: move
-  them into your folder or delete them. After the sign-in every program can
-  open the files, also while the screen is locked. Settings says so when the
-  key of the files is damaged. If you lose both the password and the recovery
-  code, the files are lost: make a backup first. Older FoddiOS versions and
-  other systems cannot open the encrypted files and can damage them if they
-  write to the disk or defragment it: turn the encryption off, and wait until
-  it has finished, before you use one. The code has not been audited.
+  on the disk. The attachments Mail saves and exported calendars go into your
+  folder, and restored backups into `Restored backups` in it, so they are
+  covered. The system's data in a backup (calendars, mail account names, logs)
+  is restored into `FoddiOS/restored`, which is not encrypted and which AI
+  agents and network shares cannot open through FoddiOS. Backups leave out
+  `Restored backups` and `FoddiOS/restored`, but not the rest of your folder.
+  Files restored with FoddiOS 1.1.0 or earlier stay in `Restored backups` at
+  the root of the disk and are not encrypted: move them into your folder or
+  delete them. After the sign-in every program can open the files, also while
+  the screen is locked. Settings says so when the key of the files is damaged.
+  If the key is missing, Settings says so when you turn the encryption on, and
+  no new key is made while there are encrypted files. If you lose both the
+  password and the recovery code, the files are lost: make a backup first.
+  Older FoddiOS versions and other systems cannot open the encrypted files and
+  can damage them if they write to the disk or defragment it: turn the
+  encryption off, and wait until it has finished, before you use one. The code
+  has not been audited.
 - Secrets on the disk: with a password, the key that seals the Claude key
   and those of other AI services, the sign-ins of Calendar and Mail, the
   backup passphrase and the credentials of backup destinations (cloud

@@ -1167,7 +1167,8 @@ impl Settings<'_> {
                 self.backup.note = Some(match result {
                     Ok(r) => {
                         println!("settings: backup: restored {} files", r.data[1]);
-                        ("backup.restored", false)
+                        let system = r.data[3] > 0;
+                        (if system { "backup.restored.system" } else { "backup.restored" }, false)
                     }
                     Err(e) => {
                         println!("settings: backup: restore failed: error {e}");
