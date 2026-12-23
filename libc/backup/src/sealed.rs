@@ -1,10 +1,12 @@
 //! The passphrase and the destinations' secrets as FoddiOS keeps them on
-//! this machine: sealed with ChaCha20-Poly1305 (RFC 8439) under a random
-//! device key, as the agents' keys are (ADR-0064).
+//! this machine: sealed with ChaCha20-Poly1305 (RFC 8439) under the
+//! computer's random device key, as the agents' keys are (ADR-0064,
+//! ADR-0096).
 //!
 //! What this protects: the secrets are not readable in their files, in a
-//! copy of them, or by a program shown one of them. What it does not
-//! protect: someone who has the whole disk has the device key too.
+//! copy of them, or by a program shown one of them. With a user password the
+//! device key is itself encrypted with it, so the whole disk does not open
+//! them either; without one, someone who has the whole disk has the key too.
 //!
 //! A file is the magic, the nonce (12 bytes), the sealed text and the tag
 //! (16 bytes). The magic and what the file is for are authenticated, so one
@@ -61,6 +63,33 @@ pub fn open(key: &[u8; 32], what: &str, file: &[u8]) -> Option<String> {
     String::from_utf8(text).ok()
 }
 
+/// What a file was found under.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Under {
+    Key,
+    /// The key that `backupd` had of its own in earlier versions.
+    OldKey,
+    /// Nothing: plain text, from before the files were sealed.
+    Nothing,
+}
+
+/// The text of the file `what`, from this version or an earlier one. `None`
+/// when it is empty or neither key opens it.
+pub fn open_any(
+    key: &[u8; 32],
+    old: Option<&[u8; 32]>,
+    what: &str,
+    file: &[u8],
+) -> Option<(String, Under)> {
+    if !is_sealed(file) {
+        let text = core::str::from_utf8(file).ok()?.trim_end_matches('\n');
+        return (!text.is_empty()).then(|| (text.into(), Under::Nothing));
+    }
+    open(key, what, file)
+        .map(|t| (t, Under::Key))
+        .or_else(|| open(old?, what, file).map(|t| (t, Under::OldKey)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +126,25 @@ mod tests {
             assert_eq!(open(&key, "secrets", &file[..i]), None);
         }
         assert_eq!(open(&key, "x", &seal(&key, "x", "", &mut rng)).as_deref(), Some(""));
+    }
+
+    #[test]
+    fn files_of_earlier_versions() {
+        let mut rng = Count(90);
+        let (mut key, mut old) = ([0u8; 32], [0u8; 32]);
+        rng.fill(&mut key);
+        rng.fill(&mut old);
+        let text = "a made-up phrase";
+        let found = |under| Some((String::from(text), under));
+        let now = seal(&key, "p", text, &mut rng);
+        let before = seal(&old, "p", text, &mut rng);
+        assert_eq!(open_any(&key, None, "p", &now), found(Under::Key));
+        assert_eq!(open_any(&key, Some(&old), "p", &now), found(Under::Key));
+        assert_eq!(open_any(&key, Some(&old), "p", &before), found(Under::OldKey));
+        assert_eq!(open_any(&key, None, "p", &before), None);
+        assert_eq!(open_any(&key, Some(&old), "q", &before), None);
+        assert_eq!(open_any(&key, None, "p", b"a made-up phrase\n"), found(Under::Nothing));
+        assert_eq!(open_any(&key, Some(&old), "p", b"\n"), None);
+        assert_eq!(open_any(&key, Some(&old), "p", b""), None);
     }
 }

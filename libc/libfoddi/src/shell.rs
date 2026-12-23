@@ -32,6 +32,9 @@ pub const SHELL_OPEN_PATH: u64 = 6;
 /// claude-d's capability has none.
 pub const BADGE_APPS: u64 = 1;
 
+/// The badge of the capability Mail uses: it may only open Calendar.
+pub const BADGE_MAIL: u64 = 2;
+
 /// Packs a short name into message words.
 pub fn pack(name: &str, words: &mut [u64]) {
     let mut bytes = [0u8; 32];

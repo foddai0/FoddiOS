@@ -1,0 +1,193 @@
+//! What the app keeps on the disk: only the accounts, in
+//! `FoddiOS/mail/accounts.conf`, one per line, fields separated by `|`:
+//!
+//! ```text
+//! account=1|imap|Anna Rossi|anna@example.com|anna|imap.example.com|smtp.example.com
+//! ```
+//!
+//! No message is written to the disk, except the attachments the user
+//! saves. Passwords are not here (see `foddi_online::secrets`).
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+use libfoddi::fs::Mount;
+use libfoddi::println;
+use libfoddi::syscall::ENOENT;
+
+const DIR: &str = "FoddiOS/mail";
+const CONF: &str = "FoddiOS/mail/accounts.conf";
+/// Where attachments are saved.
+const DOWNLOADS: &str = "Downloads";
+/// Where Calendar looks for an event that Mail hands over.
+const CALENDAR: &str = "FoddiOS/calendar";
+const INCOMING: &str = "FoddiOS/calendar/incoming.ics";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    /// Microsoft Graph, signed in with a code.
+    Microsoft,
+    /// IMAP and SMTP, with user name and password.
+    Imap,
+}
+
+#[derive(Clone, Debug)]
+pub struct Account {
+    pub id: u32,
+    pub kind: Kind,
+    /// The sender's name in the messages written here.
+    pub name: String,
+    pub email: String,
+    pub user: String,
+    pub imap: String,
+    pub smtp: String,
+}
+
+pub struct Store {
+    pub disk: Option<Mount>,
+    pub accounts: Vec<Account>,
+}
+
+fn clean(s: &str) -> String {
+    s.chars().map(|c| if c == '|' || c.is_control() { ' ' } else { c }).collect()
+}
+
+/// A whole file of at most `max` bytes.
+pub fn read(m: &mut Mount, path: &str, max: u64) -> Result<Vec<u8>, i64> {
+    let f = m.open(path)?;
+    let size = f.size;
+    m.close(f);
+    if size > max {
+        return Err(libfoddi::syscall::ENOMEM);
+    }
+    let mut buf = alloc::vec![0u8; size as usize];
+    let n = m.read_file(path, &mut buf)?;
+    if n < buf.len() { Err(libfoddi::syscall::EIO) } else { Ok(buf) }
+}
+
+fn folder(m: &mut Mount, path: &str) {
+    if let Ok(f) = m.create(path, true) {
+        m.close(f);
+    }
+}
+
+impl Store {
+    pub fn load(disk: Option<Mount>) -> Store {
+        let mut s = Store { disk, accounts: Vec::new() };
+        let Some(m) = s.disk.as_mut() else { return s };
+        let text = match read(m, CONF, 1 << 20) {
+            Err(ENOENT) => read(m, &alloc::format!("{CONF}.new"), 1 << 20),
+            r => r,
+        };
+        match text {
+            Ok(b) => s.accounts = String::from_utf8_lossy(&b).lines().filter_map(account).collect(),
+            Err(ENOENT) => {}
+            Err(e) => println!("mail: cannot read the settings: error {e}"),
+        }
+        s
+    }
+
+    pub fn account(&self, id: u32) -> Option<&Account> {
+        self.accounts.iter().find(|a| a.id == id)
+    }
+
+    pub fn next_id(&self) -> u32 {
+        self.accounts.iter().map(|a| a.id).max().unwrap_or(0) + 1
+    }
+
+    /// Saves the accounts so that a power cut leaves the old or the new
+    /// list.
+    pub fn save(&mut self) -> bool {
+        let mut o = String::new();
+        for a in &self.accounts {
+            let kind = if a.kind == Kind::Microsoft { "microsoft" } else { "imap" };
+            let _ = write!(o, "account={}|{kind}", a.id);
+            for v in [&a.name, &a.email, &a.user, &a.imap, &a.smtp] {
+                let _ = write!(o, "|{}", clean(v));
+            }
+            o.push('\n');
+        }
+        let Some(m) = self.disk.as_mut() else { return false };
+        folder(m, "FoddiOS");
+        folder(m, DIR);
+        let new = alloc::format!("{CONF}.new");
+        let r = m.save(&new, o.as_bytes()).and_then(|()| match m.remove(CONF) {
+            Ok(()) | Err(ENOENT) => m.rename(&new, CONF),
+            Err(e) => Err(e),
+        });
+        r.inspect_err(|e| println!("mail: settings not saved: error {e}")).is_ok()
+    }
+
+    /// Saves an attachment in Downloads under a name not taken yet, and
+    /// returns its path.
+    pub fn save_attachment(&mut self, name: &str, data: &[u8]) -> Option<String> {
+        let m = self.disk.as_mut()?;
+        folder(m, DOWNLOADS);
+        let (stem, end) = match name.rfind('.') {
+            Some(i) if i > 0 => name.split_at(i),
+            _ => (name, ""),
+        };
+        for n in 1..1000 {
+            let path = if n == 1 {
+                alloc::format!("{DOWNLOADS}/{stem}{end}")
+            } else {
+                alloc::format!("{DOWNLOADS}/{stem} ({n}){end}")
+            };
+            match m.open(&path) {
+                Ok(f) => m.close(f),
+                Err(ENOENT) => {
+                    let r = m.save(&path, data);
+                    let _ = r.inspect_err(|e| println!("mail: attachment not saved: error {e}"));
+                    return r.is_ok().then_some(path);
+                }
+                Err(_) => return None,
+            }
+        }
+        None
+    }
+
+    /// Leaves an event for Calendar, which shows it in its form.
+    pub fn hand_over(&mut self, ics: &str) -> bool {
+        let Some(m) = self.disk.as_mut() else { return false };
+        folder(m, "FoddiOS");
+        folder(m, CALENDAR);
+        m.save(INCOMING, ics.as_bytes()).is_ok()
+    }
+
+    /// What is in a folder: folders first, by name, without the system's.
+    pub fn list(&mut self, dir: &str) -> Vec<(String, bool)> {
+        let mut out = Vec::new();
+        let Some(m) = self.disk.as_mut() else { return out };
+        let Ok(d) = m.open(dir) else { return out };
+        let mut i = 0;
+        while let Ok(Some(e)) = m.read_dir(&d, i) {
+            i += 1;
+            let system = dir.is_empty() && e.name().eq_ignore_ascii_case("FoddiOS");
+            if !e.name().starts_with('.') && !system && out.len() < 1000 {
+                out.push((String::from(e.name()), e.is_dir));
+            }
+        }
+        m.close(d);
+        out.sort_by_key(|(n, dir)| (!dir, n.to_lowercase()));
+        out
+    }
+}
+
+fn account(line: &str) -> Option<Account> {
+    let f: Vec<&str> = line.strip_prefix("account=")?.split('|').collect();
+    let own = |i: usize| f.get(i).map(|s| String::from(*s));
+    Some(Account {
+        id: f[0].parse().ok().filter(|n| *n > 0)?,
+        kind: match *f.get(1)? {
+            "microsoft" => Kind::Microsoft,
+            "imap" => Kind::Imap,
+            _ => return None,
+        },
+        name: own(2)?,
+        email: own(3)?,
+        user: own(4)?,
+        imap: own(5)?,
+        smtp: own(6)?,
+    })
+}

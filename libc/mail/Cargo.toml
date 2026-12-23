@@ -1,0 +1,12 @@
+[package]
+name = "foddi-mail"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS mail: IMAP and SMTP clients, reading and writing messages (MIME), mail through Microsoft Graph"
+publish = false
+
+[dependencies]
+foddi-json = { path = "../json" }
+foddi-locale = { path = "../locale" }
+foddi-online = { path = "../online" }
+foddi-calendar = { path = "../calendar" }

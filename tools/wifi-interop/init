@@ -1,0 +1,53 @@
+#!/bin/busybox sh
+# First program of the interop test's virtual machine (see run.sh): two
+# simulated radios, hostapd on the first, FoddiOS's client on the second.
+# The passwords are made up at each run.
+/bin/busybox mkdir -p /proc /sys /dev /tmp /run
+/bin/busybox --install -s /bin
+export PATH=/bin:/usr/sbin:/usr/bin:/sbin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+for m in ccm ctr cmac gcm arc4; do modprobe $m 2>/dev/null; done
+modprobe mac80211_hwsim radios=2 || echo "no hwsim"
+ip link set lo up
+ip link set wlan1 address 02:00:00:00:77:02
+ip link set wlan1 up
+iw dev wlan1 interface add mon0 type monitor
+ip link set mon0 up
+iw dev mon0 set channel 1 2>&1
+run() { # name, expected, password, config lines
+  name=$1; exp=$2; pw=$3; shift 3
+  { echo "interface=wlan0
+driver=nl80211
+ssid=FoddiOS interop
+hw_mode=g
+channel=1
+ctrl_interface=/run/hostapd"; for l in "$@"; do echo "$l"; done; } > /tmp/h.conf
+  hostapd /tmp/h.conf > /tmp/h.log 2>&1 &
+  P=$!; sleep 2
+  ip addr add 192.168.77.1/24 dev wlan0 2>/dev/null
+  echo "=== $name"
+  wifi-interop mon0 02:00:00:00:77:02 "$pw" $exp > /tmp/o.log 2>&1 
+  cat /tmp/o.log
+  grep -q "RESULT passed" /tmp/o.log || tail -30 /tmp/h.log
+  kill $P; wait $P 2>/dev/null
+}
+PW="$(od -An -N8 -tx1 /dev/urandom | tr -d " \n")"
+WRONG="$(od -An -N8 -tx1 /dev/urandom | tr -d " \n")"
+RSN="wpa=2
+rsn_pairwise=CCMP"
+SAE="wpa_key_mgmt=SAE
+ieee80211w=2
+sae_require_mfp=1"
+run open ok "" 
+run wpa2 ok "$PW" "$RSN" "wpa_passphrase=$PW" wpa_key_mgmt=WPA-PSK
+run wpa2-sha256-pmf ok "$PW" "$RSN" "wpa_passphrase=$PW" wpa_key_mgmt=WPA-PSK-SHA256 ieee80211w=2
+run wpa2-wrong wrong-password "$WRONG" "$RSN" "wpa_passphrase=$PW" wpa_key_mgmt=WPA-PSK
+run wpa3-hunting ok "$PW" "$RSN" "wpa_passphrase=$PW" "$SAE" sae_pwe=0
+run wpa3-h2e ok "$PW" "$RSN" "wpa_passphrase=$PW" "$SAE" sae_pwe=1
+run wpa3-token ok "$PW" "$RSN" "wpa_passphrase=$PW" "$SAE" sae_pwe=0 sae_anti_clogging_threshold=0
+run wpa3-h2e-token ok "$PW" "$RSN" "wpa_passphrase=$PW" "$SAE" sae_pwe=1 sae_anti_clogging_threshold=0
+run wpa3-wrong wrong-password "$WRONG" "$RSN" "wpa_passphrase=$PW" "$SAE" sae_pwe=2
+run mixed ok "$PW" "$RSN" "wpa_passphrase=$PW" "wpa_key_mgmt=WPA-PSK SAE" ieee80211w=1 sae_pwe=2 transition_disable=0x01
+run rekey rekey "$PW" "$RSN" "wpa_passphrase=$PW" "$SAE" wpa_group_rekey=2
+echo "ALL DONE"
+poweroff -f

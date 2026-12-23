@@ -16,6 +16,9 @@
 //! route chat 0
 //! route security 1 0
 //! ```
+//!
+//! `review weekly` turns the weekly security review on; `price=IN/OUT`
+//! on a provider is the user's own price for it.
 
 use core::fmt::Write;
 
@@ -74,11 +77,17 @@ pub struct Agent {
     pub host: Name<64>,
     /// Path before `/chat/completions`, such as `/v1`.
     pub path: Name<32>,
+    /// What the user says the service costs, for a model that is not in
+    /// the price list: input and output, in millionths of a dollar per
+    /// million tokens.
+    pub price: Option<(u32, u32)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Config {
     pub caps: Caps,
+    /// The weekly security review is on (it starts off: it costs money).
+    pub review: bool,
     pub agents: [Option<Agent>; PROVIDERS],
     /// For each task, the agents (slots of `agents`) in order of preference.
     routes: [[u8; PER_TASK]; Task::ALL.len()],
@@ -103,8 +112,14 @@ impl Config {
             model: Name::empty(),
             host: Name::empty(),
             path: Name::empty(),
+            price: None,
         });
-        Config { caps: Caps::DEFAULT, agents, routes: [[0, NONE, NONE, NONE]; Task::ALL.len()] }
+        Config {
+            caps: Caps::DEFAULT,
+            review: false,
+            agents,
+            routes: [[0, NONE, NONE, NONE]; Task::ALL.len()],
+        }
     }
 
     /// The agents of a task, in order of preference: (slot, agent).
@@ -148,6 +163,25 @@ impl Config {
         }
     }
 
+    /// Claude in slot 0 and only there, whatever the file says: the key
+    /// saved for that slot is the Claude key, and Mail's questions go to
+    /// it because the user was told that they go to Claude. Returns true
+    /// if something had to change.
+    pub fn claude_in_slot_0(&mut self) -> bool {
+        let mut changed = false;
+        for slot in 1..PROVIDERS {
+            if self.agents[slot].is_some_and(|a| a.kind == Provider::Anthropic) {
+                self.remove(slot);
+                changed = true;
+            }
+        }
+        if self.agents[0].is_none_or(|a| a.kind != Provider::Anthropic) {
+            self.agents[0] = Config::new().agents[0];
+            changed = true;
+        }
+        changed
+    }
+
     /// The slots whose saved key must be forgotten when `new` replaces
     /// this configuration (bit `n` for slot `n`): the agent is gone, or it
     /// now names another service. A key is for one service only: it must
@@ -169,6 +203,9 @@ impl Config {
     pub fn write(&self, out: &mut [u8]) -> Option<usize> {
         let mut w = crate::Out::new(out);
         let _ = writeln!(w, "budget daily={} monthly={}", self.caps.daily, self.caps.monthly);
+        if self.review {
+            let _ = writeln!(w, "review weekly");
+        }
         for (i, a) in self.agents.iter().enumerate() {
             let Some(a) = a else { continue };
             let _ = write!(w, "provider {i} kind={} name={}", a.kind.word(), a.name.as_str());
@@ -178,6 +215,9 @@ impl Config {
                 if !value.is_empty() {
                     let _ = write!(w, " {key}={value}");
                 }
+            }
+            if let Some((input, output)) = a.price {
+                let _ = write!(w, " price={input}/{output}");
             }
             let _ = writeln!(w);
         }
@@ -212,6 +252,7 @@ impl Config {
                         }
                     }
                 }
+                Some("review") => c.review = words.next() == Some("weekly"),
                 Some("provider") => {
                     let slot = words.next().and_then(number).map(|n| n as usize);
                     let Some(slot) = slot.filter(|&s| s < PROVIDERS) else { continue };
@@ -247,6 +288,7 @@ fn parse_agent<'a>(words: impl Iterator<Item = &'a str>) -> Option<Agent> {
         model: Name::empty(),
         host: Name::empty(),
         path: Name::empty(),
+        price: None,
     };
     let mut kind = None;
     for w in words {
@@ -256,12 +298,29 @@ fn parse_agent<'a>(words: impl Iterator<Item = &'a str>) -> Option<Agent> {
             "name" => a.name = Name::new(value)?,
             "model" => a.model = Name::new(value)?,
             "host" => a.host = host(value)?,
+            "price" => {
+                let (input, output) = value.split_once('/')?;
+                let price = |v| number(v).and_then(|n| u32::try_from(n).ok());
+                a.price = Some((price(input)?, price(output)?));
+            }
             "path" => a.path = Name::new(value).filter(|_| value.starts_with('/'))?,
             _ => {}
         }
     }
     a.kind = kind?;
     (!a.name.is_empty()).then_some(a)
+}
+
+/// Reads a price typed as dollars (`2`, `0.15`, `2,50`) into millionths of
+/// a dollar; at most $1,000.
+pub fn dollars(text: &str) -> Option<u32> {
+    let (whole, part) = text.split_once(['.', ',']).unwrap_or((text, "0"));
+    if part.len() > 6 {
+        return None;
+    }
+    let whole = number(whole).filter(|&w| w <= 1000)?;
+    let scale = 10u64.pow(6 - part.len() as u32);
+    u32::try_from(whole * 1_000_000 + number(part)? * scale).ok()
 }
 
 /// A host name: letters, digits, dots and hyphens only, so nothing typed
@@ -287,6 +346,21 @@ mod tests {
         route security 1 0\n\
         route repair 3 1 0\n\
         route optimization 0\n";
+
+    #[test]
+    fn slot_0_is_always_claude_and_alone() {
+        let text = "provider 0 kind=openai name=X model=m\n\
+                    provider 1 kind=anthropic name=Y\n\
+                    provider 2 kind=local name=Z model=z\n\
+                    route chat 1 2 0\n";
+        let mut c = Config::parse(text);
+        assert!(c.claude_in_slot_0());
+        assert_eq!(c.agents[0], Config::new().agents[0]);
+        assert_eq!(c.agents[1], None);
+        assert_eq!(slots(&c, Task::Chat), [2, 0]);
+        assert!(!c.claude_in_slot_0());
+        assert!(!Config::new().claude_in_slot_0());
+    }
 
     #[test]
     fn a_key_never_follows_its_slot_to_another_service() {
@@ -335,6 +409,27 @@ mod tests {
         let n = c.write(&mut buf).unwrap();
         assert_eq!(core::str::from_utf8(&buf[..n]).unwrap(), FILE);
         assert!(c.write(&mut buf[..64]).is_none());
+    }
+
+    #[test]
+    fn the_users_own_price_and_the_review() {
+        let text = FILE.replace("path=/v1", "path=/v1 price=600000/2500000");
+        let text = text.replace("monthly=2000000000\n", "monthly=2000000000\nreview weekly\n");
+        let c = Config::parse(&text);
+        assert_eq!(c.agents[1].unwrap().price, Some((600_000, 2_500_000)));
+        assert!(c.review && !Config::parse(FILE).review);
+        let mut buf = [0u8; 1024];
+        let n = c.write(&mut buf).unwrap();
+        assert_eq!(core::str::from_utf8(&buf[..n]).unwrap(), text);
+        // A price does not change the service: the key stays.
+        assert_eq!(Config::parse(FILE).keys_to_forget(&c), 0);
+
+        assert_eq!(dollars("2"), Some(2_000_000));
+        assert_eq!(dollars("0.15"), Some(150_000));
+        assert_eq!(dollars("2,50"), Some(2_500_000));
+        for bad in ["", ".", "1.", "-1", "1.2.3", "1e3", "0.1234567", "1001"] {
+            assert_eq!(dollars(bad), None, "{bad}");
+        }
     }
 
     #[test]

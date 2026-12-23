@@ -293,7 +293,12 @@ impl Settings<'_> {
         let title = tr_fmt(l, "settings.devices.found", count.as_str(), &mut buf);
         f.medium14.draw(c, r.x + 20, r.y + 28, title, color::foreground());
         if self.devices.total == 0 {
-            let key = if allowed { "settings.devices.none" } else { "settings.devices.off" };
+            let wifi = self.net_state.and_then(|n| n.status).is_some_and(|s| s.wifi);
+            let key = match (allowed, wifi) {
+                (false, _) => "settings.devices.off",
+                (true, true) => "settings.devices.wifi",
+                (true, false) => "settings.devices.none",
+            };
             f.regular14.draw(c, r.x + 20, r.y + 56, tr(l, key), color::muted());
         }
         if self.devices.total == 0 {

@@ -1,0 +1,8 @@
+[package]
+name = "foddi-ntfs"
+version = "0.1.0"
+edition = "2024"
+description = "Read-only NTFS (ADR-0108): written from published descriptions of the format, never from the code of other drivers"
+publish = false
+
+[dependencies]

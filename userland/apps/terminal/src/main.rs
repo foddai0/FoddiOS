@@ -30,11 +30,14 @@
 
 use core::fmt::Write;
 
+use foddi_agents::origin;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Font, Rect};
 use foddi_locale::{Lang, Text, tr};
-use libfoddi::claude::{Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL};
+use libfoddi::claude::{
+    AGENT_CLAUDE, AgentName, Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL, confirm_key,
+};
 use libfoddi::display::Surface;
 use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, key};
 use libfoddi::fs::{self, Mount};
@@ -152,8 +155,8 @@ struct Term<'a> {
     question: Option<Line>,
     /// The question came from a sentence, not from `ask`.
     implicit: bool,
-    /// The user agreed to send sentences to Claude in this session.
-    sentences_ok: bool,
+    /// The agent the user agreed to send sentences to in this session.
+    sentences_ok: Option<AgentName>,
     /// While set, printed text stays out of the log; counts the lines.
     private: Option<usize>,
     done: bool,
@@ -748,22 +751,28 @@ impl<'a> Term<'a> {
     fn ask(&mut self, d: &mut Display, win: &mut Surface) {
         let Some(q) = self.question.take() else { return };
         let lang = self.lang;
-        if self.implicit && !self.sentences_ok {
-            self.print(tr(lang, "term.claude.send_sentence"));
+        if self.claude.is_none() {
+            self.claude = Claude::connect(CLAUDE, CLAUDE_BUF).ok();
+        }
+        let agent = self.claude.as_mut().and_then(|c| c.chat_agent().ok().flatten());
+        let Some(agent) = agent else {
+            return self.print(tr(lang, "term.claude.no_key"));
+        };
+        // The user agrees for one agent: another one asks again.
+        if self.implicit && self.sentences_ok != Some(agent) {
+            let mut t = Text::<160>::new();
+            let (before, after) =
+                tr(lang, "term.claude.send_sentence").split_once("{}").unwrap_or(("", ""));
+            let maker = if agent.kind == AGENT_CLAUDE { " (Anthropic)" } else { "" };
+            let _ = write!(t, "{before}{}{maker}{after}", agent.as_str());
+            self.print(t.as_str());
             self.present(d, win);
             if !wait_yes_no(d, lang) {
                 println!("terminal: sentence not sent");
                 return self.print(tr(lang, "term.claude.not_sent"));
             }
-            println!("terminal: sentences go to Claude in this session");
-            self.sentences_ok = true;
-        }
-        if self.claude.is_none() {
-            self.claude = Claude::connect(CLAUDE, CLAUDE_BUF).ok();
-        }
-        let connected = self.claude.as_mut().is_some_and(|c| c.connected().unwrap_or(false));
-        if !connected {
-            return self.print(tr(lang, "term.claude.no_key"));
+            println!("terminal: sentences go to {} in this session", agent.as_str());
+            self.sentences_ok = Some(agent);
         }
         // A fixed instruction goes in front of the question, so the answer
         // suits a terminal; nothing else is added.
@@ -773,13 +782,22 @@ impl<'a> Term<'a> {
             "(Typed in the FoddiOS Terminal; answer briefly, in plain text.) {}",
             q.as_str()
         );
-        println!("terminal: asking Claude");
-        if let Some(Err(e)) = self.claude.as_mut().map(|c| c.ask(&[(true, text.as_str())], false)) {
-            let mut t = Text::<120>::new();
-            let _ = write!(t, "{} ({e})", tr(lang, "term.claude.failed"));
-            return self.print(t.as_str());
+        let asked = match self.claude.as_mut() {
+            Some(c) => c.ask(&[(true, text.as_str())], false),
+            None => return,
+        };
+        let mut t = Text::<120>::new();
+        match asked {
+            Ok(agent) => {
+                println!("terminal: asking {}", agent.as_str());
+                let _ = write!(t, "{}:", agent.as_str());
+                self.print(t.as_str());
+            }
+            Err(e) => {
+                let _ = write!(t, "{} ({e})", tr(lang, "term.claude.failed"));
+                return self.print(t.as_str());
+            }
         }
-        self.print("Claude:");
         self.new_line();
         self.private = Some(0);
         let mut confirm: Option<bool> = None;
@@ -810,15 +828,28 @@ impl<'a> Term<'a> {
                     self.new_line();
                     false
                 }
-                Some(Ok(Piece::Confirm(_, a, _))) => {
-                    let _ = write!(
-                        line,
-                        "{} {a} {}",
-                        tr(lang, "term.claude.confirm"),
-                        tr(lang, "term.yes_no")
-                    );
+                Some(Ok(Piece::Confirm(code, a, b, origins))) => {
+                    let mut read = Text::<400>::new();
+                    let _ = origin::describe(origins, |key| tr(lang, key), &mut read);
+                    let mut ask = Text::<800>::new();
+                    let _ = fill(&mut ask, tr(lang, confirm_key(code)), a, b);
+                    let _ = write!(ask, " {}", tr(lang, "term.yes_no"));
+                    println!("terminal: asking to confirm");
                     self.log_last();
-                    self.print(line.as_str());
+                    // The outside text the agent read comes first (ADR-0100).
+                    if !read.as_str().is_empty() {
+                        let mut from = Text::<640>::new();
+                        let text = tr(lang, "claude.confirm.origin");
+                        let _ = fill(&mut from, text, read.as_str(), "");
+                        self.print(from.as_str());
+                    }
+                    self.print(ask.as_str());
+                    // What was typed before the question is not its answer.
+                    while let Some(e) = d.next_event() {
+                        if e.is(EventKind::Close) {
+                            syscall::exit(0);
+                        }
+                    }
                     self.present(d, win);
                     confirm = Some(wait_yes_no(d, lang));
                     self.new_line();
@@ -876,6 +907,17 @@ impl<'a> Term<'a> {
             }
         }
     }
+}
+
+/// Writes `template` with its first `{}` replaced by `a` and the second by
+/// `b`.
+fn fill(out: &mut impl Write, template: &str, a: &str, b: &str) -> core::fmt::Result {
+    let mut parts = template.splitn(3, "{}");
+    out.write_str(parts.next().unwrap_or(""))?;
+    for (part, with) in parts.zip([a, b]) {
+        write!(out, "{with}{part}")?;
+    }
+    Ok(())
 }
 
 /// Waits for y and n (s and n in Italian); Escape counts as no.
@@ -967,7 +1009,7 @@ fn main() -> i32 {
         claude: None,
         question: None,
         implicit: false,
-        sentences_ok: false,
+        sentences_ok: None,
         private: None,
         done: false,
     };

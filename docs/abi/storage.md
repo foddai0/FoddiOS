@@ -15,9 +15,9 @@ zero padded.
 | 4 `NEW_TABLE` | `data[0]` disk | – (an empty GPT) |
 | 5 `CREATE` | `data[0]` disk, `data[1]` first sector of a free area, `data[2]` sectors (0: all of it), `data[3..6]` name | `data[0]` GPT entry |
 | 6 `DELETE` | `data[0]` disk, `data[1]` GPT entry | – |
-| 7 `FORMAT` | `data[0]` disk, `data[1]` GPT entry, `data[3..6]` label (≤ 11 ASCII characters) | `data[0]` volume number (mounted as `/volN`) |
+| 7 `FORMAT` | `data[0]` disk, `data[1]` GPT entry, `data[2]` file system (0 FAT32, 1 FoddiFS: not on a USB disk), `data[3..6]` label (FAT32: ≤ 11 ASCII characters; FoddiFS: ≤ 24 bytes) | `data[0]` volume number (mounted as `/volN`) |
 | 8 `HEALTH` | `data[0]` disk | `data[0]` bit 0 monitored, bit 1 failing; `data[1]` temperature (°C), `data[2]` power-on hours, `data[3]` reallocated sectors, `data[4]` pending sectors (`u64::MAX`: unknown) |
-| 9 `MIRROR` | `data[0]`, `data[1]` two disks, `data[3..6]` label | `data[0]` volume number (a mirror of the largest free area of each, ADR-0025) |
+| 9 `MIRROR` | `data[0]`, `data[1]` two disks, `data[2]` file system as `FORMAT`, `data[3..6]` label | `data[0]` volume number (a mirror of the largest free area of each, ADR-0025) |
 | 10 `MIRROR_DETACH` | `data[0]` disk, `data[1]` GPT entry of a mirror member | – (the mirror goes on with the other member) |
 | 11 `MIRROR_REPAIR` | `data[0]` disk, `data[1]` GPT entry of a member taken out | – (the copy runs in the background; item flags 2 degraded, 4 copying) |
 | 12 `WATCH` | `cap` a notification (SEND), `data[0]` bits, `data[1]` slot (0 desktop, 1 Settings, 2–3 spare) | – (the bits are signalled when the disk alerts change or a disk comes or goes; replaces the slot's earlier watcher) |
@@ -33,15 +33,17 @@ zero padded.
 
 Items are a disk's partitions and free areas (1 MiB or more) in disk
 order. Kinds: 0 free, 1 FAT32 volume, 2 EFI system partition, 3 another
-partition. Flag 1: mounted. A disk without a partition table shows one
-free area (or one FAT32 item when the whole disk holds a volume). The name
-is the volume label for FAT32 volumes, otherwise the GPT partition name.
+partition, 4 mirror member, 5 FoddiFS volume (ADR-0091), 6 NTFS volume
+(Windows, mounted read-only, ADR-0108). Flag 1: mounted. A disk without a
+partition table shows one free area (or one FAT32 item when the whole disk
+holds a volume). The name is the volume label for FAT32, FoddiFS and NTFS
+volumes, otherwise the GPT partition name.
 
 Rules: the disk FoddiOS runs from (`/disk`, `/system`) answers `EPERM` to
 requests 4–7, so do MBR disks (`EINVAL`) and, for `NEW_TABLE`, disks that
 are not empty. `CREATE` aligns the start to 1 MiB. `DELETE` and `FORMAT`
-unmount the partition's volume first. Every FAT32 volume on another disk is
-mounted at start and after each change.
+unmount the partition's volume first. Every FAT32 or FoddiFS volume on another
+disk is mounted at start and after each change.
 
 Rights (ADR-0048): each badge has view, maintain and manage rights
 (`storage::rights_of`). Requests 4–7, 9–11 and 20 need manage, 17 and 19
@@ -58,4 +60,5 @@ alerts and shows a notification for each new one.
 USB disks (ADR-0026): while a USB disk is plugged in it is listed after the
 block driver's disks. Its volume is `/usb` (its own `fat` server):
 storaged does not mount it and answers `EPERM` to requests 4–7 while it
-holds a FAT32 volume.
+holds a FAT32 volume. NTFS volumes on it are mounted as `/volN`, and
+unmounted when it is pulled out; so are those on the system disk.

@@ -114,6 +114,15 @@ fn severity(line: &str, source: &str, text: &str) -> Severity {
     if source == "kernel" && text.starts_with("before the panic: ") {
         return Severity::Info;
     }
+    // So are the files, pages and names an agent works with: their words
+    // say nothing about the system.
+    if matches!(source, "claude" | "claude-d" | "terminal")
+        && ["tool ", "action ", "asking to confirm", "asking the user to confirm "]
+            .iter()
+            .any(|p| text.starts_with(p))
+    {
+        return Severity::Info;
+    }
     // Explicit tags win.
     for s in Severity::ALL.into_iter().rev() {
         let tag = s.name();
@@ -253,6 +262,19 @@ mod tests {
 
     fn sev(line: &str) -> Severity {
         classify(line).severity
+    }
+
+    #[test]
+    fn what_an_agent_works_with_is_not_a_system_event() {
+        for line in [
+            "claude-d: asking the user to confirm Lettere/failed exam.txt (origin: web 'a.example/error')",
+            "claude: asking to confirm Lettere/failed exam.txt",
+            "claude: action 2 error diary.txt (done)",
+            "claude-d: tool read panic.txt (ok)",
+        ] {
+            assert_eq!(classify(line).severity, Severity::Info, "{line}");
+        }
+        assert_eq!(classify("claude-d: cannot reach the disk: error 5").severity, Severity::Error);
     }
 
     #[test]

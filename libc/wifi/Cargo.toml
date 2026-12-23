@@ -1,0 +1,13 @@
+[package]
+name = "foddi-wifi"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Wi-Fi (M38): 802.11 frames, WPA2 and WPA3 sign-in, the station's state machine"
+publish = false
+
+[features]
+# The stand-in access point, for tests and the boot test only.
+ap = []
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }

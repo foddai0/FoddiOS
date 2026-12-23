@@ -1,0 +1,8 @@
+[package]
+name = "foddi-foddifs"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiFS, the FoddiOS filesystem: journaled, copy-on-write, with permissions and snapshots (ADR-0091)"
+publish = false
+
+[dependencies]

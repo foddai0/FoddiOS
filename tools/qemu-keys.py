@@ -6,6 +6,8 @@ Used by tools/qemu-test.sh (QEMU_KEYS).
 Usage: qemu-keys.py <monitor-socket> <serial-log> <marker> <action>...
 Actions:
   a, shift-a, ret, spc, backspace ...  a key (QEMU `sendkey` names)
+  type:TEXT       types TEXT on the US layout: letters, digits and . , : / @ -
+                  (_ is a space)
   move:DX,DY      relative mouse motion (DX, DY may be negative)
   press, release  left mouse button
   dclick          double click with the left button
@@ -45,18 +47,42 @@ import time
 sock_path, log_path, marker, *actions = sys.argv[1:]
 
 KEY_NAMES = {"-": "minus"}
+TYPED = {"-": "minus", ".": "dot", ",": "comma", ":": "shift-semicolon", "@": "shift-2", "/": "slash", "_": "spc"}
+
+# The first-boot setup (ADR-0096), kept here because the Makefile's scripts
+# repeat it and a recipe is one argument of the shell (128 KiB at most).
+# `name`: Italian, which picks the Italian keyboard too, then the US one again
+# (the scripts type with it) and the name. `skip`: on a disk the next page asks
+# for a password and the last one for Claude; Escape goes on without. `live`:
+# without a disk there is no password page.
+SETUP = {
+    "name": "move:-2000,-2000 move:616,370 press release until:shell:_language_it wait:0.3 "
+    "move:-2000,-2000 move:500,454 press release until:shell:_keyboard_layout_us "
+    "shift-v a l e r i o ret",
+    "skip": "until:shell:_setup_page_Password esc until:shell:_setup_page_Claude esc",
+    "live": "until:shell:_setup_page_Claude esc",
+}
 
 
 def expand(action):
-    """`app:ID` becomes the keys that open it through the Start menu."""
+    """`app:ID` becomes the keys that open it through the Start menu,
+    `setup:STEPS` those that go through steps of the first-boot setup,
+    `type:TEXT` the keys of its letters."""
+    if action.startswith("setup:"):
+        return SETUP[action[6:]].split()
+    if action.startswith("type:"):
+        return [TYPED.get(c, f"shift-{c.lower()}" if c.isupper() else c) for c in action[5:]]
     if not action.startswith("app:"):
         return [action]
     app = action[4:]
     keys = [KEY_NAMES.get(c, c) for c in app]
     # The menu can open later than any fixed pause under a loaded emulator,
     # and letters typed before that go to the window in use: wait for it.
+    # The shell's answer to this Ctrl+Escape comes first, so an older
+    # "start menu open" (a click on Start since the last until) can't match.
     return [
         "ctrl-esc",
+        "until:shell:_Ctrl+Escape,_start_menu",
         "until:shell:_start_menu_open",
         *keys,
         "ret",
@@ -85,6 +111,16 @@ RESET_STEP = 200
 # that appears several times (such as "created folder") is waited for anew.
 seen = 0
 
+# The terminal codes of the start-up menu: UEFI's serial console puts one
+# before every letter, so its words are found only without them.
+TERMINAL_CODES = re.compile(rb"\x1b\[[0-9;=?]*[A-Za-z]")
+
+
+def read_log():
+    """The serial log so far, without terminal codes."""
+    with open(log_path, "rb") as f:
+        return TERMINAL_CODES.sub(b"", f.read())
+
 
 def wait_for(text, seconds):
     """Waits for `text` after the previous match; True if it appeared."""
@@ -92,8 +128,7 @@ def wait_for(text, seconds):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with open(log_path, "rb") as f:
-                log = f.read()
+            log = read_log()
             at = log.find(text.encode(), seen)
             if at >= 0:
                 seen = at + len(text)
@@ -120,9 +155,8 @@ def seen_anywhere(text, seconds):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with open(log_path, "rb") as f:
-                if text.encode() in f.read():
-                    return True
+            if text.encode() in read_log():
+                return True
         except FileNotFoundError:
             pass
         time.sleep(0.2)

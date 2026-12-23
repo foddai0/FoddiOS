@@ -1,0 +1,15 @@
+[package]
+name = "calendar"
+version = "1.0.0"
+edition = "2024"
+description = "FoddiOS app: calendars of this computer and of online accounts"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }
+foddi-calendar = { path = "../../libc/calendar" }
+foddi-online = { path = "../../libc/online", features = ["system"] }
+foddi-qr = { path = "../../libc/qr" }

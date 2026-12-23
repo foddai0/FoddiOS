@@ -21,11 +21,14 @@ const FORMAT: u8 = 1;
 pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
 /// What on a volume is always left out of backups: the backup plans and
 /// credentials, and the keys that only make sense on this machine (the AI
-/// agents' keys with the key that opens them, the web panel's and the remote
-/// desktop's).
-pub const NEVER: [&str; 7] = [
+/// agents' keys and the apps' secrets with the key that opens them, sealed or
+/// not (ADR-0096), the web panel's and the remote desktop's).
+pub const NEVER: [&str; 10] = [
     "FoddiOS/backup",
     "FoddiOS/device-key",
+    "FoddiOS/user-keys",
+    "FoddiOS/user-keys.new",
+    "FoddiOS/secrets",
     "FoddiOS/agent-keys.bin",
     "FoddiOS/agent-keys",
     "FoddiOS/claude-key",
@@ -270,10 +273,15 @@ fn last_part(path: &str) -> &str {
     path.trim_end_matches('/').rsplit('/').next().unwrap_or("")
 }
 
+/// Whether `path` is one of `exclude` or below it. Letter case does not
+/// count, as on the FAT volumes the files come from.
 fn excluded(path: &str, exclude: &[&str]) -> bool {
+    let p = path.as_bytes();
     exclude.iter().any(|e| {
-        let e = e.trim_end_matches('/');
-        path == e || (path.starts_with(e) && path.as_bytes().get(e.len()) == Some(&b'/'))
+        let e = e.trim_end_matches('/').as_bytes();
+        p.len() >= e.len()
+            && p[..e.len()].eq_ignore_ascii_case(e)
+            && (p.len() == e.len() || p[e.len()] == b'/')
     })
 }
 

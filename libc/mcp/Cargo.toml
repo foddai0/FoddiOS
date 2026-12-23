@@ -1,0 +1,10 @@
+[package]
+name = "foddi-mcp"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS as a server of the Model Context Protocol: requests, answers, the programs the user allowed and what each may do"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }
+foddi-json = { path = "../json" }

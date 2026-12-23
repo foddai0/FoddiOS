@@ -1,0 +1,9 @@
+[package]
+name = "wifi-interop"
+version = "0.1.0"
+edition = "2024"
+description = "Joins a real hostapd access point with FoddiOS's Wi-Fi client (tools/wifi-interop/run.sh)"
+publish = false
+
+[dependencies]
+foddi-wifi = { path = "../../libc/wifi", features = ["ap"] }

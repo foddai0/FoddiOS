@@ -4,10 +4,20 @@
 //! streamed as server-sent events. Written from the public API reference
 //! (<https://developers.openai.com/api/docs/api-reference/chat/create>).
 //!
-//! Only what FoddiOS needs: text in, text out, and the token counts of
-//! each answer for the usage ledger (ADR-0064). The key travels in the
+//! Only what FoddiOS needs: text in, text out, function tools, and the
+//! token counts of each answer for the usage ledger (ADR-0064).
+//!
+//! FoddiOS writes its tool definitions and reads tool calls in the form
+//! of the Claude API (`foddi-claude`). This crate turns the definitions
+//! into this protocol's, and the calls of an answer into the same content
+//! blocks ([`Answer::content`]), so the code that runs the tools does not
+//! depend on the service. The key travels in the
 //! `Authorization: Bearer` header and nowhere else.
+//!
+//! [`server`] is the other side, for the local models' API.
 #![cfg_attr(not(test), no_std)]
+
+pub mod server;
 
 use foddi_json as json;
 use foddi_tls::Error;
@@ -39,11 +49,17 @@ pub struct Request<'a> {
     /// The most tokens the answer may take.
     pub max_tokens: u32,
     pub limit: Limit,
+    /// Tool definitions as the Claude API takes them (JSON objects with
+    /// `name`, `description` and `input_schema`, separated by commas), or
+    /// empty.
+    pub tools: &'a str,
 }
 
 /// Writes the JSON body of a streamed chat completions request into
-/// `out`; `None` if it does not fit.
-pub fn build_request(req: &Request, turns: &[Turn], out: &mut [u8]) -> Option<usize> {
+/// `out`; `None` if it does not fit. `tail` holds more messages after the
+/// turns (each starting with a comma): the tool loop so far, written with
+/// [`Answer::write_turn`] and [`write_result`].
+pub fn build_request(req: &Request, turns: &[Turn], tail: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut w = json::Writer::new(out);
     w.raw("{\"model\":");
     w.string(req.model);
@@ -82,8 +98,49 @@ pub fn build_request(req: &Request, turns: &[Turn], out: &mut [u8]) -> Option<us
         w.string(t.text);
         w.raw("}");
     }
-    w.raw("]}");
+    w.bytes(tail);
+    w.raw("]");
+    if !req.tools.is_empty() {
+        w.raw(",\"tools\":[");
+        let mut rest = req.tools.as_bytes();
+        let mut first = true;
+        while let Some((tool, next)) = json::first(rest) {
+            if !first {
+                w.raw(",");
+            }
+            first = false;
+            w.raw("{\"type\":\"function\",\"function\":{\"name\":");
+            w.bytes(json::field(tool, "name")?);
+            w.raw(",\"description\":");
+            w.bytes(json::field(tool, "description")?);
+            w.raw(",\"parameters\":");
+            w.bytes(json::field(tool, "input_schema")?);
+            w.raw("}}");
+            rest = next.strip_prefix(b",").unwrap_or(next);
+        }
+        w.raw("]");
+    }
+    w.raw("}");
     if w.overflow { None } else { Some(w.len) }
+}
+
+/// Writes the message with a tool's result, starting with a comma, into
+/// `out`. `id` is the call's id as JSON (with its quotes).
+pub fn write_result(id: &[u8], text: &str, error: bool, out: &mut json::Writer) {
+    out.raw(",{\"role\":\"tool\",\"tool_call_id\":");
+    out.bytes(id);
+    out.raw(",\"content\":");
+    // The protocol has no error flag: the text says it.
+    if error {
+        out.raw("\"Error: ");
+        let at = out.len;
+        out.string(text);
+        // Drop the opening quote of the string just written.
+        out.remove(at);
+    } else {
+        out.string(if text.is_empty() { "(no output)" } else { text });
+    }
+    out.raw("}");
 }
 
 /// The tokens a request was billed for, as the service reports them.
@@ -131,6 +188,8 @@ pub enum Stop {
     End,
     /// Cut at the token limit (`length`).
     Length,
+    /// The model calls tools ([`Answer::content`]).
+    ToolCalls,
     /// Withheld by the service's content filter (`content_filter`).
     Filtered,
     Other,
@@ -148,6 +207,28 @@ pub enum Event {
 
 /// Longest server-sent event line kept.
 pub const LINE_SIZE: usize = 16 * 1024;
+/// Room for the arguments of an answer's tool calls, together.
+pub const ARGS_SIZE: usize = 40 * 1024;
+/// Tool calls one answer may make.
+pub const MAX_CALLS: usize = 16;
+/// The answer's own text kept for the tool loop.
+const SAID_SIZE: usize = 8 * 1024;
+
+/// One tool call of the answer.
+#[derive(Clone, Copy)]
+struct ToolCall {
+    /// The id and the name as JSON strings, with their quotes.
+    id: [u8; 96],
+    id_len: usize,
+    name: [u8; 72],
+    name_len: usize,
+    /// The decoded arguments: `args[start..end]`.
+    start: usize,
+    end: usize,
+}
+
+const NO_CALL: ToolCall =
+    ToolCall { id: [0; 96], id_len: 0, name: [0; 72], name_len: 0, start: 0, end: 0 };
 
 /// Reads an answer as server-sent events.
 pub struct Answer {
@@ -162,6 +243,16 @@ pub struct Answer {
     raw_end: usize,
     stopped: Option<Stop>,
     usage: Usage,
+    calls: [ToolCall; MAX_CALLS],
+    call_count: usize,
+    /// The arguments of every call, one after the other.
+    args: [u8; ARGS_SIZE],
+    args_len: usize,
+    /// A call did not fit: the tool loop cannot go on.
+    calls_lost: bool,
+    /// The answer's text, to send back with its calls.
+    said: [u8; SAID_SIZE],
+    said_len: usize,
 }
 
 impl Default for Answer {
@@ -171,7 +262,7 @@ impl Default for Answer {
 }
 
 impl Answer {
-    /// An answer with nothing in it yet (about 30 KiB): keep it in a
+    /// An answer with nothing in it yet (about 80 KiB): keep it in a
     /// static and reuse it with `start`.
     pub const fn new() -> Answer {
         Answer {
@@ -186,6 +277,13 @@ impl Answer {
             raw_end: 0,
             stopped: None,
             usage: Usage { input: 0, cache_read: 0, output: 0, reported: false },
+            calls: [NO_CALL; MAX_CALLS],
+            call_count: 0,
+            args: [0; ARGS_SIZE],
+            args_len: 0,
+            calls_lost: false,
+            said: [0; SAID_SIZE],
+            said_len: 0,
         }
     }
 
@@ -221,6 +319,10 @@ impl Answer {
         self.raw_end = 0;
         self.stopped = None;
         self.usage = Usage::default();
+        self.call_count = 0;
+        self.args_len = 0;
+        self.calls_lost = false;
+        self.said_len = 0;
         if self.http.status != 200 {
             let status = self.http.status;
             let mut body = [0u8; 2048];
@@ -248,6 +350,58 @@ impl Answer {
     /// The text of the last `Text` or `Failed` event.
     pub fn text(&self) -> &str {
         core::str::from_utf8(&self.text[..self.text_len]).unwrap_or("")
+    }
+
+    /// The answer's tool calls as a JSON array of `tool_use` content
+    /// blocks, the form the Claude API uses, or `None` when there are none
+    /// or they did not fit.
+    pub fn content(&self, out: &mut [u8]) -> Option<usize> {
+        if self.calls_lost || self.call_count == 0 {
+            return None;
+        }
+        let mut w = json::Writer::new(out);
+        w.raw("[");
+        for (i, c) in self.calls[..self.call_count].iter().enumerate() {
+            if i > 0 {
+                w.raw(",");
+            }
+            w.raw("{\"type\":\"tool_use\",\"id\":");
+            w.bytes(&c.id[..c.id_len]);
+            w.raw(",\"name\":");
+            w.bytes(&c.name[..c.name_len]);
+            w.raw(",\"input\":");
+            let args = &self.args[c.start..c.end];
+            // Arguments are written by the model: what is not one object
+            // becomes an empty one, and the tool says what is missing.
+            let object = json::first(args)
+                .filter(|(v, rest)| rest.is_empty() && json::members(v, |_, _| {}));
+            w.bytes(object.map_or(b"{}", |(v, _)| v));
+            w.raw("}");
+        }
+        w.raw("]");
+        (!w.overflow).then_some(w.len)
+    }
+
+    /// Writes the answer as the assistant message of the tool loop,
+    /// starting with a comma: its text and its calls, as they came.
+    pub fn write_turn(&self, out: &mut json::Writer) {
+        out.raw(",{\"role\":\"assistant\",\"content\":");
+        out.string(core::str::from_utf8(&self.said[..self.said_len]).unwrap_or(""));
+        out.raw(",\"tool_calls\":[");
+        for (i, c) in self.calls[..self.call_count].iter().enumerate() {
+            if i > 0 {
+                out.raw(",");
+            }
+            out.raw("{\"id\":");
+            out.bytes(&c.id[..c.id_len]);
+            out.raw(",\"type\":\"function\",\"function\":{\"name\":");
+            out.bytes(&c.name[..c.name_len]);
+            out.raw(",\"arguments\":");
+            let args = core::str::from_utf8(&self.args[c.start..c.end]).unwrap_or("");
+            out.string(if args.is_empty() { "{}" } else { args });
+            out.raw("}}");
+        }
+        out.raw("]}");
     }
 
     fn next_line<S: Stream>(&mut self, s: &mut S) -> Result<bool, Error> {
@@ -324,16 +478,90 @@ impl Answer {
                     self.stopped = Some(Stop::Length);
                 } else if json::is(reason, "content_filter") {
                     self.stopped = Some(Stop::Filtered);
+                } else if json::is(reason, "tool_calls") {
+                    self.stopped = Some(Stop::ToolCalls);
                 } else if reason != Some(b"null") {
                     self.stopped = Some(Stop::Other);
                 }
             }
+            if let Some(calls) = json::path(choice, &["delta", "tool_calls"]) {
+                let mut into = Calls {
+                    list: &mut self.calls,
+                    count: &mut self.call_count,
+                    args: &mut self.args,
+                    args_len: &mut self.args_len,
+                };
+                let mut ok = true;
+                if calls.first() == Some(&b'[') {
+                    json::items(calls, |c| ok &= into.add(c).is_some());
+                }
+                self.calls_lost |= !ok;
+            }
+            // Some services end an answer that calls tools with "stop".
+            if self.stopped == Some(Stop::End) && self.call_count > 0 {
+                self.stopped = Some(Stop::ToolCalls);
+            }
             let content = json::path(choice, &["delta", "content"]);
             if let Some(v) = content.filter(|v| v.first() == Some(&b'"') && v.len() > 2) {
                 self.text_len = json::string(v, &mut self.text).ok_or(Error::Protocol)?;
+                // Whole characters only: once a piece does not fit, no more.
+                if self.said_len + self.text_len <= SAID_SIZE {
+                    self.said[self.said_len..self.said_len + self.text_len]
+                        .copy_from_slice(&self.text[..self.text_len]);
+                    self.said_len += self.text_len;
+                }
                 return Ok(Some(Event::Text));
             }
         }
+    }
+}
+
+/// Where the pieces of an answer's tool calls are gathered.
+struct Calls<'a> {
+    list: &'a mut [ToolCall; MAX_CALLS],
+    count: &'a mut usize,
+    args: &'a mut [u8; ARGS_SIZE],
+    args_len: &'a mut usize,
+}
+
+impl Calls<'_> {
+    /// Adds one element of `delta.tool_calls`: the first piece of a call
+    /// carries its id and name, the next ones more of its arguments.
+    /// `None` when it does not fit or comes out of order.
+    fn add(&mut self, piece: &[u8]) -> Option<()> {
+        let index = match json::field(piece, "index") {
+            Some(v) => count(Some(v))? as usize,
+            // Services that send whole calls may leave the index out.
+            None => *self.count,
+        };
+        if index == *self.count {
+            let c = self.list.get_mut(index)?;
+            *c = NO_CALL;
+            let id = json::field(piece, "id").filter(|v| v.first() == Some(&b'"'))?;
+            let name = json::path(piece, &["function", "name"])
+                .filter(|v| v.first() == Some(&b'"') && v.len() > 2)?;
+            c.id.get_mut(..id.len())?.copy_from_slice(id);
+            c.id_len = id.len();
+            c.name.get_mut(..name.len())?.copy_from_slice(name);
+            c.name_len = name.len();
+            c.start = *self.args_len;
+            c.end = c.start;
+            *self.count += 1;
+        } else if index + 1 != *self.count {
+            return None;
+        }
+        let args = json::path(piece, &["function", "arguments"])
+            .filter(|v| v.first() == Some(&b'"') && v.len() > 2);
+        if let Some(v) = args {
+            let room = &mut self.args[*self.args_len..];
+            // The decoded text is never longer than its JSON form.
+            if v.len() > room.len() {
+                return None;
+            }
+            *self.args_len += json::string(v, room)?;
+            self.list[index].end = *self.args_len;
+        }
+        Some(())
     }
 }
 
@@ -414,6 +642,7 @@ mod tests {
             system: "Be \"brief\".",
             max_tokens: 2048,
             limit: Limit::MaxTokens,
+            tools: "",
         };
         let turns = [
             Turn { from_user: true, text: "Ciao" },
@@ -421,7 +650,7 @@ mod tests {
             Turn { from_user: true, text: "Riga 1\nRiga 2" },
         ];
         let mut out = [0u8; 512];
-        let n = build_request(&req, &turns, &mut out).unwrap();
+        let n = build_request(&req, &turns, &[], &mut out).unwrap();
         assert_eq!(
             core::str::from_utf8(&out[..n]).unwrap(),
             "{\"model\":\"some-model\",\"max_tokens\":2048,\"stream\":true,\
@@ -432,11 +661,11 @@ mod tests {
              {\"role\":\"user\",\"content\":\"Riga 1\\nRiga 2\"}]}"
         );
         let req = Request { system: "", limit: Limit::MaxCompletionTokens, ..req };
-        let n = build_request(&req, &turns[..1], &mut out).unwrap();
+        let n = build_request(&req, &turns[..1], &[], &mut out).unwrap();
         let body = core::str::from_utf8(&out[..n]).unwrap();
         assert!(body.contains("\"max_completion_tokens\":2048"));
         assert!(body.contains("\"messages\":[{\"role\":\"user\""));
-        assert!(build_request(&req, &turns, &mut [0u8; 40]).is_none());
+        assert!(build_request(&req, &turns, &[], &mut [0u8; 40]).is_none());
     }
 
     #[test]
@@ -522,5 +751,73 @@ mod tests {
         let mut s = canned("200 OK", "application/json", "{\"data\":[]}");
         assert_eq!(check_key(&mut s, "h.test", "/v1", "Bearer x").unwrap(), 200);
         assert!(String::from_utf8(s.sent).unwrap().starts_with("GET /v1/models HTTP/1.1\r\n"));
+    }
+    #[test]
+    fn a_tool_loop() {
+        let tools = concat!(
+            r#"{"name":"list","description":"Lists [a] folder, \"all\" of it.","input_schema":{"type":"object","properties":{"path":{"type":"string"}}}},"#,
+            r#"{"name":"now","description":"The time.","input_schema":{"type":"object","properties":{}}}"#
+        );
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"Guardo.\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"type\":\"function\",\"function\":{\"name\":\"list\",\"arguments\":\"\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"path\\\":\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"a\\\\\\\"b\\\"}\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"id\":\"call_b\",\"type\":\"function\",\"function\":{\"name\":\"now\",\"arguments\":\"oops\"}}]},\"finish_reason\":null}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let mut s = canned("200 OK", "text/event-stream", body);
+        let mut a = Box::new(Answer::new());
+        let mut err = [0u8; 64];
+        assert_eq!(a.start(&mut s, "h.test", "/v1", "", b"{}", &mut err).unwrap(), Ok(()));
+        assert_eq!(a.next(&mut s).unwrap(), Some(Event::Text));
+        assert_eq!(a.next(&mut s).unwrap(), Some(Event::Stop(Stop::ToolCalls)));
+        let mut out = [0u8; 1024];
+        let n = a.content(&mut out).unwrap();
+        // Arguments that are not an object become an empty one.
+        assert_eq!(
+            core::str::from_utf8(&out[..n]).unwrap(),
+            r#"[{"type":"tool_use","id":"call_a","name":"list","input":{"path":"a\"b"}},{"type":"tool_use","id":"call_b","name":"now","input":{}}]"#
+        );
+        // The next request sends the turn and the results back.
+        let mut tail = [0u8; 1024];
+        let mut w = json::Writer::new(&mut tail);
+        a.write_turn(&mut w);
+        write_result(b"\"call_a\"", "x \"y\"", false, &mut w);
+        write_result(b"\"call_b\"", "no \"clock\"", true, &mut w);
+        assert!(!w.overflow);
+        let len = w.len;
+        let req = Request { model: "m", system: "", max_tokens: 9, limit: Limit::MaxTokens, tools };
+        let turns = [Turn { from_user: true, text: "Cosa c'è?" }];
+        let mut out = [0u8; 2048];
+        let n = build_request(&req, &turns, &tail[..len], &mut out).unwrap();
+        let body = core::str::from_utf8(&out[..n]).unwrap();
+        assert!(body.contains(concat!(
+            r#",{"role":"assistant","content":"Guardo.","tool_calls":[{"id":"call_a","type":"function","function":{"name":"list","arguments":"{\"path\":\"a\\\"b\"}"}},"#,
+            r#"{"id":"call_b","type":"function","function":{"name":"now","arguments":"oops"}}]},"#,
+            r#"{"role":"tool","tool_call_id":"call_a","content":"x \"y\""},"#,
+            r#"{"role":"tool","tool_call_id":"call_b","content":"Error: no \"clock\""}],"tools":[{"type":"function","function":{"name":"list","description":"Lists [a] folder, \"all\" of it.","parameters":{"type":"object","#,
+        )), "{body}");
+        assert!(body.ends_with(
+            r#"{"type":"function","function":{"name":"now","description":"The time.","parameters":{"type":"object","properties":{}}}}]}"#
+        ));
+    }
+
+    #[test]
+    fn whole_calls_with_a_plain_stop_and_calls_out_of_order() {
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":null,\"tool_calls\":[{\"id\":\"1\",\"function\":{\"name\":\"now\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"stop\"}]}\n\n";
+        let mut s = canned("200 OK", "text/event-stream", body);
+        let mut a = Box::new(Answer::new());
+        let mut err = [0u8; 64];
+        a.start(&mut s, "h.test", "/v1", "", b"{}", &mut err).unwrap().unwrap();
+        assert_eq!(a.next(&mut s).unwrap(), Some(Event::Stop(Stop::ToolCalls)));
+        assert!(a.content(&mut [0u8; 128]).is_some());
+
+        let body = "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":3,\"id\":\"1\",\"function\":{\"name\":\"now\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\n";
+        let mut s = canned("200 OK", "text/event-stream", body);
+        a.start(&mut s, "h.test", "/v1", "", b"{}", &mut err).unwrap().unwrap();
+        assert_eq!(a.next(&mut s).unwrap(), Some(Event::Stop(Stop::ToolCalls)));
+        assert!(a.content(&mut [0u8; 128]).is_none());
     }
 }
