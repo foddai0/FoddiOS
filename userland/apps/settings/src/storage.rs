@@ -212,6 +212,7 @@ fn kind_key(kind: u64) -> &'static str {
         stg::KIND_FREE => "settings.storage.kind.free",
         stg::KIND_FAT32 => "settings.storage.kind.fat32",
         stg::KIND_FODDIFS => "settings.storage.kind.foddifs",
+        stg::KIND_NTFS => "settings.storage.kind.ntfs",
         stg::KIND_EFI => "settings.storage.kind.efi",
         stg::KIND_MIRROR => "settings.storage.kind.mirror",
         _ => "settings.storage.kind.other",
@@ -221,7 +222,7 @@ fn kind_key(kind: u64) -> &'static str {
 fn kind_color(kind: u64) -> Color {
     match kind {
         stg::KIND_FREE => color::control_border(),
-        stg::KIND_FAT32 | stg::KIND_FODDIFS => color::primary(),
+        stg::KIND_FAT32 | stg::KIND_FODDIFS | stg::KIND_NTFS => color::primary(),
         stg::KIND_EFI => Color::hex(0x8b5cf6),
         stg::KIND_MIRROR => Color::hex(0x14b8a6),
         _ => Color::hex(0x5b8def),

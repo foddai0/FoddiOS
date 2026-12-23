@@ -10,12 +10,12 @@
 //! the file system's index in their top byte, so reads, writes and
 //! closes go to the server that opened the file.
 
-use crate::handles::PATH_MAX;
+use crate::handles::{PATH_MAX, below};
 use foddi_accounts::{Accounts, FILE_MAX};
 use libfoddi::fs::{DirEntry, FileInfo, Mount};
 use libfoddi::ipc::Handle;
 use libfoddi::syscall::{EINVAL, EIO, ENOENT};
-use libfoddi::volumes::Volumes;
+use libfoddi::volumes::{Change, Volume, Volumes};
 
 pub const MAX_VOLUMES: usize = 6;
 const SHIFT: u32 = 56;
@@ -40,10 +40,24 @@ impl Fs {
     }
 
     /// Brings the volumes in line with vfs and the shared folders with
-    /// the accounts; true when any came or went.
-    pub fn refresh(&mut self, vfs: Handle) -> bool {
+    /// the accounts; true when any came or went. Calls `gone` with the
+    /// internal path of each volume that went: its name may be given to
+    /// another disk, which the handles of this one must not reach.
+    pub fn refresh(&mut self, vfs: Handle, mut gone: impl FnMut(&str)) -> bool {
+        let mut names = [([0u8; 9], 0usize); MAX_VOLUMES];
+        for (i, v) in self.vols.iter() {
+            let vol = v.vol().as_bytes();
+            names[i].0[0] = b':';
+            names[i].0[1..1 + vol.len()].copy_from_slice(vol);
+            names[i].1 = 1 + vol.len();
+        }
         let mut changed = false;
-        self.vols.refresh(vfs, |_| changed = true);
+        self.vols.refresh(vfs, |change| {
+            changed = true;
+            if let Change::Removed(i) = change {
+                gone(core::str::from_utf8(&names[i].0[..names[i].1]).unwrap_or(""));
+            }
+        });
         changed | self.reload()
     }
 
@@ -96,7 +110,8 @@ impl Fs {
 
     /// The export path a client mounts (`Disk`, a volume's share name or
     /// its vfs name, a shared folder's name) as the internal path of its
-    /// root.
+    /// root. A Windows disk is not exported as a whole: whoever plugs one
+    /// in did not choose to share it.
     pub fn export_root<'o>(&self, name: &str, out: &'o mut [u8; PATH_MAX]) -> Option<&'o str> {
         if name.eq_ignore_ascii_case("Disk") {
             return self.disk.as_ref().map(|_| "");
@@ -107,7 +122,8 @@ impl Fs {
             return self.place_root(s.on.as_str(), out, s.path());
         }
         let (_, v) = self.vols.iter().find(|(_, v)| {
-            name.eq_ignore_ascii_case(v.share_name()) || name.eq_ignore_ascii_case(v.vol())
+            !v.read_only
+                && (name.eq_ignore_ascii_case(v.share_name()) || name.eq_ignore_ascii_case(v.vol()))
         })?;
         let vol = v.vol().as_bytes();
         out[0] = b':';
@@ -121,7 +137,7 @@ impl Fs {
         if self.disk.is_some() {
             f("Disk");
         }
-        for (_, v) in self.vols.iter() {
+        for (_, v) in self.vols.iter().filter(|(_, v)| !v.read_only) {
             f(v.share_name());
         }
         for s in self.accounts.shares.iter().flatten().filter(|s| s.nfs) {
@@ -130,14 +146,29 @@ impl Fs {
     }
 
     /// The file system of `path` (0 = Disk, `i + 1` = volume `i`) and the
-    /// path inside it.
+    /// path inside it. Whatever way a client got to the path, a Windows disk
+    /// answers only inside the folders shared from it on purpose.
     fn route<'p>(&mut self, path: &'p str) -> Result<(u64, &mut Mount, &'p str), i64> {
         let Some(rest) = path.strip_prefix(':') else {
             return Ok((0, self.disk.as_mut().ok_or(EIO)?, path));
         };
         let (vol, inner) = rest.split_once('/').unwrap_or((rest, ""));
+        let (_, v) = self.vols.iter().find(|(_, v)| v.vol() == vol).ok_or(ENOENT)?;
+        if v.read_only && !self.shares_from(v, inner) {
+            return Err(ENOENT);
+        }
         let (i, v) = self.vols.iter_mut().find(|(_, v)| v.vol() == vol).ok_or(ENOENT)?;
         Ok((i as u64 + 1, &mut v.mount, inner))
+    }
+
+    /// Whether `path` of volume `v` is in a folder shared over NFS.
+    fn shares_from(&self, v: &Volume, path: &str) -> bool {
+        self.accounts.shares.iter().flatten().any(|s| {
+            let on = s.on.as_str();
+            s.nfs
+                && (v.label().eq_ignore_ascii_case(on) || v.share_name().eq_ignore_ascii_case(on))
+                && (s.path().is_empty() || below(path.as_bytes(), s.path().as_bytes()))
+        })
     }
 
     fn by_id(&mut self, file: &FileInfo) -> Result<(&mut Mount, FileInfo), i64> {

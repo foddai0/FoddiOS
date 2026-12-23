@@ -46,6 +46,14 @@ release moves it under its version when `develop` is merged into `main`.
   the assistant's icon in the taskbar turn the quick panel into the chat,
   which grows to almost the whole screen and goes back step by step with
   Escape. The conversation stays while the panel is hidden.
+- Windows disks (M37, ADR-0108): NTFS volumes, on internal disks and USB
+  sticks, open in Files, read-only: their files can be read and copied, and
+  opening a disk changes nothing on it (formatting or deleting the
+  partition in Settings still erases it). Shut Windows down fully first
+  (not with fast startup), or the latest changes may be missing. Encrypted
+  files, links and cloud files that are not on the disk are refused with a
+  reason. New: tested on disk images, not yet on a volume made by Windows
+  itself.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - Installing next to another system (M36, ADR-0098): on a disk that already
   holds Windows, Linux or another system and has at least 1 GiB of free

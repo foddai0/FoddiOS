@@ -284,6 +284,10 @@ name = "foddi-netfilter"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-ntfs"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-ntp"
 version = "0.1.0"
 
@@ -505,6 +509,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ntfs"
+version = "0.1.0"
+dependencies = [
+ "foddi-locale",
+ "foddi-ntfs",
+ "libfoddi",
+]
+
+[[package]]
 name = "nvgpu"
 version = "0.1.0"
 dependencies = [
@@ -633,6 +646,7 @@ version = "0.1.0"
 dependencies = [
  "foddi-fatfmt",
  "foddi-foddifs",
+ "foddi-ntfs",
  "foddi-part",
  "libfoddi",
 ]

@@ -616,6 +616,8 @@ fn main() -> i32 {
                 Grant::only(storaged_vfs, rights::SEND),
                 // The USB disk (hot-plug), under storaged's own badge.
                 Grant::only(storaged_usb, rights::SEND),
+                // The same, for the servers of the Windows volumes on it.
+                Grant::only(usb_block_ep, rights::SEND | rights::GRANT),
             ],
             [0; 4],
             true,

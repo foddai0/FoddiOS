@@ -191,6 +191,8 @@ pub const KIND_OTHER: u64 = 3;
 pub const KIND_MIRROR: u64 = 4;
 /// A FoddiFS volume (ADR-0091).
 pub const KIND_FODDIFS: u64 = 5;
+/// An NTFS volume (a Windows disk), mounted read-only (ADR-0108).
+pub const KIND_NTFS: u64 = 6;
 /// Item flags.
 pub const ITEM_MOUNTED: u64 = 1 << 0;
 /// A mirror member whose mirror runs on one disk (or is being repaired).

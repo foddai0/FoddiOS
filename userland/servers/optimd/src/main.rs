@@ -269,6 +269,8 @@ impl Optimizer {
                     continue;
                 };
                 let mirror = item.kind == stg::KIND_MIRROR;
+                // A Windows disk is only read: nothing to optimize there.
+                let read_only = item.kind == stg::KIND_NTFS;
                 let known = self.vols.iter().flatten().any(|v| v.number == number);
                 let (total, free) = self.storage.volume_space(number).unwrap_or((0, 0));
                 let frag = self.storage.analyze(number).map(|f| f.percent()).unwrap_or(0);
@@ -288,8 +290,11 @@ impl Optimizer {
                 bytes_text(out, total - free.min(total));
                 let _ = write!(out, " used of ");
                 bytes_text(out, total);
-                let _ = writeln!(out, ", {frag}% fragmented");
-                if !known && nv < MAX_VOLUMES {
+                let _ = match read_only {
+                    true => writeln!(out, ", a Windows disk, read-only"),
+                    false => writeln!(out, ", {frag}% fragmented"),
+                };
+                if !read_only && !known && nv < MAX_VOLUMES {
                     // A mirror on a hard disk and an SSD counts as a hard
                     // disk: it is not trimmed, but it may be defragmented.
                     let media = if mirror { Media::Mirror } else { id.media };

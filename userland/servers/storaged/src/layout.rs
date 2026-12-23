@@ -2,6 +2,8 @@
 //! partitions and the free areas between them, in disk order.
 
 use crate::Disks;
+use alloc::string::String;
+use foddi_ntfs::{self as ntfs, Boot};
 use foddi_part::{ENTRY_SIZE, Guid, SECTOR, mirror};
 use libfoddi::fs::BUF_SIZE;
 use libfoddi::storage::{self as stg, Item};
@@ -11,6 +13,8 @@ use libfoddi::storage::{self as stg, Item};
 pub const MAX_ITEMS: usize = 40;
 /// Free areas smaller than this (1 MiB) are not shown.
 const MIN_FREE: u64 = 2048;
+/// The MBR kind of Windows' recovery tools (listed, not opened).
+const MBR_WINDOWS_RECOVERY: u8 = 0x27;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Table {
@@ -68,8 +72,16 @@ fn label(b: &[u8], out: &mut [u8; 11]) -> usize {
     if &out[..n] == b"NO NAME" { 0 } else { n }
 }
 
-/// Describes the area at `first`: a FAT32 or FoddiFS volume (with its
-/// label) or another kind.
+/// The label of the NTFS volume at `first`, read from its file table.
+fn ntfs_label(disks: &mut Disks, disk: usize, first: u64, boot: &Boot) -> Option<String> {
+    let sector = first + boot.record_at(ntfs::LABEL_RECORD) / SECTOR as u64;
+    let count = boot.record.div_ceil(SECTOR);
+    let record = disks.read(disk, sector, count).ok()?;
+    ntfs::label_of(boot, record.to_vec())
+}
+
+/// Describes the area at `first`: a FAT32, FoddiFS or NTFS volume (with
+/// its label) or another kind.
 fn probe(
     disks: &mut Disks,
     disk: usize,
@@ -89,6 +101,11 @@ fn probe(
         if let Some(v) = foddi_foddifs::find(b) {
             let shown = if v.label().is_empty() { name } else { v.label() };
             return Item::new(first, sectors, stg::KIND_FODDIFS, entry, shown);
+        }
+        if let Some(boot) = Boot::parse(b).filter(|v| v.bytes() <= sectors * SECTOR as u64) {
+            let label = ntfs_label(disks, disk, first, &boot).filter(|l| !l.is_empty());
+            let shown = label.as_deref().unwrap_or(name);
+            return Item::new(first, sectors, stg::KIND_NTFS, entry, shown);
         }
     }
     Item::new(first, sectors, kind, entry, name)
@@ -115,19 +132,22 @@ pub fn read(disks: &mut Disks, disk: usize, sectors: u64) -> Layout {
         && entries.iter().any(|e| e.kind != 0)
     {
         l.table = Table::Mbr;
-        let mut parts: [(u64, u64); 4] = [(0, 0); 4];
+        let mut parts: [(u64, u64, u8); 4] = [(0, 0, 0); 4];
         let mut n = 0;
         for e in entries.iter().filter(|e| e.kind != 0 && e.sectors != 0) {
-            parts[n] = (e.first_lba as u64, e.sectors as u64);
+            parts[n] = (e.first_lba as u64, e.sectors as u64, e.kind);
             n += 1;
         }
         parts[..n].sort_unstable();
         let mut at = 1;
-        for (i, &(start, count)) in parts[..n].iter().enumerate() {
+        for (i, &(start, count, kind)) in parts[..n].iter().enumerate() {
             if start >= at + MIN_FREE {
                 l.push(Item::new(at, start - at, stg::KIND_FREE, 0, ""));
             }
-            l.push(probe(disks, disk, start, count, stg::KIND_OTHER, i, ""));
+            l.push(match kind {
+                MBR_WINDOWS_RECOVERY => Item::new(start, count, stg::KIND_OTHER, i, ""),
+                _ => probe(disks, disk, start, count, stg::KIND_OTHER, i, ""),
+            });
             at = at.max(start + count);
         }
         if sectors >= at + MIN_FREE {
@@ -198,6 +218,9 @@ fn read_gpt(disks: &mut Disks, disk: usize, l: &mut Layout) {
         let item = if kind == Guid::EFI_SYSTEM {
             // An EFI system partition stays one even though it holds FAT32.
             Item::new(first, sectors, stg::KIND_EFI, i, name)
+        } else if kind == Guid::WINDOWS_RECOVERY {
+            // Listed but not opened: Windows hides it too.
+            Item::new(first, sectors, stg::KIND_OTHER, i, name)
         } else if kind == mirror::MEMBER {
             // A mirror member: named after the volume it holds.
             let mut item = probe(disks, disk, first + mirror::DATA_OFFSET, sectors, 0, i, name);

@@ -152,6 +152,10 @@ fn join<'o>(dir: &str, name: &str, out: &'o mut [u8; PATH_MAX]) -> Res<&'o str> 
     if name.len() > 255 {
         return Err(ERR_NAMETOOLONG);
     }
+    // `:vol1` is how a volume is written inside the server, not a name.
+    if dir.is_empty() && name.starts_with(':') {
+        return Err(ERR_ACCES);
+    }
     let mut n = 0;
     if !dir.is_empty() {
         out[..dir.len()].copy_from_slice(dir.as_bytes());
@@ -293,6 +297,7 @@ impl Server {
                 let mut rb = [0u8; PATH_MAX];
                 let mut sb = [0u8; PATH_MAX];
                 let sub = match self.fs.export_root(top, &mut rb) {
+                    Some("") if rest.starts_with(':') => "\0",
                     Some("") => rest,
                     Some(root) if root.len() + 1 + rest.len() <= PATH_MAX => {
                         let mut n = root.len();

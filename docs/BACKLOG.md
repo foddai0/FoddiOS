@@ -207,3 +207,14 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - With the encrypted store and the first real card: say in the README ("Privacy") and on the website's privacy page where names and passwords of saved networks are kept, that they go neither to the project nor to an AI service, how to forget them, whether a backup of the `FoddiOS` folder includes them, and that nearby access points see the card's address.
 - A "home network" switch for a saved network, so that the home network map and the local firewall rules work there (today every Wi-Fi network counts as public).
 - With the MT7921 driver: a legal review of `LICENCE.mediatek` and of where the driver's facts come from.
+## Windows disks (M37, ADR-0108)
+- M37a: a read-only right for block endpoints, given to the `ntfs` server, so that the block driver itself refuses writes to a Windows disk.
+- M37b: when a folder is copied in Files, go on after a file that cannot be read (encrypted, only in the cloud) and list the skipped ones at the end; today the copy stops there.
+- M37c: read NTFS volumes made by Windows itself (10 and 11), from virtual disk images only, before the feature is called anything but new.
+- M37d: files Windows compresses in its newer format (`compact /exe`) and links inside the same volume.
+- M37e: Files updates its list of volumes while it is open (today a disk plugged in later appears when Files is opened again).
+- M37f: notice a hibernated Windows (fast startup) or an unfinished `$LogFile`, and show in Files that the latest changes may be missing.
+- M37g: a shared folder is found by the volume's label, or by its number (`vol1`) when it has none; another disk with the same label or number may take it: bind shares to the partition's id. Add a boot test that an NFS handle of an ejected volume is stale once another disk has its number.
+- M37h: clusters over 64 KiB, once a published description of their encoding is found.
+- M37i: winrun, the shell (Windows programs in the Start menu) and `nfsd` (mounted paths) still log names and paths that are on another disk; Files leaves them out.
+- M37j: boot test: remove the NFS share of a Windows folder and check that its old handle is refused.

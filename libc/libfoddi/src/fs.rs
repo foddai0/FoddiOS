@@ -70,6 +70,9 @@ pub const FS_REMOVE: u64 = 10;
 /// volume's first sector on that disk, and `data[4..6]` the volume label
 /// (11 bytes, space padded).
 pub const FS_STATFS: u64 = 11;
+/// Set in the disk word of a [`FS_STATFS`] reply by servers that never
+/// change their volume.
+pub const STATFS_READ_ONLY: u64 = 1 << 32;
 /// FS: the client is done with the server: its open files are closed and
 /// its buffer slot is freed for another client.
 pub const FS_DETACH: u64 = 12;
@@ -980,7 +983,14 @@ impl Mount {
     /// sector), if the server says.
     pub fn location(&mut self) -> Result<Option<(usize, u64)>, i64> {
         let reply = self.call_plain(Message::new(FS_STATFS))?;
-        Ok(reply.data[2].checked_sub(1).map(|d| (d as usize, reply.data[3])))
+        let disk = reply.data[2] & !STATFS_READ_ONLY;
+        Ok(disk.checked_sub(1).map(|d| (d as usize, reply.data[3])))
+    }
+
+    /// Whether the server never changes the volume (a Windows disk); so
+    /// it is treated when the server does not answer.
+    pub fn read_only(&mut self) -> bool {
+        self.call_plain(Message::new(FS_STATFS)).map_or(true, |r| r.data[2] & STATFS_READ_ONLY != 0)
     }
 
     /// Makes every change so far permanent ([`FS_SYNC`]). Servers that
