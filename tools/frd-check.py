@@ -1408,7 +1408,16 @@ def server_mode(log, port, switch):
                 check(time.time() < end, "the welcome screen of the server's desktop did not get a name")
                 s.quiet(0.5)
             check(names[0] == b"Server", f"the name is {names[0]!r}: keys of the machine reached the desktop")
-            wait_log(log, rb"shell: desktop ready", 60)
+            # The setup pages after the name (the password, Claude) are
+            # skipped with Escape, each once it is shown.
+            end, skipped = time.time() + 180, 0
+            while not seen(log, rb"shell: desktop ready"):
+                check(time.time() < end, "the server's desktop did not get through the setup")
+                if seen(log, rb"shell: setup page (Password|Claude)") > skipped:
+                    skipped += 1
+                    c.send(INPUT, KEY, struct.pack("<HBB", 0x29, 1, 0))
+                    c.send(INPUT, KEY, struct.pack("<HBB", 0x29, 0, 0))
+                s.quiet(0.5)
         leave(c)
         wait_log(log, rb"display: remote screens gone, the desktop waits on its parked screen", 30)
     more(log, LOCKED, 1, "the server's desktop did not lock after each session")
