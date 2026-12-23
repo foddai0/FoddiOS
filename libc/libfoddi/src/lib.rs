@@ -24,6 +24,7 @@ pub mod health;
 pub mod heap;
 pub mod ipc;
 pub mod llm;
+pub mod music;
 pub mod net;
 pub mod openfiles;
 pub mod optimize;

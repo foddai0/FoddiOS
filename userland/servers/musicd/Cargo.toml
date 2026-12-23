@@ -1,0 +1,11 @@
+[package]
+name = "musicd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS music service: the library in the Music folder, the queue and the playback"
+publish = false
+
+[dependencies]
+foddi-image = { path = "../../../libc/image" }
+foddi-music = { path = "../../../libc/music" }
+libfoddi = { path = "../../../libc/libfoddi" }
