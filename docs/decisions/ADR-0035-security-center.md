@@ -19,8 +19,10 @@ The Security Center is built in steps, each one useful and tested on its own:
    count. The firewall already drops such packets silently, so detection changes nothing on the
    wire.
 2. **File scanner and quarantine** (done second). `securityd` (vfs only) looks at the downloads
-   folders (`Downloads`, `Scaricati`) every 15 s and walks the whole disk after 60 s and every
-   10 minutes; files already judged (same path, size and time) are skipped. `foddi-scan` judges
+   folders (`Downloads`, `Scaricati`, at the root of the disk and in each folder of `Users`) every 15 s
+   and walks the whole disk after 60 s and every
+   10 minutes; files already judged (same path, size and time) are skipped, and an encrypted one waits for the first scan after the sign-in
+   (ADR-0112). `foddi-scan` judges
    a file: its SHA-256 on the list of known malicious files (for now the EICAR test file, kept
    only as a hash so FoddiOS's files never look like it to other scanners) moves it to
    `FoddiOS/quarantine` under a dated name and adds a line to `FoddiOS/quarantine/index`

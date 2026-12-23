@@ -12,8 +12,8 @@ use crate::syscall::{EACCES, EINVAL};
 
 /// Reply: `data[0]` [`HAS_PASSWORD`] and [`OPEN`], `data[1]` how long
 /// sign-in is paused still (ms), `data[2]` 1 when passwords can be set
-/// (there is a disk to keep them), `data[3]` 1 when the user's files are
-/// encrypted (known after the sign-in).
+/// (there is a disk to keep them), `data[3]` (known after the
+/// sign-in) [`FILES_ON`] and [`FILES_DAMAGED`].
 pub const AUTH_STATUS: u64 = 1;
 /// Text: the password. `EACCES`: wrong; `EBUSY`: too many wrong ones, see
 /// `data[1]` of the reply for the pause in ms. The first sign-in opens the
@@ -50,6 +50,11 @@ pub const SECRET_DELETE: u64 = 18;
 
 pub const HAS_PASSWORD: u64 = 1 << 0;
 pub const OPEN: u64 = 1 << 1;
+/// The user's files are encrypted.
+pub const FILES_ON: u64 = 1 << 0;
+/// There is a key of the encrypted files and it does not open: neither do
+/// they.
+pub const FILES_DAMAGED: u64 = 1 << 1;
 
 /// The shell's capability has no badge: it signs the user in, sets the
 /// first password and mints the apps' capabilities.
@@ -191,6 +196,8 @@ pub struct Status {
     pub can_set: bool,
     /// The user's files are encrypted (known after the sign-in).
     pub files: bool,
+    /// The key of the encrypted files does not open.
+    pub files_damaged: bool,
 }
 
 pub fn status(authd: Handle) -> Result<Status, i64> {
@@ -202,7 +209,8 @@ pub fn status(authd: Handle) -> Result<Status, i64> {
         open: r.data[0] & OPEN != 0,
         wait_ms: r.data[1],
         can_set: r.data[2] == 1,
-        files: r.data[3] == 1,
+        files: r.data[3] & FILES_ON != 0,
+        files_damaged: r.data[3] & FILES_DAMAGED != 0,
     })
 }
 

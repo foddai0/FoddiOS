@@ -13,13 +13,12 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use libfoddi::fs::Mount;
+use libfoddi::home::{DOWNLOADS, Home};
 use libfoddi::println;
 use libfoddi::syscall::ENOENT;
 
 const DIR: &str = "FoddiOS/mail";
 const CONF: &str = "FoddiOS/mail/accounts.conf";
-/// Where attachments are saved.
-const DOWNLOADS: &str = "Downloads";
 /// Where Calendar looks for an event that Mail hands over.
 const CALENDAR: &str = "FoddiOS/calendar";
 const INCOMING: &str = "FoddiOS/calendar/incoming.ics";
@@ -129,20 +128,23 @@ impl Store {
         r.inspect_err(|e| println!("mail: settings not saved: error {e}")).is_ok()
     }
 
-    /// Saves an attachment in Downloads under a name not taken yet, and
+    /// Saves an attachment in the user's Downloads under a name not taken yet, and
     /// returns its path.
     pub fn save_attachment(&mut self, name: &str, data: &[u8]) -> Option<String> {
         let m = self.disk.as_mut()?;
-        folder(m, DOWNLOADS);
+        let home = Home::load(m).and_then(|h| h.make(m, DOWNLOADS).map(|()| h));
+        let home =
+            home.inspect_err(|e| println!("mail: no folder for attachments: error {e}")).ok()?;
+        let dir = alloc::format!("{}/{DOWNLOADS}", home.as_str());
         let (stem, end) = match name.rfind('.') {
             Some(i) if i > 0 => name.split_at(i),
             _ => (name, ""),
         };
         for n in 1..1000 {
             let path = if n == 1 {
-                alloc::format!("{DOWNLOADS}/{stem}{end}")
+                alloc::format!("{dir}/{stem}{end}")
             } else {
-                alloc::format!("{DOWNLOADS}/{stem} ({n}){end}")
+                alloc::format!("{dir}/{stem} ({n}){end}")
             };
             match m.open(&path) {
                 Ok(f) => m.close(f),
@@ -163,6 +165,17 @@ impl Store {
         folder(m, "FoddiOS");
         folder(m, CALENDAR);
         m.save(INCOMING, ics.as_bytes()).is_ok()
+    }
+
+    /// The user's folder, where picking a file starts; the root of the
+    /// disk when it is not there.
+    pub fn home(&mut self) -> String {
+        let home = self.disk.as_mut().and_then(|m| {
+            let home = Home::load(m).ok()?;
+            m.open(home.as_str()).map(|f| m.close(f)).ok()?;
+            Some(String::from(home.as_str()))
+        });
+        home.unwrap_or_default()
     }
 
     /// What is in a folder: folders first, by name, without the system's.

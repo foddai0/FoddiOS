@@ -15,13 +15,12 @@
 //! time without input after which the screens lock (`FoddiOS/lock`,
 //! `after=<minutes>`, 0 for never), which Settings writes.
 
-use core::fmt::Write;
-
 use foddi_gfx::theme::Appearance;
 use foddi_keymap::Layout;
-use foddi_locale::{Lang, Text};
+use foddi_locale::Lang;
 use libfoddi::display::Display;
 use libfoddi::fs::Mount;
+use libfoddi::home::Home;
 use libfoddi::println;
 
 use crate::VFS;
@@ -81,36 +80,14 @@ pub fn save(disk: &mut Option<Mount>, lang: Lang, name: &Name) {
 }
 
 /// Makes the user's folders, `Users/<name>/Desktop` and `Documents`: the
-/// places Windows programs see as `C:\Users\<name>` too (winrun leaves
-/// out of the name the same characters a folder cannot have).
+/// places Windows programs see as `C:\Users\<name>` too.
 pub fn make_folders(disk: &mut Option<Mount>, name: &Name) {
     let Some(m) = disk.as_mut() else { return };
-    let mut path = Text::<128>::new();
-    let _ = path.write_str("Users/");
-    let mut folder = Text::<24>::new();
-    for c in name.as_str().chars() {
-        if !c.is_control() && !"\\/:*?\"<>|".contains(c) {
-            let _ = folder.write_char(c);
-        }
+    let home = Home::of(name.as_str());
+    match ["Desktop", "Documents"].iter().try_for_each(|sub| home.make(m, sub)) {
+        Ok(()) => println!("shell: folders ready in {}", home.as_str()),
+        Err(e) => println!("shell: cannot make the folders in {}: error {e}", home.as_str()),
     }
-    let folder = folder.as_str().trim().trim_end_matches('.');
-    let _ = path.write_str(if folder.is_empty() { "User" } else { folder });
-    let mut made = make_folder(m, "Users") && make_folder(m, path.as_str());
-    for sub in ["Desktop", "Documents"] {
-        let mut p = Text::<160>::new();
-        let _ = write!(p, "{}/{sub}", path.as_str());
-        made = made && make_folder(m, p.as_str());
-    }
-    if made {
-        println!("shell: folders ready in {}", path.as_str());
-    } else {
-        println!("shell: cannot make the folders in {}", path.as_str());
-    }
-}
-
-/// Makes a folder unless it is there; true when it is.
-fn make_folder(m: &mut Mount, path: &str) -> bool {
-    m.open(path).or_else(|_| m.create(path, true)).map(|f| m.close(f)).is_ok()
 }
 
 /// The saved appearance, or the default one.

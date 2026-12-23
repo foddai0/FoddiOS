@@ -209,6 +209,8 @@ struct Authd {
     watchers: Vec<(u64, Handle, u64)>,
     /// The user's files are encrypted.
     files_on: bool,
+    /// Their key is there and does not open.
+    files_damaged: bool,
 }
 
 impl Authd {
@@ -253,7 +255,10 @@ impl Authd {
                 }
             }
             Ok(None) => {}
-            Err(_) => println!("authd: the key of the encrypted files does not open"),
+            Err(_) => {
+                self.files_damaged = true;
+                println!("authd: the key of the encrypted files does not open");
+            }
         }
     }
 
@@ -414,7 +419,8 @@ impl Authd {
                     | if self.vault.is_open() { OPEN } else { 0 };
                 reply.data[1] = self.attempts.wait(syscall::uptime_ms());
                 reply.data[2] = self.vault.files.mount.statfs().is_ok() as u64;
-                reply.data[3] = self.files_on as u64;
+                reply.data[3] = if self.files_on { FILES_ON } else { 0 }
+                    | if self.files_damaged { FILES_DAMAGED } else { 0 };
                 Ok(())
             }
             AUTH_SET if user => self.change(msg, reply),
@@ -479,7 +485,13 @@ fn main() -> i32 {
         "authd: ready, {}",
         if vault.has_password() { "waiting for the password" } else { "no password" }
     );
-    let mut s = Authd { vault, attempts: Attempts::new(), watchers: Vec::new(), files_on: false };
+    let mut s = Authd {
+        vault,
+        attempts: Attempts::new(),
+        watchers: Vec::new(),
+        files_on: false,
+        files_damaged: false,
+    };
     if s.vault.is_open() && s.vault.files.read(files::FILES_KEY).is_some() {
         // No password any more: the files open without a sign-in.
         s.open_files();

@@ -17,7 +17,7 @@ second, which follows it. The reply's label is 0 or a negative error code.
 
 | Label | Name | Parts | Reply |
 |---|---|---|---|
-| 1 | `AUTH_STATUS` | – | `data[0]` bit 0 there is a password, bit 1 the device key is open; `data[1]` how long sign-in is still paused (ms); `data[2]` 1 when there is a disk to keep a password on; `data[3]` 1 when the user's files are encrypted (known after the sign-in) |
+| 1 | `AUTH_STATUS` | – | `data[0]` bit 0 there is a password, bit 1 the device key is open; `data[1]` how long sign-in is still paused (ms); `data[2]` 1 when there is a disk to keep a password on; `data[3]` (known after the sign-in) bit 0 the user's files are encrypted, bit 1 their key does not open |
 | 2 | `AUTH_SIGN_IN` | password | `EACCES` wrong (`data[1]` the pause it brought, ms), `EBUSY` paused (`data[1]`) |
 | 3 | `AUTH_SET` | password there is (empty without one), new password | the new recovery code, `data[1]` its length |
 | 4 | `AUTH_REMOVE` | password | |

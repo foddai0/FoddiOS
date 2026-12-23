@@ -18,6 +18,11 @@ password is known only after the shell runs, while many services read
 - **The user turns it on** in Settings > Accounts, and needs a password for
   it. It is off by default: a forgotten password together with a lost
   recovery code would mean lost documents, and the code has not been audited.
+- What FoddiOS's own programs save for the user goes there too
+  (`libfoddi::home`): the attachments of Mail in `Downloads`, exported
+  calendars in `Calendars` and restored files in `Restored backups`, which
+  no backup takes in. Files that an older version put into folders of these
+  names at the root of the disk stay there.
 - A bit in the file's own directory entry says that it is encrypted (`0x40`
   of byte 12, which FAT reserves; Windows uses other bits of that byte). It
   follows the file when it is renamed or moved.
@@ -40,7 +45,11 @@ password is known only after the shell runs, while many services read
 - **Losing the key means losing the files**, so `files-key` and `user-keys`
   each have a second copy (`.copy`), repaired in both directions at the next
   start. A key file that does not open is never written over, and no new key
-  is made while there is one. Host tests cut the power at every write.
+  is made while there is one. Host tests cut the power at every write. When
+  a key file is there but neither copy opens, Settings says that files still
+  encrypted have to come from a backup, the switch does nothing and new files
+  are not encrypted. When both copies are missing, FoddiOS cannot tell this
+  from encryption never turned on: the switch shows off.
 
 ### Changing the files
 - Files that exist are changed in the background, one at a time, in steps of
@@ -60,9 +69,7 @@ damage the files.
 - **Names, folders, sizes and dates** can be read, and so can everything
   outside `Users/`: the profile, logs, the calendar and mail data in
   `FoddiOS/` (their passwords, tokens and private addresses are sealed
-  apart, ADR-0096), `Downloads` with the attachments Mail saves,
-  `Calendars` with exported calendars, `Restored backups`, installed
-  programs, virtual machines, folders the user makes elsewhere on the disk
+  apart, ADR-0096), installed programs, virtual machines, folders the user makes elsewhere on the disk
   and the other volumes. A copy of a file placed there is not
   encrypted; one that is moved there stays encrypted.
 - **Traces.** Files deleted before, blocks that a flash disk keeps aside and

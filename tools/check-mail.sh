@@ -38,7 +38,8 @@ has "$events" "LOCATION:Via Roma 12" "the event Claude found has no place"
 has "$events" "SUMMARY:Riunione di progetto" "the event of the invitation is not in the calendar"
 ! mtype -i "$img" ::/FoddiOS/calendar/incoming.ics >/dev/null 2>&1 || fail "the event handed over is still there"
 
-mcopy -n -i "$img" ::/Downloads/gita.png - | cmp -s -n 4 - <(printf '\x89PNG') || fail "the attachment was not saved"
+home="$(mdir -b -i "$img" ::/Users | head -1)"
+mcopy -n -i "$img" "${home%/}/Downloads/gita.png" - | cmp -s -n 4 - <(printf '\x89PNG') || fail "the attachment was not saved"
 
 kept="$(all_of ::/FoddiOS)"
 has "$kept" "anna.serra@foddios.test" "the Microsoft account was not kept"

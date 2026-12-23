@@ -639,6 +639,26 @@ fn cached_keys() {
 }
 
 #[test]
+fn restored_files_are_left_out() {
+    let mut rng = TestRng(12);
+    let mut store = MemStore::default();
+    new_repo(&mut store, &mut rng);
+    let mut fs = sample();
+    let copies = ["/disk/Users/Anna/Restored backups/a.txt", "/disk/restored backups/b.txt"];
+    copies.iter().for_each(|p| fs.add(p, b"copy".to_vec(), 1));
+    // Only where FoddiOS puts them: a folder of the user's own stays in.
+    let own = ["/disk/Users/Anna/Documents/Restored backups/c.txt", "/disk/Users/Anna/d.txt"];
+    own.iter().for_each(|p| fs.add(p, b"own".to_vec(), 1));
+    let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+    let (id, _) = repo.backup(&mut fs, &opts(&["/disk"], &[], 100), &mut rng).unwrap();
+    let mut out = MemFs::default();
+    repo.restore(&id, "", &mut out, "/new").unwrap();
+    let got = files_under(&out, "/new");
+    assert!(copies.iter().all(|p| !got.contains_key(*p)), "{:?}", got.keys());
+    assert!(own.iter().all(|p| got.contains_key(*p)), "{:?}", got.keys());
+}
+
+#[test]
 fn passphrase_change() {
     let mut rng = TestRng(11);
     let mut store = MemStore::default();

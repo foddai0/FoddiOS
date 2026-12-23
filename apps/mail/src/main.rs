@@ -1464,7 +1464,10 @@ impl App {
                     w.account = all[(at + 1) % all.len()].id;
                 }
             }
-            Target::Attach => self.files(String::new()),
+            Target::Attach => {
+                let home = self.store.home();
+                self.files(home);
+            }
             Target::Detach(n) => {
                 if let Some(w) = self.writing.as_mut().filter(|w| !w.busy)
                     && n < w.attachments.len()

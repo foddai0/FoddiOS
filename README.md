@@ -163,14 +163,17 @@ until you have signed in. Without a password, whoever has the disk can read
 all of these and open your backups.
 The password alone does not encrypt your files. You can turn that on in
 Settings > Accounts for the files in your folder in `Users`; it is off by
-default. The names, sizes and dates of these files stay readable, and so do
-the files outside `Users`, such as `Downloads`, calendar events, the names and
-addresses of your mail accounts and the logs. From the sign-in until the next
-restart, every program, AI agents and network shares included, can open the
-encrypted files, also while the screen is locked. If you lose both the
-password and the recovery code, the encrypted files are lost, so keep a
-backup. If you remove the password, whoever has the disk can open them. Older
-FoddiOS versions and other systems cannot open them and can damage them.
+default. The attachments you save, the calendars you export and restored
+backups go into that folder too. The names, sizes and dates of these files stay
+readable, and so do the files outside `Users`, such as calendar events, the
+names and addresses of your mail accounts and the logs. Files restored with
+version 1.1.0 or earlier are outside it too, in `Restored backups` at the root
+of the disk. From the sign-in until the next restart, every program, AI agents
+and network shares included, can open the encrypted files, also while the
+screen is locked. If you lose both the password and the recovery code, the
+encrypted files are lost, so keep a backup. If you remove the password, whoever
+has the disk can open them. Older FoddiOS versions and other systems cannot
+open them and can damage them.
 FoddiOS keeps a local record of how many tokens each AI feature used
 (Mail's questions count as chat) and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
@@ -216,16 +219,20 @@ delete and your internet address, under its own privacy policy
 [Apple](https://www.apple.com/legal/privacy/en-ww/)). The site of a published
 calendar (for example Google's) gets the calendar's address and your internet
 address. FoddiOS sends your calendars to nobody else, except inside your own
-encrypted backups if you set them up. A calendar you export (to `Calendars`)
-and an attachment you save (to `Downloads`) are ordinary files: the assistant
-can read them when it works for you, and so can another AI program if you
-allow it that folder. Through FoddiOS's tools neither can open your mailboxes
-or the calendars kept in the `FoddiOS` folder. None of these copies on your
-disk is encrypted, even when you encrypt the files in your folder:
-`Calendars`, `Downloads` and the `FoddiOS` folder are outside it. Passwords,
+encrypted backups if you set them up. A calendar you export and an attachment
+you save (to `Calendars` and `Downloads` in your folder in `Users`) are
+ordinary files: the assistant can read them when it works for you, and so can
+another AI program if you allow it that folder. Through FoddiOS's tools neither
+can open your mailboxes or the calendars kept in the `FoddiOS` folder. A backup
+you restore is different: the copies in `Restored backups` in your folder can
+include calendars, the names and addresses of your mail accounts and logs, and
+the assistant, network shares and programs allowed to use your folder can read
+them. Delete them when you no longer need them. What you export and save is
+encrypted only if you encrypt the files in your folder; the calendars in the
+`FoddiOS` folder are never encrypted, since it is outside yours. Passwords,
 sign-in tokens and the private addresses of published calendars are kept there
-encrypted, so that you stay signed in, until you remove the account in the
-app. If you have not set a FoddiOS password, the
+encrypted, so that you stay signed in, until you remove the account in the app.
+If you have not set a FoddiOS password, the
 key that opens them is on the same disk: whoever takes the disk, or a
 program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at

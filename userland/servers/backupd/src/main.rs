@@ -767,10 +767,8 @@ impl Backupd {
         files.finish();
         match r {
             Ok(st) => {
-                println!(
-                    "backupd: restored {} files, {} bytes into {}",
-                    st.files, st.bytes, target
-                );
+                // Without the folder: its path has the user's name.
+                println!("backupd: restored {} files, {} bytes", st.files, st.bytes);
                 reply.data[1] = st.files;
                 reply.data[2] = st.bytes;
                 Ok(())
