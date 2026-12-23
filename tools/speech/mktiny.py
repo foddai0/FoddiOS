@@ -220,9 +220,10 @@ def vocab():
                   " computer", " lento", " Hello", " open", " the", " music"]:
         toks.append("".join(llm.BYTE[b] for b in piece.encode()))
     eot = len(toks)
+    # The order of the published tokenizer, without the timestamp tokens.
     special = ["<|endoftext|>", "<|startoftranscript|>", "<|en|>", "<|it|>", "<|translate|>",
-               "<|transcribe|>", "<|nocaptions|>", "<|notimestamps|>"]
-    ids = dict(eot=eot, sot=eot + 1, translate=eot + 4, transcribe=eot + 5, no_timestamps=eot + 7)
+               "<|transcribe|>", "<|startoflm|>", "<|startofprev|>", "<|nospeech|>", "<|notimestamps|>"]
+    ids = dict(eot=eot, sot=eot + 1, translate=eot + 4, transcribe=eot + 5, no_timestamps=eot + 9)
     return toks + special, ids, ["en", "it"]
 
 
