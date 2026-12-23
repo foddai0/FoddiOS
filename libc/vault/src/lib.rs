@@ -10,8 +10,9 @@
 //!
 //! [`Vault`] is the state `authd` keeps; it reaches the disk through
 //! [`Files`], so the order of its writes is tested on the host by cutting
-//! them short at every step. [`secrets`] is the store for apps' secrets and
-//! [`attempts`] the pause after wrong passwords.
+//! them short at every step. [`secrets`] is the store for apps' secrets,
+//! [`files`] the key of the user's files and [`attempts`] the pause after
+//! wrong passwords.
 
 #![no_std]
 
@@ -20,6 +21,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod attempts;
+pub mod files;
 pub mod keyfile;
 pub mod secrets;
 
@@ -35,6 +37,8 @@ pub const KEY: usize = 32;
 pub const DEVICE_KEY: &str = "device-key";
 pub const USER_KEYS: &str = "user-keys";
 pub const USER_KEYS_NEW: &str = "user-keys.new";
+/// A second copy: with encrypted files (ADR-0112) the key is worth them all.
+pub const USER_KEYS_COPY: &str = "user-keys.copy";
 
 /// The shortest password, in characters, and the longest, in bytes.
 pub const PASSWORD_MIN: usize = 8;
@@ -112,6 +116,19 @@ impl<F: Files> Vault<F> {
                 let _ = files.erase(USER_KEYS_NEW);
             }
         }
+        if wrapped.is_none() && plain.as_ref().is_none_or(|p| p.len() != KEY) {
+            // Neither copy of the key is left: the second file has it.
+            if let Some(copy) = files.read(USER_KEYS_COPY)
+                && let Some(file) = KeyFile::parse(&copy)
+            {
+                if files.read(USER_KEYS).is_some() {
+                    let _ = files.erase(USER_KEYS);
+                }
+                let _ = files.write(USER_KEYS, &copy);
+                note = Some("the file with the user's keys was repaired from its copy");
+                wrapped = Some(file);
+            }
+        }
         let mut key = None;
         if let Some(p) = plain.as_mut() {
             if wrapped.is_some() {
@@ -125,7 +142,25 @@ impl<F: Files> Vault<F> {
             }
             wipe(p);
         }
-        Vault { files, cost, key, wrapped, note }
+        let mut vault = Vault { files, cost, key, wrapped, note };
+        vault.keep_copy();
+        vault
+    }
+
+    /// Brings the second copy in step with the file. Without it everything
+    /// still works, so an error is left for the next start.
+    fn keep_copy(&mut self) {
+        let f = &mut self.files;
+        let copy = f.read(USER_KEYS_COPY);
+        match f.read(USER_KEYS).filter(|b| KeyFile::parse(b).is_some()) {
+            Some(bytes) if copy.as_deref() != Some(&bytes[..]) => {
+                let _ = f.write(USER_KEYS_COPY, &bytes);
+            }
+            None if self.wrapped.is_none() && copy.is_some() => {
+                let _ = f.erase(USER_KEYS_COPY);
+            }
+            _ => {}
+        }
     }
 
     pub fn has_password(&self) -> bool {
@@ -215,6 +250,7 @@ impl<F: Files> Vault<F> {
         }
         self.wrapped = Some(file);
         self.key = Some(key);
+        self.keep_copy();
         Ok(())
     }
 
@@ -230,6 +266,7 @@ impl<F: Files> Vault<F> {
         self.files.erase(USER_KEYS).map_err(Error::Disk)?;
         self.wrapped = None;
         self.key = Some(key);
+        self.keep_copy();
         Ok(())
     }
 }

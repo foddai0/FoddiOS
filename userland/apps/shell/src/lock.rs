@@ -74,6 +74,9 @@ pub struct Lock<'a> {
     hover: Option<Target>,
     pressed: Option<Target>,
     motion: WallClock,
+    /// A remote session has the desktop: the wallpaper stays still, as
+    /// the desktop's does, so no frames cross the network for it.
+    away: bool,
 }
 
 /// The first letter of the name, upper case.
@@ -108,6 +111,7 @@ impl<'a> Lock<'a> {
             hover: None,
             pressed: None,
             motion,
+            away: crate::setup::away(d),
         };
         s.draw(d);
         let _ = d.show(&s.surface, true);
@@ -122,6 +126,11 @@ impl<'a> Lock<'a> {
     /// Shows the desktop again and gives the wallpaper's clock back.
     pub fn close(self, d: &Display) -> WallClock {
         println!("shell: signed in as '{}'", self.name.as_str());
+        self.dismiss(d)
+    }
+
+    /// Takes the lock screen away when nobody signed in at it.
+    pub fn dismiss(self, d: &Display) -> WallClock {
         if let Err(e) = d.unlock_screens() {
             println!("shell: cannot unlock the screens: error {e}");
         }
@@ -131,6 +140,10 @@ impl<'a> Lock<'a> {
 
     /// The screens were rearranged: stay on the main one.
     pub fn outputs_changed(&mut self, d: &mut Display) {
+        let was = core::mem::replace(&mut self.away, crate::setup::away(d));
+        if was && !self.away {
+            self.motion.arm(d, aurora::FRAME_MS);
+        }
         let p = crate::setup::primary(d);
         if (p.w, p.h) == (self.surface.width, self.surface.height) {
             let _ = d.move_to(&self.surface, p.x, p.y);
@@ -570,11 +583,13 @@ impl<'a> Lock<'a> {
         if bits & TIMER_WALL != 0 {
             // The next frame of a moving wallpaper, paced like the desktop's.
             self.motion.fired();
-            let start = syscall::uptime_ms();
-            self.draw(d);
-            dirty = false;
-            let took = syscall::uptime_ms().saturating_sub(start);
-            self.motion.arm(d, frame_wait(took));
+            if !self.away {
+                let start = syscall::uptime_ms();
+                self.draw(d);
+                dirty = false;
+                let took = syscall::uptime_ms().saturating_sub(start);
+                self.motion.arm(d, frame_wait(took));
+            }
         }
         if dirty {
             self.draw(d);

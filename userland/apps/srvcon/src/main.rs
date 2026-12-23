@@ -47,6 +47,8 @@ struct State {
     shares: usize,
     space: Option<(u64, u64)>,
     disk: bool,
+    /// FoddiOS Remote Desktop's address while it listens.
+    remote: Text<40>,
 }
 
 impl State {
@@ -88,6 +90,12 @@ fn load(disk: &mut Option<Mount>) -> State {
         s.shares = a.shares.iter().flatten().count();
     }
     file.fill(0);
+    if libfoddi::remote::enabled(m)
+        && let Some(r) = libfoddi::remote::Status::read(m)
+        && r.state == libfoddi::remote::State::Listening
+    {
+        let _ = write!(s.remote, "{}:{}", libfoddi::net::Ipv4(r.address), r.port);
+    }
     s.space = m.statfs().ok();
     s
 }
@@ -116,7 +124,7 @@ fn draw(c: &mut Canvas, f: &Fonts, w: i32, h: i32, s: &State) {
     f.regular16.draw(c, col + 76, y + 50, tr(lang, "srvcon.subtitle"), color::muted());
     y += 100;
     let card = Rect::new(col - 24, y - 8, 760 + 48, 0);
-    let mut rows: [(&str, Text<64>, bool); 7] = Default::default();
+    let mut rows: [(&str, Text<64>, bool); 8] = Default::default();
     let mut n = 0;
     let mut row = |label: &'static str, value: &str, strong: bool| {
         let mut t = Text::new();
@@ -136,6 +144,10 @@ fn draw(c: &mut Canvas, f: &Fonts, w: i32, h: i32, s: &State) {
         let mut smb = Text::<64>::new();
         let _ = write!(smb, "\\\\{ip}    smb://{ip}");
         row("srvcon.sharing", smb.as_str(), false);
+    }
+    // Shown only while it is on: it is turned on in the web panel.
+    if !s.remote.as_str().is_empty() {
+        row("srvcon.remote", s.remote.as_str(), false);
     }
     if !s.setup_code.as_str().is_empty() {
         row("srvcon.setup_code", s.setup_code.as_str(), true);

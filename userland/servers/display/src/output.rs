@@ -9,6 +9,10 @@ use libfoddi::ipc::{self, Handle, Message};
 
 use crate::pointer::{self, Shape};
 
+/// Colours of the padlock screen.
+const LOCK_BACK: Color = Color(0x0010_1820);
+const LOCK_FRONT: Color = Color(0x0090_a0b0);
+
 #[derive(Clone, Copy)]
 pub struct Output {
     /// Scanout number on the GPU (0 for the bootloader framebuffer).
@@ -85,6 +89,56 @@ impl Output {
             self.draw_pointer(px, py, shape);
         }
         self.push(local);
+    }
+
+    /// Shows a padlock on a dark screen instead of the desktop: what this
+    /// machine's own screens show while the desktop is on remote screens.
+    /// The back buffer is drawn again when the desktop comes back.
+    pub fn lock(&self) {
+        let (w, h) = (self.rect.w, self.rect.h);
+        let back = self.back();
+        back.fill(LOCK_BACK.0);
+        let mut bar = |x: i32, y: i32, bw: i32, bh: i32, c: Color| {
+            for row in y.max(0)..(y + bh).min(h) {
+                for col in x.max(0)..(x + bw).min(w) {
+                    back[row as usize * w as usize + col as usize] = c.0;
+                }
+            }
+        };
+        // Shackle (two legs and the top), body, keyhole.
+        let (cx, cy) = (w / 2, h / 2);
+        bar(cx - 34, cy - 70, 12, 50, LOCK_FRONT);
+        bar(cx + 22, cy - 70, 12, 50, LOCK_FRONT);
+        bar(cx - 34, cy - 82, 68, 12, LOCK_FRONT);
+        bar(cx - 52, cy - 20, 104, 80, LOCK_FRONT);
+        bar(cx - 6, cy + 6, 12, 28, LOCK_BACK);
+        let scan = self.scan();
+        for y in 0..h as usize {
+            for x in 0..w as usize {
+                scan[y * self.stride + x] = self.convert(back[y * w as usize + x]);
+            }
+        }
+        self.push(Rect::new(0, 0, w, h));
+    }
+
+    /// Shows a picture of `w` x `h` pixels at the screen's top left corner
+    /// and nothing else: the server console on a machine whose desktop is
+    /// on remote screens only.
+    pub fn show(&self, picture: &[u32], w: usize, h: usize) {
+        let (sw, sh) = (self.rect.w as usize, self.rect.h as usize);
+        let back = self.back();
+        back.fill(LOCK_BACK.0);
+        let cols = w.min(sw);
+        for y in 0..h.min(sh) {
+            back[y * sw..y * sw + cols].copy_from_slice(&picture[y * w..y * w + cols]);
+        }
+        let scan = self.scan();
+        for y in 0..sh {
+            for x in 0..sw {
+                scan[y * self.stride + x] = self.convert(back[y * sw + x]);
+            }
+        }
+        self.push(Rect::new(0, 0, self.rect.w, self.rect.h));
     }
 
     fn draw_pointer(&self, px: i32, py: i32, shape: &Shape) {

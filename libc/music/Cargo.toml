@@ -1,0 +1,9 @@
+[package]
+name = "foddi-music"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS music logic without hardware: WAV, FLAC and MP3 decoding, tags, resampling, playlists and search"
+publish = false
+
+[dependencies]
+foddi-math = { path = "../math" }

@@ -33,6 +33,7 @@ use crate::consent_card::ConsentCard;
 use crate::health_card::HealthCard;
 use crate::input;
 use crate::lock::Lock;
+use crate::music::{self, MusicUi};
 use crate::notify::{Center, Click};
 use crate::profile;
 use crate::quick::{self, Quick};
@@ -40,8 +41,9 @@ use crate::setup::Name;
 use crate::sound::{self, SoundUi};
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, POWER_BUTTON, SOUND, TIMER_CARET, TIMER_CLOCK,
-    TIMER_DISKS, TIMER_HEALTH, TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, MUSIC_CHANGED, POWER_BUTTON, SOUND,
+    TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_MUSIC, TIMER_QUICK, TIMER_SOUND,
+    TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -200,8 +202,8 @@ struct BarGeom {
     tray_end: i32,
     /// The clock's length along the bar.
     clock: i32,
-    /// Tray buttons before the bell: the volume, and the sign that a
-    /// program records.
+    /// Tray buttons before the bell: the volume, the music player when it
+    /// has no place next to the bar, and the sign that a program records.
     extras: i32,
 }
 
@@ -228,7 +230,9 @@ impl BarGeom {
             let len = (FLOAT_PAD + centre + FLOAT_SPLIT + tray + FLOAT_PAD).min(along);
             (len, (along - len) / 2, FLOAT_PAD, len - FLOAT_PAD)
         } else {
-            (along, 0, (along - centre) / 2, along - 8)
+            // In the middle, or as far before it as the tray needs.
+            let end = along - 8;
+            (along, 0, ((along - centre) / 2).min(end - tray - centre).max(0), end)
         };
         let margin = if cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 };
         // The surface: along the edge it is the bar (a floating one with
@@ -301,6 +305,15 @@ impl BarGeom {
         Rect::new(bell.x + dx, bell.y + dy, bell.w, bell.h)
     }
 
+    /// The width of the music player next to the bar on a screen `sw`
+    /// wide; 0 where there is no place for it.
+    fn music_room(&self, sw: i32) -> i32 {
+        if self.vertical() || !self.cfg.floating || self.bar.h < music::CHIP_H {
+            return 0;
+        }
+        MusicUi::chip_width(sw - self.strip.x - self.bar.right())
+    }
+
     /// How far the bar's inner side is from its screen edge.
     fn depth(&self) -> i32 {
         self.cfg.thickness() + if self.cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 }
@@ -350,6 +363,9 @@ enum Target {
     TrayBell,
     /// The speaker among the system icons: opens the volume flyout.
     TrayVolume,
+    /// The music player among the system icons, when it is not next to the
+    /// taskbar.
+    TrayMusic,
     /// The microphone among the system icons, there while a program
     /// records: opens Settings > Sound.
     TrayMicrophone,
@@ -410,8 +426,12 @@ pub struct Desktop<'a> {
     motion: WallClock,
     /// The desktop is on screens that are not this machine's: a moving
     /// wallpaper stays still, since every frame of it would cross the
-    /// network.
+    /// network (or be drawn for nobody).
     away: bool,
+    /// The account of the remote session that has the desktop now.
+    session: Option<libfoddi::remote::Name>,
+    /// The account whose remote session ended and locked the screens.
+    left_by: Option<libfoddi::remote::Name>,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -457,6 +477,10 @@ pub struct Desktop<'a> {
     online: Option<bool>,
     /// The volume and the microphone, with a sound card.
     sound: Option<SoundUi>,
+    /// The music player (ADR-0110), with a sound card.
+    music: Option<MusicUi>,
+    /// The music player has a button in the tray.
+    music_button: bool,
     /// The page the next start of Settings opens on (start argument 0,
     /// bits 24-31; 0 = Home).
     settings_page: u64,
@@ -488,7 +512,7 @@ impl<'a> Desktop<'a> {
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
         let sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
-        let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, tray_extras(&sound));
+        let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, tray_extras(&sound, false));
         let g = geom.strip;
         let bar = d.create(g.w, g.h, p.x + g.x, p.y + g.y, LAYER_TOP | FLAG_ALPHA, "")?;
         let mut win = [None; winmenu::MAX];
@@ -518,6 +542,8 @@ impl<'a> Desktop<'a> {
             geom,
             motion: WallClock::new(),
             away: outputs.iter().flatten().any(|o| o.away),
+            session: None,
+            left_by: None,
             bar,
             menu,
             menu_open: false,
@@ -542,6 +568,8 @@ impl<'a> Desktop<'a> {
             online: None,
             no_tip: false,
             sound,
+            music: None,
+            music_button: false,
             settings_page: 0,
             win,
             win_count,
@@ -566,13 +594,22 @@ impl<'a> Desktop<'a> {
             .map_err(|e| println!("shell: no quick panel: error {e}"))
             .ok();
         desk.place_sound(d);
+        if desk.sound.is_some() {
+            desk.music = MusicUi::new(d, MUSIC_CHANGED);
+        }
+        desk.place_music(d);
         desk.place_walls(d, &outputs);
         println!("shell: wallpaper {}", foddi_gfx::theme::get().wallpaper.id());
         desk.motion.arm(d, aurora::FRAME_MS);
         desk.draw_bar(d);
         let _ = d.show(&desk.bar, true);
+        // The songs found before the shell was there.
+        desk.check_music(d);
         desk.draw_menu(d);
         desk.arm_clock(d);
+        // A desktop that starts inside a remote session (the first start
+        // was done from another computer) knows whose it is.
+        desk.session = desk.remote_account();
         let bits = (TIMER_DISKS, TIMER_UPDATES);
         let space = geom.card_space();
         desk.notices =
@@ -648,8 +685,14 @@ impl<'a> Desktop<'a> {
     fn place_bar(&mut self, d: &mut Display) {
         let (ox, oy) = self.origin;
         let (w, h) = (self.width, self.height);
-        let extras = tray_extras(&self.sound);
-        self.geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, extras);
+        let cfg = foddi_gfx::theme::get().taskbar;
+        // The music player is next to a floating bar when it fits there,
+        // else it has a button.
+        let without = BarGeom::new(cfg, w, h, tray_extras(&self.sound, false));
+        self.music_button =
+            self.music.as_ref().is_some_and(|m| m.any()) && without.music_room(w) == 0;
+        let extras = tray_extras(&self.sound, self.music_button);
+        self.geom = BarGeom::new(cfg, w, h, extras);
         let g = self.geom.strip;
         if (self.bar.width, self.bar.height) == (g.w, g.h) {
             let _ = d.move_to(&self.bar, ox + g.x, oy + g.y);
@@ -679,6 +722,7 @@ impl<'a> Desktop<'a> {
             let _ = d.move_to(&q.surface, ox + qx, oy + qy);
         }
         self.place_sound(d);
+        self.place_music(d);
         let space = self.geom.card_space();
         if let Some(n) = &self.notices {
             n.place(d, self.origin, w, h, space);
@@ -703,6 +747,25 @@ impl<'a> Desktop<'a> {
         }
     }
 
+    /// Puts the music player in its place.
+    fn place_music(&mut self, d: &Display) {
+        let (ox, oy) = self.origin;
+        let g = self.geom;
+        let bar = Rect::new(ox + g.strip.x + g.bar.x, oy + g.strip.y + g.bar.y, g.bar.w, g.bar.h);
+        let next_to = (g.music_room(self.width) > 0).then_some(bar);
+        let screen = Rect::new(ox, oy, self.width, self.height);
+        if let Some(m) = &mut self.music {
+            let end = match g.cfg.edge {
+                BarEdge::Left => bar.right() + MENU_GAP + music::PANEL_W,
+                BarEdge::Right => bar.x - MENU_GAP,
+                _ => bar.right(),
+            };
+            let depth = if g.vertical() { MENU_GAP } else { g.depth() + MENU_GAP };
+            m.place(d, screen, next_to, end, (depth, g.cfg.edge == BarEdge::Top));
+            m.draw_all(d, self.fonts, self.lang);
+        }
+    }
+
     /// Settings changed the theme or the mode: redraw everything and save
     /// it for the next boot.
     fn restyle(&mut self, d: &mut Display, code: u32) {
@@ -718,6 +781,7 @@ impl<'a> Desktop<'a> {
             self.set_calendar(d, false);
             self.set_quick(d, false);
             self.set_volume_open(d, false);
+            self.set_music(d, false);
             self.place_bar(d);
             self.log_bar();
         }
@@ -739,10 +803,72 @@ impl<'a> Desktop<'a> {
         if let Some(s) = self.sound.as_mut() {
             s.restyle(d, self.fonts, self.lang);
         }
+        if let Some(m) = self.music.as_mut() {
+            m.draw_all(d, self.fonts, self.lang);
+        }
         if let Some(c) = self.consent.as_mut() {
             c.draw(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
+    }
+
+    /// The account connected by remote desktop now, as remoted reports it.
+    fn remote_account(&mut self) -> Option<libfoddi::remote::Name> {
+        let status = self.disk.as_mut().and_then(libfoddi::remote::Status::read)?;
+        status.client.map(|c| c.account)
+    }
+
+    /// A remote session began or ended (the screens change at both
+    /// moments, and remoted has written who is connected before). When
+    /// one ends, or another account takes the desktop over, the screens
+    /// lock (ADR-0096): whoever comes next signs in at the lock screen,
+    /// with the password when there is one. Only the account whose
+    /// session ended is let in again without it: it had the desktop open
+    /// and has just signed in to the remote desktop server again.
+    fn session_changed(&mut self, d: &mut Display) {
+        let now = self.remote_account();
+        if now == self.session {
+            return;
+        }
+        let before = core::mem::replace(&mut self.session, now);
+        // No account names in these lines: the journal may go to a
+        // diagnosis (ADR-0042).
+        if let Some(who) = now
+            && self.lock.is_some()
+        {
+            if self.left_by == Some(who) {
+                self.unlock(d, false);
+                println!("shell: desktop unlocked for the account that left it");
+            } else {
+                println!("shell: the desktop stays locked for another account");
+            }
+            return;
+        }
+        // A lock that was there already (the padlock, no input for a
+        // while) stays as it is, and opens for nobody by itself.
+        if let Some(who) = before
+            && self.lock.is_none()
+        {
+            self.lock(d);
+            if self.lock.is_some() {
+                self.left_by = Some(who);
+                println!("shell: locked when a remote session ended");
+            }
+        }
+    }
+
+    /// Takes the lock screen away: after a sign-in at it, or for the
+    /// account whose remote session had locked the screens.
+    fn unlock(&mut self, d: &mut Display, signed_in: bool) {
+        self.left_by = None;
+        if let Some(lock) = self.lock.take() {
+            self.motion = if signed_in { lock.close(d) } else { lock.dismiss(d) };
+            self.motion.arm(d, aurora::FRAME_MS);
+            self.draw_bar(d);
+            if let Some(c) = self.consent.as_mut() {
+                c.locked(d, self.fonts, self.lang, false);
+            }
+        }
     }
 
     /// Screens were added or rearranged: follow the main one.
@@ -843,7 +969,13 @@ impl<'a> Desktop<'a> {
 
     /// The microphone sign, while a program records.
     fn microphone_rect(&self) -> Option<Rect> {
-        (self.geom.extras > 1).then(|| self.geom.extra(1))
+        let k = 1 + self.music_button as i32;
+        (self.geom.extras > k).then(|| self.geom.extra(k))
+    }
+
+    /// The music player's button, when it is not next to the bar.
+    fn music_rect(&self) -> Option<Rect> {
+        (self.music_button && self.geom.extras > 1).then(|| self.geom.extra(1))
     }
 
     fn state(&self, t: Target) -> State {
@@ -905,6 +1037,10 @@ impl<'a> Desktop<'a> {
             (r, sound::volume_icon(s.now), state, !s.open)
         });
         let microphone = self.microphone_rect().map(|r| (r, self.state(Target::TrayMicrophone)));
+        let music = self.music_rect().map(|r| {
+            let open = self.music.as_ref().is_some_and(|m| m.open);
+            (r, if open { State::Hover } else { self.state(Target::TrayMusic) })
+        });
         let mut tip_text = [0u8; 160];
         let sound = self.sound.as_ref();
         let tip = match self.hover.filter(|_| !self.no_tip) {
@@ -920,6 +1056,7 @@ impl<'a> Desktop<'a> {
             Some(Target::TrayMicrophone) => microphone
                 .zip(sound)
                 .map(|(m, s)| (m.0, s.recording_tip(lang, &f.medium14, &mut tip_text))),
+            Some(Target::TrayMusic) => music.map(|m| (m.0, tr(lang, "music.title"))),
             Some(Target::TrayClaude) => Some((claude, tr(lang, "app.claude"))),
             Some(Target::TrayLayout) => Some((lang_r, tr(lang, layout_tip(layout)))),
             _ => None,
@@ -1041,6 +1178,11 @@ impl<'a> Desktop<'a> {
             hover_pill(&mut c, r, state, tray_round);
             let at = centred(r, s);
             icon::draw(&mut c, glyph, at.x, at.y, s, color::foreground());
+        }
+        if let Some((r, state)) = music {
+            hover_pill(&mut c, r, state, tray_round);
+            let at = centred(r, s);
+            icon::draw(&mut c, icons::MUSIC, at.x, at.y, s, color::foreground());
         }
         hover_pill(&mut c, bell, if list_open { State::Hover } else { bell_state }, tray_round);
         let (bx, by) = (bell.x + (bell.w - s) / 2, bell.y + (bell.h - s) / 2);
@@ -1366,6 +1508,7 @@ impl<'a> Desktop<'a> {
                 | Target::TrayQuick
                 | Target::TrayBell
                 | Target::TrayVolume
+                | Target::TrayMusic
                 | Target::TrayMicrophone
                 | Target::TrayClaude
                 | Target::TrayLayout
@@ -1700,6 +1843,81 @@ impl<'a> Desktop<'a> {
         self.chat_from = None;
     }
 
+    // ---- music ------------------------------------------------------------
+
+    fn set_music(&mut self, d: &Display, open: bool) {
+        let Some(m) = self.music.as_mut() else { return };
+        if m.open != open {
+            m.set_open(d, self.fonts, self.lang, open);
+            self.draw_bar(d);
+        }
+    }
+
+    /// Opens the player or closes it, after a click on its glass or its
+    /// button.
+    fn toggle_music(&mut self, d: &Display) {
+        self.set_menu(d, false);
+        self.set_quick(d, false);
+        self.set_calendar(d, false);
+        self.set_volume_open(d, false);
+        let open = self.music.as_ref().is_some_and(|m| !m.open && !m.just_dismissed());
+        self.no_tip = open;
+        self.set_music(d, open);
+    }
+
+    /// musicd signalled: another song, or other songs.
+    fn check_music(&mut self, d: &mut Display) {
+        let Some(m) = self.music.as_mut() else { return };
+        if m.refresh(d, self.fonts, self.lang) {
+            // The first song came or the last one went.
+            self.set_music(d, false);
+            self.place_bar(d);
+            self.log_bar();
+        }
+    }
+
+    /// Input on the music player. Returns true when it was for it.
+    fn music_event(&mut self, d: &Display, e: &Event) -> bool {
+        let (f, lang) = (self.fonts, self.lang);
+        let Some(m) = self.music.as_mut().filter(|m| m.owns(e.surface)) else { return false };
+        let part = m.part_at(e.surface, e.x, e.y);
+        if e.is(EventKind::Dismissed) {
+            m.dismissed();
+            self.draw_bar(d);
+        } else if e.is(EventKind::Key) && m.open {
+            match e.code {
+                key::ESCAPE => self.set_music(d, false),
+                key::BACKSPACE => m.typed(d, f, lang, None),
+                key::ENTER => m.enter(),
+                code => {
+                    if let Some(ch) = typed(code).and_then(char::from_u32) {
+                        m.typed(d, f, lang, Some(ch));
+                    }
+                }
+            }
+        } else if e.is(EventKind::Scroll) {
+            if m.on_panel(e.surface) {
+                m.wheel(d, f, lang, e.code as i32);
+            } else if let Some(s) = self.sound.as_mut() {
+                s.wheel(e.code as i32);
+            }
+        } else if e.is(EventKind::MouseMove) {
+            m.moved(d, f, lang, part, e.x);
+        } else if e.is(EventKind::Leave) {
+            m.moved(d, f, lang, None, e.x);
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            m.press(part, e.x);
+            m.draw_all(d, f, lang);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            if m.release(part) {
+                self.toggle_music(d);
+            } else {
+                m.draw_all(d, f, lang);
+            }
+        }
+        true
+    }
+
     // ---- sound ------------------------------------------------------------
 
     fn set_volume_open(&mut self, d: &Display, open: bool) {
@@ -1714,7 +1932,7 @@ impl<'a> Desktop<'a> {
     fn check_sound(&mut self, d: &mut Display) {
         let Some(s) = self.sound.as_mut() else { return };
         let changed = s.check(d, self.fonts, self.lang);
-        if tray_extras(&self.sound) != self.geom.extras {
+        if tray_extras(&self.sound, self.music_button) != self.geom.extras {
             // The sign came or went: a floating bar changes its length.
             self.place_bar(d);
             self.log_bar();
@@ -1881,6 +2099,7 @@ impl<'a> Desktop<'a> {
         let mut net_cap = None;
         let mut storage_cap = None;
         let mut audio_cap = None;
+        let mut containers_cap = None;
         let net_grants;
         let monitor_grants;
         let net_files_grants;
@@ -2059,14 +2278,24 @@ impl<'a> Desktop<'a> {
                 match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
                     Ok(h) => {
                         net_cap = Some(h);
+                        // containersd keeps one shared buffer per badge.
+                        containers_cap = ipc::cap_mint(
+                            crate::CONTAINERS,
+                            rights::SEND | rights::GRANT,
+                            self.net_badge,
+                        )
+                        .ok();
                         terminal_grants = [
                             Grant::all(cap),
                             Grant::only(crate::VFS, rights::SEND),
                             Grant::all(crate::SYSTEM),
                             Grant::only(crate::CLAUDE, rights::SEND),
                             Grant::only(h, rights::SEND),
+                            Grant::only(containers_cap.unwrap_or(h), rights::SEND),
                         ];
-                        &terminal_grants[..]
+                        // Without a containers badge the Terminal gets
+                        // only the first five.
+                        &terminal_grants[..if containers_cap.is_some() { 6 } else { 5 }]
                     }
                     Err(e) => {
                         println!("shell: no network capability for {}: error {e}", app.program);
@@ -2117,7 +2346,7 @@ impl<'a> Desktop<'a> {
         if let Some(h) = net_cap {
             let _ = ipc::cap_close(h);
         }
-        for h in [storage_cap, audio_cap].into_iter().flatten() {
+        for h in [storage_cap, audio_cap, containers_cap].into_iter().flatten() {
             let _ = ipc::cap_close(h);
         }
     }
@@ -2267,6 +2496,8 @@ impl<'a> Desktop<'a> {
                 Some(Target::TrayQuick)
             } else if self.volume_rect().is_some_and(|r| r.contains(e.x, e.y)) {
                 Some(Target::TrayVolume)
+            } else if self.music_rect().is_some_and(|r| r.contains(e.x, e.y)) {
+                Some(Target::TrayMusic)
             } else if self.microphone_rect().is_some_and(|r| r.contains(e.x, e.y)) {
                 Some(Target::TrayMicrophone)
             } else if self.bell_rect().contains(e.x, e.y) {
@@ -2300,7 +2531,16 @@ impl<'a> Desktop<'a> {
     /// already in front).
     /// Opens Start menu entry `i`: an app, or a Windows program.
     fn open_entry(&mut self, d: &Display, i: usize) {
-        let Some(w) = self.win_app(i).copied() else { return self.open_app(d, i) };
+        let Some(w) = self.win_app(i).copied() else {
+            // The Start menu brings a running program to the front. If its
+            // window has the keyboard already there is nothing to do:
+            // asking the display server for it again would minimize it,
+            // as a click on its taskbar button does.
+            if self.windows_of(i).next().is_some_and(|t| t.focused && t.visible) {
+                return;
+            }
+            return self.open_app(d, i);
+        };
         println!("shell: opening the Windows program '{}' ({})", w.name(), w.path());
         let result = (|| {
             let mem = ipc::mem_create(4096)?;
@@ -2412,6 +2652,7 @@ impl<'a> Desktop<'a> {
                 let open = self.sound.as_ref().is_some_and(|s| !s.open && !s.just_dismissed());
                 self.set_volume_open(d, open);
             }
+            Target::TrayMusic => self.toggle_music(d),
             Target::TrayMicrophone => {
                 self.set_menu(d, false);
                 self.open_sound_settings(d);
@@ -2479,7 +2720,8 @@ impl<'a> Desktop<'a> {
             return self.refresh_tasks(d);
         }
         if e.is(EventKind::OutputsChanged) {
-            return self.outputs_changed(d);
+            self.outputs_changed(d);
+            return self.session_changed(d);
         }
         if e.is(EventKind::AppearanceChanged) {
             return self.restyle(d, e.code);
@@ -2515,6 +2757,9 @@ impl<'a> Desktop<'a> {
         if self.sound_event(d, &e) {
             return;
         }
+        if self.music_event(d, &e) {
+            return;
+        }
         if let Some(c) = self.consent.as_mut().filter(|c| c.surface_id() == e.surface) {
             return c.event(d, self.fonts, self.lang, &e);
         }
@@ -2546,6 +2791,7 @@ impl<'a> Desktop<'a> {
                                 | Target::TrayQuick
                                 | Target::TrayBell
                                 | Target::TrayVolume
+                                | Target::TrayMusic
                                 | Target::TrayMicrophone
                                 | Target::TrayClaude
                                 | Target::TrayLayout
@@ -2685,6 +2931,7 @@ impl<'a> Desktop<'a> {
         self.set_calendar(d, false);
         self.set_notice_list(d, false);
         self.set_quick(d, false);
+        self.set_music(d, false);
         let motion = core::mem::replace(&mut self.motion, WallClock::new());
         self.lock = Lock::new(d, self.fonts, self.lang, self.name, motion);
         if self.lock.is_none() {
@@ -2716,16 +2963,15 @@ impl<'a> Desktop<'a> {
         while let Some(e) = d.next_event() {
             if let Some(lock) = &mut self.lock {
                 if e.is(EventKind::OutputsChanged) {
-                    lock.outputs_changed(d);
-                } else if lock.event(d, &e) {
-                    if let Some(lock) = self.lock.take() {
-                        self.motion = lock.close(d);
-                        self.motion.arm(d, aurora::FRAME_MS);
-                        self.draw_bar(d);
-                        if let Some(c) = self.consent.as_mut() {
-                            c.locked(d, self.fonts, self.lang, false);
-                        }
+                    // Not when the lock is about to go because the account
+                    // that left is back (`session_changed`, below): drawn
+                    // again on its screens it would reach them first.
+                    let back = self.left_by.is_some() && self.remote_account() == self.left_by;
+                    if !back && let Some(lock) = &mut self.lock {
+                        lock.outputs_changed(d);
                     }
+                } else if lock.event(d, &e) {
+                    self.unlock(d, true);
                     continue;
                 }
                 if !(e.is(EventKind::OutputsChanged)
@@ -2802,6 +3048,14 @@ impl<'a> Desktop<'a> {
             if bits & SOUND != 0 {
                 self.check_sound(d);
             }
+            if bits & MUSIC_CHANGED != 0 {
+                self.check_music(d);
+            }
+            if bits & TIMER_MUSIC != 0
+                && let Some(m) = &mut self.music
+            {
+                m.tick(d, self.fonts, self.lang);
+            }
             if bits & TIMER_SOUND != 0
                 && let Some(s) = &mut self.sound
             {
@@ -2844,9 +3098,9 @@ const SETTINGS_PAGE_HISTORY: u64 = 2;
 const SETTINGS_PAGE_SOUND: u64 = 3;
 
 /// How many tray buttons sound adds: the volume, and the sign that a
-/// program records.
-fn tray_extras(sound: &Option<SoundUi>) -> i32 {
-    sound.as_ref().map_or(0, |s| 1 + s.recording() as i32)
+/// program records; and the music player's button, if it has one.
+fn tray_extras(sound: &Option<SoundUi>, music: bool) -> i32 {
+    sound.as_ref().map_or(0, |s| 1 + music as i32 + s.recording() as i32)
 }
 
 /// The shell's own copy of a launch block (see winrun's `Launch`), so

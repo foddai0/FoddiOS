@@ -12,12 +12,15 @@
 
 extern crate alloc;
 
+#[cfg(test)]
+mod fuzz;
 mod picture;
 
 use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
+use foddi_frd::clipboard::{self, Clip, Incoming};
 use foddi_frd::control::{self, Control, Monitor};
 use foddi_frd::input::{self, Input};
 use foddi_frd::screen::{self, Message};
@@ -28,8 +31,16 @@ pub use foddi_frd::control::{Screen as Place, bye, result};
 pub use foddi_frd::input::{button, lock};
 pub use picture::{Picture, Rect};
 
-/// What this client reads: palette and compressed tiles, copies.
-pub const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED | feature::COPY;
+/// What this client announces unless told otherwise: palette and
+/// compressed tiles, copies, clipboard text.
+pub const FEATURES: u32 =
+    feature::PALETTE | feature::COMPRESSED | feature::COPY | feature::CLIPBOARD_TEXT;
+
+/// Everything this client can read: [`FEATURES`] and lossy tiles (each
+/// followed by a lossless one when its picture rests). Lossy tiles are
+/// announced only when the user chose them ([`Client::connect_with`]):
+/// until then every pixel shown is exact at every moment.
+pub const SUPPORTED: u32 = FEATURES | feature::LOSSY;
 
 /// What went wrong; the connection is over.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -86,6 +97,8 @@ pub enum Event {
     /// Screen `screen` shows a new frame; `changed` is the area to draw
     /// again.
     Frame { screen: usize, changed: Rect },
+    /// The server's clipboard text arrived: [`Client::clipboard`].
+    Clipboard,
     /// The server ended the session (a `bye` reason).
     Bye(u8),
 }
@@ -101,6 +114,14 @@ pub struct Screen {
     last: u32,
 }
 
+/// True if `screens` have sides a screen may have and together no more
+/// pixels than `asked`.
+fn screens_fit(screens: &[foddi_frd::control::Screen], asked: u64) -> bool {
+    let side = |v: u16| (1..=foddi_frd::layout::MAX_SIDE).contains(&v);
+    screens.iter().all(|s| side(s.w) && side(s.h))
+        && screens.iter().map(|s| s.w as u64 * s.h as u64).sum::<u64>() <= asked
+}
+
 /// A connection to a FoddiOS machine.
 pub struct Client<T: Transport> {
     tls: foddi_tls::tls::Client<'static, T>,
@@ -109,9 +130,19 @@ pub struct Client<T: Transport> {
     pub features: u32,
     layout_id: u8,
     screens: Vec<Screen>,
+    /// The pixels of the monitors last sent: the server's screens may
+    /// not have more, whatever it says.
+    asked_pixels: u64,
     /// The message being received.
     message: Vec<u8>,
     out: Vec<u8>,
+    /// This computer's clipboard text as last offered, and its serial.
+    clip_out: Vec<u8>,
+    clip_serial: u32,
+    /// The server's clipboard text: pieces, then the whole.
+    clip_in: Vec<u8>,
+    clip_got: Incoming,
+    clip_text: String,
 }
 
 impl<T: Transport> Client<T> {
@@ -121,6 +152,20 @@ impl<T: Transport> Client<T> {
     /// the exchange of names. `name` is this computer's, shown on the
     /// server.
     pub fn connect(t: T, random: fn(&mut [u8]), pin: Pin, name: &str) -> Result<Client<T>, Error> {
+        Client::connect_with(t, random, pin, name, FEATURES)
+    }
+
+    /// As [`Client::connect`], announcing only `features` (bits of
+    /// [`SUPPORTED`]): a client leaves out `feature::CLIPBOARD_TEXT` to
+    /// keep the two clipboards apart, or adds `feature::LOSSY`.
+    pub fn connect_with(
+        t: T,
+        random: fn(&mut [u8]),
+        pin: Pin,
+        name: &str,
+        features: u32,
+    ) -> Result<Client<T>, Error> {
+        let ours = features & SUPPORTED;
         // The buffers live as long as the connection; a client makes few
         // connections in its life, so they are not taken back.
         let buffers: &'static mut Buffers = Box::leak(Box::new(Buffers::new()));
@@ -132,10 +177,16 @@ impl<T: Transport> Client<T> {
             features: 0,
             layout_id: 0,
             screens: Vec::new(),
+            asked_pixels: 0,
             message: Vec::new(),
             out: vec![0; 2048],
+            clip_out: Vec::new(),
+            clip_serial: 0,
+            clip_in: Vec::new(),
+            clip_got: Incoming::new(),
+            clip_text: String::new(),
         };
-        c.control(&Control::Hello { version: foddi_frd::VERSION, features: FEATURES, name })?;
+        c.control(&Control::Hello { version: foddi_frd::VERSION, features: ours, name })?;
         loop {
             let (ch, kind) = c.receive()?;
             if ch != channel::CONTROL {
@@ -146,7 +197,7 @@ impl<T: Transport> Client<T> {
                     if version != foddi_frd::VERSION {
                         return Err(Error::Version(version));
                     }
-                    c.features = features & FEATURES;
+                    c.features = features & ours;
                     c.server = String::from(name);
                     return Ok(c);
                 }
@@ -194,6 +245,7 @@ impl<T: Transport> Client<T> {
         }
         let mut list = [Monitor::default(); foddi_frd::MAX_MONITORS];
         list[..monitors.len()].copy_from_slice(monitors);
+        self.asked_pixels = monitors.iter().map(|m| m.w as u64 * m.h as u64).sum();
         self.control(&Control::Monitors { list, count: monitors.len() })
     }
 
@@ -234,6 +286,9 @@ impl<T: Transport> Client<T> {
         let (ch, kind) = self.receive()?;
         if ch == channel::CONTROL {
             return self.on_control(kind);
+        }
+        if ch == channel::CLIPBOARD {
+            return self.on_clipboard(kind);
         }
         let n = ch.wrapping_sub(channel::SCREEN) as usize;
         if ch < channel::SCREEN || n >= self.screens.len() {
@@ -292,6 +347,11 @@ impl<T: Transport> Client<T> {
                 Ok(Event::None)
             }
             Some(Control::Screens { layout_id, list, count }) => {
+                // The pictures are memory of this computer: a server
+                // cannot make them larger than the monitors it was given.
+                if !screens_fit(&list[..count], self.asked_pixels) {
+                    return Err(Error::Protocol("screens larger than the monitors"));
+                }
                 self.layout_id = layout_id;
                 self.screens.clear();
                 for place in &list[..count] {
@@ -344,7 +404,115 @@ impl<T: Transport> Client<T> {
     /// Ends the session.
     pub fn leave(&mut self) {
         let _ = self.control(&Control::Bye { reason: bye::USER, text: "" });
+        // Nothing of the two clipboards stays in this program.
+        self.clip_out.fill(0);
+        self.clip_in.fill(0);
+        self.clip_out.clear();
+        self.clip_in.clear();
+        self.clip_text.clear();
         self.tls.close();
+    }
+
+    // ---- clipboard ---------------------------------------------------------
+
+    /// True if both sides share clipboard text.
+    pub fn shares_clipboard(&self) -> bool {
+        self.features & feature::CLIPBOARD_TEXT != 0
+    }
+
+    /// This computer's clipboard changed to `text` (`\n` line ends;
+    /// empty: it holds no text). The server is told, and gets the text
+    /// when it asks. Text above the protocol's limit is not offered.
+    pub fn set_clipboard(&mut self, text: &str) -> Result<(), Error> {
+        if !self.shares_clipboard() {
+            return Ok(());
+        }
+        self.clip_out.clear();
+        if text.len() <= clipboard::MAX_TOTAL as usize {
+            self.clip_out.extend_from_slice(text.as_bytes());
+        }
+        self.clip_serial = self.clip_serial.wrapping_add(1);
+        let formats = if self.clip_out.is_empty() { 0 } else { clipboard::format::TEXT };
+        self.clip(&Clip::Offer { serial: self.clip_serial, formats })
+    }
+
+    /// The server's clipboard text, after [`Event::Clipboard`].
+    pub fn clipboard(&self) -> &str {
+        &self.clip_text
+    }
+
+    fn on_clipboard(&mut self, kind: u8) -> Result<Event, Error> {
+        if !self.shares_clipboard() {
+            return Ok(Event::None);
+        }
+        let Some(msg) = clipboard::parse(kind, &self.message)? else {
+            return Ok(Event::None);
+        };
+        match msg {
+            Clip::Offer { serial, formats } => {
+                if formats & clipboard::format::TEXT != 0 {
+                    self.clip_got.expect(serial);
+                    self.clip(&Clip::Request { serial, format: clipboard::format::TEXT })?;
+                } else {
+                    self.clip_got.clear();
+                }
+            }
+            Clip::Request { serial, format } => {
+                if serial == self.clip_serial && format == clipboard::format::TEXT {
+                    self.send_clipboard()?;
+                }
+            }
+            Clip::Data { serial, format, total, offset, bytes } => {
+                if format != clipboard::format::TEXT {
+                    return Ok(Event::None);
+                }
+                if self.clip_in.len() < total as usize {
+                    self.clip_in.resize(total as usize, 0);
+                }
+                let whole = self
+                    .clip_got
+                    .piece(&mut self.clip_in, serial, total, offset, bytes)
+                    .map_err(|_| Error::Protocol("clipboard pieces out of order"))?;
+                if let Some(len) = whole {
+                    let text = core::str::from_utf8(&self.clip_in[..len])
+                        .map_err(|_| Error::Protocol("clipboard text is not UTF-8"))?;
+                    self.clip_text.clear();
+                    self.clip_text.push_str(text);
+                    return Ok(Event::Clipboard);
+                }
+            }
+        }
+        Ok(Event::None)
+    }
+
+    /// Sends the offered text in pieces.
+    fn send_clipboard(&mut self) -> Result<(), Error> {
+        let (serial, total) = (self.clip_serial, self.clip_out.len());
+        let text = core::mem::take(&mut self.clip_out);
+        let mut offset = 0;
+        let result = loop {
+            let end = (offset + clipboard::PIECE).min(total);
+            let msg = Clip::Data {
+                serial,
+                format: clipboard::format::TEXT,
+                total: total as u32,
+                offset: offset as u32,
+                bytes: &text[offset..end],
+            };
+            let sent = self.clip(&msg);
+            offset = end;
+            if sent.is_err() || offset >= total {
+                break sent;
+            }
+        };
+        self.clip_out = text;
+        result
+    }
+
+    fn clip(&mut self, msg: &Clip) -> Result<(), Error> {
+        let (kind, n) =
+            clipboard::write(&mut self.out[HEADER..], msg).map_err(|_| Error::TooLong)?;
+        self.send(channel::CLIPBOARD, kind, n)
     }
 
     // ---- messages ----------------------------------------------------------
@@ -375,6 +543,7 @@ impl<T: Transport> Client<T> {
         let h = Header::parse(&head).ok_or(Error::Protocol("malformed header"))?;
         let cap = match h.channel {
             channel::CONTROL => control::cap(h.kind),
+            channel::CLIPBOARD => clipboard::cap(h.kind),
             c if c >= channel::SCREEN => screen::cap(h.kind),
             _ => 0,
         };

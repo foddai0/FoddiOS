@@ -37,7 +37,11 @@ Checked on the services' own pages on 2026-12-21:
   kept in memory only. On the disk are the accounts without their secrets
   (`FoddiOS/mail/accounts.conf`), the attachments the
   user saves and the events made out of messages, which Calendar keeps.
-  Passwords and tokens stay in memory for now, as in Calendar. Addresses, subjects and texts never go
+  None of these is encrypted, even when the user encrypts the files in
+  their folder (ADR-0112): they are outside `Users/`.
+  Passwords and tokens are kept by `authd` (ADR-0096), encrypted, for Mail
+  only and only for the servers they were given for, as in Calendar
+  (ADR-0092). Addresses, subjects and texts never go
   into the system log.
 - **A message cannot call home.** HTML is shown as text. Pictures, styles
   and scripts are not loaded, so FoddiOS does not tell the sender that a message
@@ -71,8 +75,9 @@ Checked on the services' own pages on 2026-12-21:
 - *Showing HTML with the browser's engine*: nicer newsletters, but a larger
   surface for hostile messages. Later, without the network.
 - *A copy of the mailbox on the disk*: reading offline and a faster search,
-  at the price of private messages in clear on the disk. Waits for encrypted
-  storage.
+  at the price of private messages in clear on the disk. Waits for
+  storage that is encrypted for `FoddiOS/` too (SEC5e): ADR-0112 covers only
+  `Users/`.
 - *Letting the Claude agent read the mailbox*: a message could then give
   orders to an agent with tools. Not done: it would need
   its own decision and notice, also with the rule of A15 (ADR-0100).

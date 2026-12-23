@@ -528,7 +528,11 @@ fn connect(p: &mut Painter, c: &Connecting) {
     // Numbered steps are separated by "/" in the catalog, one per line.
     let how = how.replace(" / ", "\n");
     let login = matches!(c.service, Service::ICloud | Service::CalDav);
-    let mut kept = String::from(p.tr("calendar.connect.kept"));
+    let mut kept = String::from(p.tr(if p.app.secrets.lasting() {
+        "calendar.connect.kept"
+    } else {
+        "calendar.connect.not_kept"
+    }));
     if !login {
         kept = alloc::format!("{}\n{kept}", p.tr("calendar.connect.link_warning"));
     }
@@ -581,7 +585,10 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let w = 480;
     let inner = w - 2 * PAD;
     let how = p.tr("calendar.code.how");
-    let company = p.tr("calendar.code.company");
+    let kept =
+        p.tr(if app.secrets.lasting() { "calendar.code.kept" } else { "calendar.code.not_kept" });
+    let company = alloc::format!("{}\n{kept}", p.tr("calendar.code.company"));
+    let company = company.as_str();
     let h = 2 * PAD
         + 36
         + lines(p, how, inner)

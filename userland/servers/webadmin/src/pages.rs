@@ -240,6 +240,8 @@ pub struct Status {
     pub secure: Option<([u8; 32], usize, [u8; 95])>,
     /// Plain HTTP only redirects to HTTPS.
     pub https_only: bool,
+    /// FoddiOS Remote Desktop: its switch and what its server says.
+    pub remote: (bool, Option<libfoddi::remote::Status>),
 }
 
 pub const MAX_DISKS: usize = 4;
@@ -286,6 +288,75 @@ impl Vol {
     fn share(&self) -> &str {
         core::str::from_utf8(&self.share[..self.share_len]).unwrap_or("")
     }
+}
+
+/// The Remote desktop card: the switch, where to connect, the fingerprint
+/// and who is connected.
+fn remote(o: &mut Out, lang: Lang, s: &Status) {
+    use libfoddi::remote::State;
+    let (on, status) = s.remote;
+    let status = status.filter(|_| on);
+    let state = status.map_or(State::Off, |st| st.state);
+    let _ = write!(o, "<div class=\"card\"><h2>{}</h2><dl>", tr(lang, "web.remote"));
+    let key = match (on, state) {
+        (false, _) => "web.remote.off",
+        (true, State::Listening) => "web.remote.on",
+        (true, State::NoNetwork) => "web.remote.no_network",
+        (true, State::Off) => "web.remote.starting",
+    };
+    let (value, turn) =
+        if on { ("off", "web.remote.turn_off") } else { ("on", "web.remote.turn_on") };
+    let _ = write!(
+        o,
+        "<dt>{}</dt><dd>{} <form class=\"inline\" method=\"post\" action=\"/remote\">\
+         <input type=\"hidden\" name=\"remote\" value=\"{value}\">\
+         <button class=\"ghost small\">{}</button></form></dd>",
+        tr(lang, "web.remote.state"),
+        tr(lang, key),
+        tr(lang, turn)
+    );
+    if let Some(st) = status.filter(|_| state == State::Listening) {
+        let _ = write!(
+            o,
+            "<dt>{}</dt><dd>{}:{}</dd><dt>{}</dt><dd>",
+            tr(lang, "web.remote.address"),
+            libfoddi::net::Ipv4(st.address),
+            st.port,
+            tr(lang, "web.remote.fingerprint")
+        );
+        // In groups of four, as the clients show it.
+        for (i, group) in st.fingerprint.chunks(4).enumerate() {
+            if i > 0 {
+                o.str(" ");
+            }
+            o.html(core::str::from_utf8(group).unwrap_or(""));
+        }
+        let _ = write!(
+            o,
+            "<br><span class=\"muted\">{}</span></dd><dt>{}</dt><dd>",
+            tr(lang, "web.remote.fingerprint.note"),
+            tr(lang, "web.remote.who")
+        );
+        match st.client {
+            Some(c) => {
+                // The names come from the other computer: escaped.
+                o.html(c.device.as_str());
+                o.str(" · ");
+                o.html(c.account.as_str());
+                let _ = write!(
+                    o,
+                    " · {} <form class=\"inline\" method=\"post\" action=\"/remote\">\
+                     <input type=\"hidden\" name=\"disconnect\" value=\"now\">\
+                     <button class=\"ghost small\">{}</button></form>",
+                    libfoddi::net::Ipv4(c.peer),
+                    tr(lang, "web.remote.disconnect")
+                );
+            }
+            None => o.str(tr(lang, "web.remote.who.none")),
+        }
+        o.str("</dd>");
+    }
+    o.str("</dl></div>");
 }
 
 pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
@@ -368,6 +439,9 @@ pub fn overview(o: &mut Out, lang: Lang, s: &Status) {
         );
     }
     o.str("</dd></dl></div>");
+    if s.disk {
+        remote(o, lang, s);
+    }
     if let (Some([ip, _, _]), true) = (s.address, s.disk) {
         let _ = write!(
             o,

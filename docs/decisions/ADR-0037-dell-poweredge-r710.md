@@ -78,7 +78,9 @@ chip) devices.
    report says so and recommends an Intel gigabit card, which the e1000
    driver already supports (82576 and I350 server cards fit the R710's
    PCIe slots). A bnx2 driver is left for when the real machine can be
-   tested.
+   tested. *Superseded by ADR-0102 (2026-12-22): the firmware turned out to
+   be redistributable, and a `bnx2` driver now drives the first port; the
+   Intel card stays the fallback.*
 6. **Keyboard and mouse**: with no xHCI controller, USB keyboards and mice
    (and the iDRAC's virtual ones) reach FoddiOS through the BIOS's PS/2
    emulation and the `ps2` driver. A UHCI/EHCI driver would have to switch

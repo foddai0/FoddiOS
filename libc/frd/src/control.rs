@@ -92,6 +92,23 @@ pub enum Control<'a> {
     Keyboard([u8; 4]),
 }
 
+/// The longest name (of a client, a server or a user), in bytes.
+pub const MAX_NAME: usize = 200;
+/// The longest password, in bytes.
+pub const MAX_PASSWORD: usize = 256;
+/// The longest text of a `BYE`, in bytes.
+pub const MAX_BYE_TEXT: usize = 60;
+
+/// Reads a text with its length byte in front. A longer one than `max` is
+/// refused: nothing is understood that this side could not write itself.
+fn name<'a>(r: &mut Reader<'a>, max: usize) -> Result<&'a str, Error> {
+    let n = r.u8()? as usize;
+    if n > max {
+        return Err(Error::TooLong);
+    }
+    r.text(n)
+}
+
 /// Parses the body of control message `kind`. `Ok(None)`: a kind this
 /// version does not know, to be skipped.
 pub fn parse(kind: u8, body: &[u8]) -> Result<Option<Control<'_>>, Error> {
@@ -108,18 +125,18 @@ pub fn parse(kind: u8, body: &[u8]) -> Result<Option<Control<'_>>, Error> {
                 return Err(Error::Invalid);
             }
             let (version, features) = (r.u16()?, r.u32()?);
-            let n = r.u8()? as usize;
-            Control::Hello { version, features, name: r.text(n)? }
+            Control::Hello { version, features, name: name(&mut r, MAX_NAME)? }
         }
         WELCOME => {
             let (version, features, auth) = (r.u16()?, r.u32()?, r.u8()?);
-            let n = r.u8()? as usize;
-            Control::Welcome { version, features, auth, name: r.text(n)? }
+            Control::Welcome { version, features, auth, name: name(&mut r, MAX_NAME)? }
         }
         SIGN_IN => {
-            let n = r.u8()? as usize;
-            let user = r.text(n)?;
+            let user = name(&mut r, MAX_NAME)?;
             let n = r.u16()? as usize;
+            if n > MAX_PASSWORD {
+                return Err(Error::TooLong);
+            }
             Control::SignIn { user, password: r.bytes(n)? }
         }
         SIGNED_IN => {
@@ -168,8 +185,7 @@ pub fn parse(kind: u8, body: &[u8]) -> Result<Option<Control<'_>>, Error> {
         PONG => Control::Pong(r.u64()?),
         BYE => {
             let reason = r.u8()?;
-            let n = r.u8()? as usize;
-            Control::Bye { reason, text: r.text(n)? }
+            Control::Bye { reason, text: name(&mut r, MAX_BYE_TEXT)? }
         }
         KEYBOARD => {
             let b = r.bytes(4)?;
@@ -185,7 +201,7 @@ pub fn parse(kind: u8, body: &[u8]) -> Result<Option<Control<'_>>, Error> {
 pub fn write(out: &mut [u8], msg: &Control) -> Result<(u8, usize), Error> {
     let mut w = Writer::new(out);
     let name = |w: &mut Writer, s: &str| -> Result<(), Error> {
-        if s.len() > 200 {
+        if s.len() > MAX_NAME {
             return Err(Error::TooLong);
         }
         w.u8(s.len() as u8)?;
@@ -207,7 +223,7 @@ pub fn write(out: &mut [u8], msg: &Control) -> Result<(u8, usize), Error> {
             WELCOME
         }
         Control::SignIn { user, password } => {
-            if password.len() > 256 {
+            if password.len() > MAX_PASSWORD {
                 return Err(Error::TooLong);
             }
             name(&mut w, user)?;
@@ -266,7 +282,7 @@ pub fn write(out: &mut [u8], msg: &Control) -> Result<(u8, usize), Error> {
         Control::Bye { reason, text } => {
             w.u8(reason)?;
             // At most 60 bytes, cut on a character boundary.
-            let mut n = text.len().min(60);
+            let mut n = text.len().min(MAX_BYE_TEXT);
             while !text.is_char_boundary(n) {
                 n -= 1;
             }

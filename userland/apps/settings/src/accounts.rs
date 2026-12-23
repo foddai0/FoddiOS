@@ -1,6 +1,7 @@
 //! The Accounts page (sidebar > Accounts, M28 and SEC5, ADR-0096): the
 //! user, their password (set, change, remove) with the recovery code shown
-//! once, and after how long without input the screen locks. The password
+//! once, after how long without input the screen locks, and whether the
+//! files in the user's folder are encrypted (ADR-0112). The password
 //! goes to `authd` (`libfoddi::auth`) and is kept nowhere here; the lock
 //! time is `FoddiOS/lock`, which the shell reads.
 
@@ -10,6 +11,7 @@ use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect, icons};
 use foddi_locale::{Text, tr, tr_fmt};
 use libfoddi::auth;
+use libfoddi::fs;
 use libfoddi::ipc::Handle;
 use libfoddi::println;
 use libfoddi::syscall::{EACCES, EBUSY, EINVAL};
@@ -35,7 +37,11 @@ const FIELD_GAP: i32 = 12;
 const FIELD_W: i32 = (CONTENT_W - 40 - 2 * FIELD_GAP) / 3;
 const BUTTON_Y: i32 = PASS_CARD.y + 126;
 const LOCK_CARD: Rect = Rect::new(CONTENT_X, 356, CONTENT_W, 104);
-const NOTE_Y: i32 = 472;
+const FILES_CARD: Rect = Rect::new(CONTENT_X, 472, CONTENT_W, 100);
+const NOTE_Y: i32 = 576;
+/// The page looks again while files are being changed.
+pub const FILES_TICK: u64 = 1 << 21;
+const FILES_TICK_MS: u64 = 1000;
 const CODE_BOX: Rect = Rect::new(CONTENT_X + 20, PASS_CARD.y + 76, CONTENT_W - 40, 40);
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -47,6 +53,8 @@ pub enum Action {
     CodeDone,
     /// One of `LOCK_MINUTES`.
     LockAfter(usize),
+    /// Encrypt the files, or change them back.
+    Files,
 }
 
 pub struct Page {
@@ -59,6 +67,8 @@ pub struct Page {
     /// Why it did not work or what happened (catalog key, is an error).
     note: Option<(&'static str, bool)>,
     minutes: u32,
+    /// How far the encryption of the files is.
+    files: fs::Encryption,
     /// Save or Remove, done after the next redraw, which says so.
     pub working: Option<Action>,
 }
@@ -72,6 +82,7 @@ impl Page {
             code: None,
             note: None,
             minutes: LOCK_DEFAULT,
+            files: fs::Encryption::default(),
             working: None,
         }
     }
@@ -104,6 +115,17 @@ impl Page {
             auth::Status::default()
         });
         self.focus = self.first();
+        self.read_files();
+    }
+
+    fn read_files(&mut self) {
+        self.files = crate::disk().and_then(|mut m| m.encryption()).unwrap_or_default();
+    }
+
+    /// The switch for the files can be used: with a password, or to turn
+    /// it off when the password is gone.
+    fn files_switch(&self) -> bool {
+        self.status.open && (self.status.has_password || self.status.files)
     }
 
     /// The first field shown: the current password only when there is one.
@@ -178,6 +200,7 @@ impl Settings<'_> {
                 let i = (0..LOCK_MINUTES.len()).find(|&i| lock_button(i).contains(x, y))?;
                 p.status.has_password.then_some(Action::LockAfter(i))
             })
+            .or_else(|| (p.files_switch() && FILES_CARD.contains(x, y)).then_some(Action::Files))
             .map(Target::Accounts)
     }
 
@@ -260,6 +283,8 @@ impl Settings<'_> {
             ui::button(c, &f.regular14, lock_button(i), label, kind, state);
         }
 
+        self.draw_files(c);
+
         let note = if p.working.is_some() {
             Some(("auth.checking", false))
         } else {
@@ -270,6 +295,53 @@ impl Settings<'_> {
             let (x, w) = (CONTENT_X + 4, CONTENT_W - 8);
             f.regular14.draw_wrapped(c, x, NOTE_Y + 14, w, 18, tr(l, key), ink);
         }
+    }
+
+    /// The card with the switch for the files.
+    fn draw_files(&self, c: &mut Canvas) {
+        let (f, l, p, r) = (self.f, self.lang, &self.accounts, FILES_CARD);
+        let state = if p.files_switch() {
+            self.state(Target::Accounts(Action::Files))
+        } else {
+            State::Normal
+        };
+        Self::card(c, r, state);
+        f.medium14.draw(c, r.x + 20, r.y + 28, tr(l, "accounts.files"), color::foreground());
+        let (tx, ty) = Self::toggle_at(r);
+        ui::toggle(c, tx, ty, p.status.files, state);
+        let mut n = Text::<24>::new();
+        let _ = write!(n, "{}", if p.files.working { p.files.done } else { p.files.left_out });
+        let mut buf = [0u8; 200];
+        let text = match (p.status.files, p.files) {
+            (false, s) if !s.working && s.left_out > 0 => {
+                tr_fmt(l, "accounts.files.back.left", n.as_str(), &mut buf)
+            }
+            (false, s) if s.working && s.done > 0 => {
+                tr_fmt(l, "accounts.files.back", n.as_str(), &mut buf)
+            }
+            (false, _) if !p.status.has_password => tr(l, "accounts.files.none"),
+            (false, _) => tr(l, "accounts.files.text"),
+            (true, _) if !p.status.has_password => tr(l, "accounts.files.open"),
+            (true, s) if s.working => tr_fmt(l, "accounts.files.working", n.as_str(), &mut buf),
+            (true, s) if s.left_out > 0 => tr_fmt(l, "accounts.files.left", n.as_str(), &mut buf),
+            (true, _) => tr(l, "accounts.files.on"),
+        };
+        let w = tx - r.x - 40;
+        f.regular14.draw_wrapped(c, r.x + 20, r.y + 48, w, 18, text, color::muted());
+    }
+
+    /// Looks again how far the files are; true when the page changed.
+    pub fn accounts_files_tick(&mut self) -> bool {
+        let before = self.accounts.files;
+        self.accounts.read_files();
+        self.accounts.files != before
+    }
+
+    /// Asks for the next look while files are being changed.
+    pub fn accounts_follow(&self, n: Handle) -> bool {
+        self.page == SettingsPage::Section(crate::NAV_ACCOUNTS)
+            && self.accounts.files.working
+            && libfoddi::ipc::notify_after(n, FILES_TICK, FILES_TICK_MS).is_ok()
     }
 
     /// A key typed on the page.
@@ -318,6 +390,20 @@ impl Settings<'_> {
             Action::LockAfter(i) => {
                 p.note = None;
                 p.save_lock(LOCK_MINUTES[i]);
+            }
+            Action::Files => {
+                let on = !p.status.files;
+                p.note = None;
+                match auth::encrypt_files(AUTHD, on) {
+                    Ok(()) => println!("settings: accounts: files encrypted: {on}"),
+                    Err(e) => {
+                        println!("settings: accounts: encryption of files not changed: error {e}");
+                        p.note = Some(("accounts.files.failed", true));
+                    }
+                }
+                let typed = p.focus;
+                p.read_status();
+                p.focus = typed;
             }
             Action::Save => {
                 let [_, new, again] = &p.fields;

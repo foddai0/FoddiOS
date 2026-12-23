@@ -110,7 +110,7 @@ for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
 So is the system information Claude looks at for you (window titles, events,
 health, security, network devices, backups, Windows programs' missing
-functions). If you turn on "An AI agent
+functions) and the names of your music (songs, artists, playlists). If you turn on "An AI agent
 explains problems and fixes", Claude also gets each incident with the health
 report and recent warnings, and for each automatic fix its kind, what was done
 and the name of the program it ended; if you turn on "Plan with an AI agent",
@@ -129,7 +129,8 @@ If you add another AI service in Settings > AI agents > Agents and tasks and
 give it a task, what that task sends goes to that service: for the chat your
 messages and the files, folders, window titles and system information
 (events, health, security, network devices, backups, Windows programs'
-missing functions) the assistant reads for
+missing functions) and the names of your music (songs, artists, playlists)
+the assistant reads for
 you; for a diagnosis the incident with the health report and recent warnings;
 for the explanation of an automatic fix its kind and the name of the program
 it ended; for the storage optimization the disk report. It goes with your own
@@ -152,15 +153,25 @@ network. Claude gets it as a message batch, which Anthropic keeps for up to 29
 days unless it is deleted: FoddiOS deletes it after reading the answer and
 tries again if that fails, but it cannot if you disconnect Claude first.
 FoddiOS does not send your name or settings anywhere by itself. Your name is
-also the name of your folder in `Users`, so the assistant you chose for the chat
-(Claude or another AI service) sees it when it lists or opens files there, and
-backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services are encrypted with it on the disk. Your
-files are not. The backup passphrase and the passwords, keys and sign-in tokens
-of backup destinations, cloud accounts included, are encrypted the same way, so
-after a restart scheduled backups, and the AI work FoddiOS does in the
-background, wait until you have signed in. Without a
-password, whoever has the disk can read all of these too and open your backups.
+also the name of your folder in `Users`, so the assistant you chose for the
+chat (Claude or another AI service) sees it when it lists or opens files
+there, and backups include it, encrypted. If you set a password, the keys of
+Claude and other AI services, the sign-ins of Calendar and Mail, the backup
+passphrase and the passwords, keys and sign-in tokens of backup destinations,
+cloud accounts included, are encrypted with it on the disk. After a restart
+scheduled backups, and the AI work FoddiOS does in the background, then wait
+until you have signed in. Without a password, whoever has the disk can read
+all of these and open your backups.
+The password alone does not encrypt your files. You can turn that on in
+Settings > Accounts for the files in your folder in `Users`; it is off by
+default. The names, sizes and dates of these files stay readable, and so do
+the files outside `Users`, such as `Downloads`, calendar events, the names and
+addresses of your mail accounts and the logs. From the sign-in until the next
+restart, every program, AI agents and network shares included, can open the
+encrypted files, also while the screen is locked. If you lose both the
+password and the recovery code, the encrypted files are lost, so keep a
+backup. If you remove the password, whoever has the disk can open them. Older
+FoddiOS versions and other systems cannot open them and can damage them.
 FoddiOS keeps a local record of how many tokens each AI feature used
 (Mail's questions count as chat) and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
@@ -209,10 +220,15 @@ address. FoddiOS sends your calendars to nobody else, except inside your own
 encrypted backups if you set them up. A calendar you export (to `Calendars`)
 and an attachment you save (to `Downloads`) are ordinary files: the assistant
 can read them when it works for you, and so can another AI program if you
-allow it that folder. Neither can open your mailboxes or the calendars kept
-in the `FoddiOS` folder. The copies on your disk are not
-encrypted; passwords, sign-in tokens and the private addresses of published
-calendars are not written to it. Disconnecting a Microsoft account here does
+allow it that folder. Through FoddiOS's tools neither can open your mailboxes
+or the calendars kept in the `FoddiOS` folder. None of these copies on your
+disk is encrypted, even when you encrypt the files in your folder:
+`Calendars`, `Downloads` and the `FoddiOS` folder are outside it. Passwords,
+sign-in tokens and the private addresses of published calendars are kept there
+encrypted, so that you stay signed in, until you remove the account in the
+app. If you have not set a FoddiOS password, the
+key that opens them is on the same disk: whoever takes the disk, or a
+program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
 [account.live.com](https://account.live.com/consent/Manage) or, for a work
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
@@ -230,7 +246,7 @@ FoddiOS loads nothing from the internet that a message points to and answers
 no read receipts. Messages are not written to your disk, except the
 attachments you save and the events you make out of a message, which Calendar
 keeps there. Your accounts' names, addresses and servers are kept on the disk,
-not encrypted; passwords and sign-in tokens are not written to it. If you
+not encrypted; passwords and sign-in tokens are kept as Calendar's are. If you
 choose "Ask Claude" to make an event out of a message, and only then, the
 subject, the date and the text of that one message (up to its first 6,000
 bytes) are sent to Anthropic, a US company, also when you chose another agent
@@ -261,11 +277,13 @@ Model Context Protocol (Settings > AI agents > Other AI programs, off by
 default, at 127.0.0.1:11436, which cannot be reached from the network). Each
 program needs its own access key and gets only what you allow: the state of the
 computer and of your network's devices, the files in the folders you choose,
-the titles of the open windows. If those folders are in `Users`, it also sees
+the titles of the open windows. These limits hold for what it asks FoddiOS
+through this protocol: a program that runs on this computer can also open files
+by itself, like any other program, so install only programs you trust. If those folders are in `Users`, it also sees
 your name, which is the name of your folder there. FoddiOS does not know who
 makes such a program or where it sends what it receives; many send it to a service on the internet, under their own terms.
 Every change waits for your answer, and before you sign in or while the screen
-is locked these programs can neither read nor change anything. The actions they run or ask you to allow, and
+is locked these tools neither read nor change anything. The actions they run or ask you to allow, and
 their attempts to leave those folders, are recorded in
 `FoddiOS/claude-activity.log`.
 
@@ -275,7 +293,7 @@ FoddiOS contains its own, unaudited implementations of cryptography (TLS,
 AES, ChaCha20, X25519, P-256, Ed25519 and others, and the WPA2 and WPA3
 sign-in, although no Wi-Fi card is supported yet), and the encryption of
 its backups is experimental and unaudited too. So are the user password
-(Argon2id) and the store it protects. The cryptography offered to
+(Argon2id), the store it protects and the encryption of your files. The cryptography offered to
 Windows programs (bcrypt, CryptoAPI, crypt32, DPAPI) runs on the same code;
 DPAPI's key is stored unencrypted in the user's registry hive and its data cannot
 be exchanged with Windows. Do not rely on them to

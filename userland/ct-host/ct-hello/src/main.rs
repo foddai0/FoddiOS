@@ -1,0 +1,53 @@
+//! `ct-hello`: the program of the test image `test/hello` (ADR-0056). It
+//! prints what it sees from inside a container, so the boot test can
+//! check the namespaces, the arguments, the environment and the layers.
+
+#![no_std]
+#![no_main]
+
+extern crate alloc;
+
+use alloc::string::String;
+use alloc::vec::Vec;
+use linux_rt::sys::*;
+use linux_rt::{Start, println};
+
+linux_rt::entry!(main);
+
+fn read_file(path: &str) -> Option<String> {
+    let fd = openat(AT_FDCWD, path, O_RDONLY, 0).ok()?;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 512];
+    while let Ok(n @ 1..) = read(fd, &mut buf) {
+        out.extend_from_slice(&buf[..n]);
+    }
+    close(fd);
+    String::from_utf8(out).ok()
+}
+
+fn main(start: Start) -> i32 {
+    println!("Hello from a container");
+    println!("hello: pid {}", getpid());
+    let host = read_file("/proc/sys/kernel/hostname").unwrap_or_default();
+    println!("hello: hostname {}", host.trim_end());
+    println!("hello: user {}", getuid());
+    println!("hello: args {}", start.args[1..].join(" "));
+    if let Some(v) = start.env.iter().find_map(|e| e.strip_prefix("GREETING=")) {
+        println!("hello: env GREETING={v}");
+    }
+    match read_file("/app/greeting") {
+        Some(g) => println!("hello: greeting {}", g.trim_end()),
+        None => println!("hello: no greeting"),
+    }
+    // The lower layer's file that the upper layer whites out.
+    let removed = lmode(AT_FDCWD, "/etc/os-release").is_err();
+    println!("hello: whiteout {}", if removed { "applied" } else { "missing" });
+    let cwd_ok = lmode(AT_FDCWD, "greeting").is_ok();
+    println!("hello: workdir {}", if cwd_ok { "ok" } else { "wrong" });
+    start
+        .args
+        .iter()
+        .find_map(|a| a.strip_prefix("--exit="))
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
+}
