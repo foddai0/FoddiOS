@@ -309,6 +309,9 @@ fn main() -> i32 {
     let authd_claude =
         ipc::cap_mint(authd_ep, rights::SEND | rights::GRANT, libfoddi::auth::BADGE_CLAUDE)
             .expect("init: mint");
+    // authd hands the key of the encrypted files to the server of /disk.
+    let authd_fat =
+        ipc::cap_mint(fat_ep, rights::SEND | rights::GRANT, fs::KEYS_BADGE).expect("init: mint");
     // vmmd's endpoint: the Virtual machines app (through the shell) lists,
     // creates, starts and stops machines.
     let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -675,7 +678,11 @@ fn main() -> i32 {
         // The user's password and the key it protects (ADR-0096).
         Service::new(
             "authd",
-            &[Grant::only(authd_ep, rights::RECV), Grant::only(vfs_ep, rights::SEND)],
+            &[
+                Grant::only(authd_ep, rights::RECV),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(authd_fat, rights::SEND),
+            ],
             [0; 4],
             true,
         ),

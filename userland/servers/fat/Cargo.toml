@@ -8,4 +8,5 @@ publish = false
 [dependencies]
 libfoddi = { path = "../../../libc/libfoddi" }
 foddi-locale = { path = "../../../libc/locale" }
+foddi-crypto = { path = "../../../libc/crypto" }
 foddi-part = { path = "../../../libc/part" }

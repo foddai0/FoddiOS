@@ -152,16 +152,25 @@ network. Claude gets it as a message batch, which Anthropic keeps for up to 29
 days unless it is deleted: FoddiOS deletes it after reading the answer and
 tries again if that fails, but it cannot if you disconnect Claude first.
 FoddiOS does not send your name or settings anywhere by itself. Your name is
-also the name of your folder in `Users`, so the assistant you chose for the chat
-(Claude or another AI service) sees it when it lists or opens files there, and
-backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services and the sign-ins of Calendar and Mail are
-encrypted with it on the disk. Your
-files are not. The backup passphrase and the passwords, keys and sign-in tokens
-of backup destinations, cloud accounts included, are encrypted the same way, so
-after a restart scheduled backups, and the AI work FoddiOS does in the
-background, wait until you have signed in. Without a
-password, whoever has the disk can read all of these too and open your backups.
+also the name of your folder in `Users`, so the assistant you chose for the
+chat (Claude or another AI service) sees it when it lists or opens files
+there, and backups include it, encrypted. If you set a password, the keys of
+Claude and other AI services, the sign-ins of Calendar and Mail, the backup
+passphrase and the passwords, keys and sign-in tokens of backup destinations,
+cloud accounts included, are encrypted with it on the disk. After a restart
+scheduled backups, and the AI work FoddiOS does in the background, then wait
+until you have signed in. Without a password, whoever has the disk can read
+all of these and open your backups.
+The password alone does not encrypt your files. You can turn that on in
+Settings > Accounts for the files in your folder in `Users`; it is off by
+default. The names, sizes and dates of these files stay readable, and so do
+the files outside `Users`, such as `Downloads`, calendar events, the names and
+addresses of your mail accounts and the logs. From the sign-in until the next
+restart, every program, AI agents and network shares included, can open the
+encrypted files, also while the screen is locked. If you lose both the
+password and the recovery code, the encrypted files are lost, so keep a
+backup. If you remove the password, whoever has the disk can open them. Older
+FoddiOS versions and other systems cannot open them and can damage them.
 FoddiOS keeps a local record of how many tokens each AI feature used
 (Mail's questions count as chat) and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
@@ -211,10 +220,12 @@ encrypted backups if you set them up. A calendar you export (to `Calendars`)
 and an attachment you save (to `Downloads`) are ordinary files: the assistant
 can read them when it works for you, and so can another AI program if you
 allow it that folder. Through FoddiOS's tools neither can open your mailboxes
-or the calendars kept in the `FoddiOS` folder. The copies on your disk are not
-encrypted. Passwords, sign-in tokens and the private addresses of published
-calendars are kept there encrypted, so that you stay signed in, until you
-remove the account in the app. If you have not set a FoddiOS password, the
+or the calendars kept in the `FoddiOS` folder. None of these copies on your
+disk is encrypted, even when you encrypt the files in your folder:
+`Calendars`, `Downloads` and the `FoddiOS` folder are outside it. Passwords,
+sign-in tokens and the private addresses of published calendars are kept there
+encrypted, so that you stay signed in, until you remove the account in the
+app. If you have not set a FoddiOS password, the
 key that opens them is on the same disk: whoever takes the disk, or a
 program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
@@ -281,7 +292,7 @@ FoddiOS contains its own, unaudited implementations of cryptography (TLS,
 AES, ChaCha20, X25519, P-256, Ed25519 and others, and the WPA2 and WPA3
 sign-in, although no Wi-Fi card is supported yet), and the encryption of
 its backups is experimental and unaudited too. So are the user password
-(Argon2id) and the store it protects. The cryptography offered to
+(Argon2id), the store it protects and the encryption of your files. The cryptography offered to
 Windows programs (bcrypt, CryptoAPI, crypt32, DPAPI) runs on the same code;
 DPAPI's key is stored unencrypted in the user's registry hive and its data cannot
 be exchanged with Windows. Do not rely on them to

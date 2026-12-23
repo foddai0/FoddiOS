@@ -3258,6 +3258,7 @@ fn main() -> i32 {
         s.storage.storage.watch(d.notification, DISKS_CHANGED, libfoddi::storage::WATCH_SETTINGS);
 
     let mut wifi_followed = false;
+    let mut files_followed = false;
     loop {
         let Ok(bits) = d.wait() else { return 1 };
         let mut dirty = false;
@@ -3280,6 +3281,10 @@ fn main() -> i32 {
         }
         if bits & wifi::WIFI_TICK != 0 {
             wifi_followed = false;
+        }
+        if bits & accounts::FILES_TICK != 0 {
+            files_followed = false;
+            dirty |= s.accounts_files_tick();
         }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
@@ -3319,6 +3324,9 @@ fn main() -> i32 {
         if s.page == Page::Wifi && !wifi_followed {
             wifi_followed = true;
             dirty |= s.wifi_tick(&d);
+        }
+        if !files_followed {
+            files_followed = s.accounts_follow(d.notification);
         }
         if dirty {
             redraw(s, &mut win, &d);

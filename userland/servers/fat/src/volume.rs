@@ -5,9 +5,10 @@
 //! ones of one sector that change together are written once), so a crash
 //! can lose at most the operation in progress.
 
+use foddi_crypto::xts::Xts;
 use libfoddi::fs::{self, BUF_SIZE, SECTOR};
 use libfoddi::ipc::{self, Handle, Message};
-use libfoddi::syscall::{EIO, ENOSPC};
+use libfoddi::syscall::{EACCES, EIO, ENOSPC};
 
 /// Cluster numbers at or above this end a chain.
 const END_OF_CHAIN: u32 = 0x0fff_fff8;
@@ -41,6 +42,11 @@ impl Disk {
             return Err(EIO);
         }
         self.buf[..data.len()].copy_from_slice(data);
+        self.send(sector, count)
+    }
+
+    /// Writes the first `count` sectors of the shared buffer at `sector`.
+    fn send(&mut self, sector: u64, count: usize) -> Result<(), i64> {
         let mut msg = Message::new(fs::BLK_WRITE);
         msg.data[0] = self.start + sector;
         msg.data[1] = count as u64;
@@ -116,6 +122,8 @@ pub struct Volume {
     free: Option<u32>,
     /// The volume label of the boot sector (space padded).
     pub label: [u8; 11],
+    /// Opens encrypted files (ADR-0112), once `authd` sent their key.
+    pub key: Option<Xts>,
 }
 
 pub fn le16(b: &[u8], at: usize) -> u32 {
@@ -210,6 +218,7 @@ impl Volume {
             fsinfo_cleared: false,
             free: None,
             label: boot[0x47..0x52].try_into().unwrap(),
+            key: None,
         })
     }
 
@@ -449,6 +458,37 @@ impl Volume {
         self.disk.read(sector, count * spc)
     }
 
+    /// Encrypts or decrypts whole sectors of a file in memory; they are at
+    /// the start of `cluster`.
+    pub fn crypt(&self, cluster: u32, data: &mut [u8], encrypt: bool) -> Result<(), i64> {
+        let key = self.key.as_ref().ok_or(EACCES)?;
+        let sector = self.cluster_sector(cluster);
+        if encrypt {
+            key.encrypt(sector, data);
+        } else {
+            key.decrypt(sector, data);
+        }
+        Ok(())
+    }
+
+    /// Like [`Volume::read_run`] for an encrypted file: bytes `from` up to
+    /// `to` of the run, decrypted.
+    pub fn read_run_plain(
+        &mut self,
+        cluster: u32,
+        count: usize,
+        from: usize,
+        to: usize,
+    ) -> Result<&[u8], i64> {
+        self.read_run(cluster, count)?;
+        let key = self.key.as_ref().ok_or(EACCES)?;
+        let first = from / SECTOR;
+        let sector = self.cluster_sector(cluster) + first as u64;
+        let end = to.next_multiple_of(SECTOR);
+        key.decrypt(sector, &mut self.disk.buf[first * SECTOR..end]);
+        Ok(&self.disk.buf[from..to])
+    }
+
     /// The most clusters one [`Volume::read_run`] reads or
     /// [`Volume::write_run`] writes.
     pub fn max_run(&self) -> usize {
@@ -460,13 +500,14 @@ impl Volume {
         if data.len() != self.cluster_bytes() {
             return Err(EIO);
         }
-        self.write_run(cluster, data)
+        self.write_run(cluster, data, false)
     }
 
     /// Writes `data`, whole clusters (at most [`Volume::max_run`]), to the
     /// clusters that follow each other on the disk from `cluster`, with
-    /// one request.
-    pub fn write_run(&mut self, cluster: u32, data: &[u8]) -> Result<(), i64> {
+    /// one request. With `encrypt` they are encrypted on the way, in the
+    /// buffer shared with the driver.
+    pub fn write_run(&mut self, cluster: u32, data: &[u8], encrypt: bool) -> Result<(), i64> {
         let csize = self.cluster_bytes();
         let count = data.len() / csize;
         if count == 0 || !data.len().is_multiple_of(csize) || count > self.max_run() {
@@ -477,7 +518,14 @@ impl Volume {
             return Err(EIO);
         }
         let sector = self.cluster_sector(cluster);
-        self.disk.write(sector, data)
+        if !encrypt {
+            return self.disk.write(sector, data);
+        }
+        let key = self.key.as_ref().ok_or(EACCES)?;
+        let buf = self.disk.buf.get_mut(..data.len()).ok_or(EIO)?;
+        buf.copy_from_slice(data);
+        key.encrypt(sector, buf);
+        self.disk.send(sector, data.len() / SECTOR)
     }
 
     /// Calls `visit(cluster, entry)` for every cluster of the table, in
