@@ -83,6 +83,19 @@ unsafe impl GlobalAlloc for Allocator {
     }
 }
 
+/// Writes all of `data` to `fd`.
+pub fn write_all(fd: i32, mut data: &[u8]) -> sys::Result<()> {
+    while !data.is_empty() {
+        match sys::write(fd, data) {
+            Ok(0) => return Err(5),
+            Ok(n) => data = &data[n..],
+            Err(sys::EINTR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
+}
+
 /// Writes to a file descriptor, all of it.
 pub struct Fd(pub i32);
 

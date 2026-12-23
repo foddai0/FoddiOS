@@ -6,7 +6,7 @@ Used by tools/qemu-test.sh (QEMU_KEYS).
 Usage: qemu-keys.py <monitor-socket> <serial-log> <marker> <action>...
 Actions:
   a, shift-a, ret, spc, backspace ...  a key (QEMU `sendkey` names)
-  type:TEXT       types TEXT on the US layout: letters, digits and . , : / @ -
+  type:TEXT       types TEXT on the US layout: letters, digits and . , : / @ - =
                   (_ is a space)
   move:DX,DY      relative mouse motion (DX, DY may be negative)
   press, release  left mouse button
@@ -47,7 +47,7 @@ import time
 sock_path, log_path, marker, *actions = sys.argv[1:]
 
 KEY_NAMES = {"-": "minus"}
-TYPED = {"-": "minus", ".": "dot", ",": "comma", ":": "shift-semicolon", "@": "shift-2", "/": "slash", "_": "spc"}
+TYPED = {"-": "minus", ".": "dot", ",": "comma", ":": "shift-semicolon", "@": "shift-2", "/": "slash", "_": "spc", "=": "equal"}
 
 # The first-boot setup (ADR-0096), kept here because the Makefile's scripts
 # repeat it and a recipe is one argument of the shell (128 KiB at most).

@@ -17,6 +17,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 use foddi_ctjob::{Compression, Outcome, Spec};
 use foddi_oci::digest::Verifier;
 use foddi_oci::manifest::{self, Compression as Layer};
@@ -49,6 +50,20 @@ pub struct Ran {
     pub outcome: Option<Outcome>,
     /// The monitor's own exit code (0 when the guest stopped normally).
     pub monitor: i64,
+    /// The last of what the container printed.
+    pub output: Vec<u8>,
+}
+
+/// The running container host's monitor, for [`stop`] (0: none).
+static MONITOR: AtomicU64 = AtomicU64::new(0);
+
+/// Ends the running container host, if there is one. Called from the
+/// thread that answers requests while the worker waits in [`run`].
+pub fn stop() -> bool {
+    match MONITOR.load(Ordering::Acquire) {
+        0 => false,
+        p => process::terminate(p as Handle, 1).is_ok(),
+    }
 }
 
 fn host_installed(disk: &mut Mount) -> bool {
@@ -138,11 +153,17 @@ fn write_job(disk: &mut Mount, image: &pull::Image, spec: &Spec) -> Result<u64, 
             }
             at += l.size;
         }
-        let zeros = [0u8; 1024];
-        let pad = foddi_ctjob::padding(at);
-        disk.write_all(&mut file, at, &zeros[..pad])
-            .map_err(|e| fail(e, "cannot write the job disk"))?;
-        Ok(at + pad as u64)
+        // Padding, the log region and the result sector, zeroed.
+        let zeros = [0u8; 4096];
+        let pad = foddi_ctjob::padding(at) as u64;
+        let mut z = 0;
+        while z < pad {
+            let n = (pad - z).min(zeros.len() as u64) as usize;
+            disk.write_all(&mut file, at + z, &zeros[..n])
+                .map_err(|e| fail(e, "cannot write the job disk"))?;
+            z += n as u64;
+        }
+        Ok(at + pad)
     })();
     disk.close(file);
     if result.is_err() {
@@ -169,6 +190,7 @@ fn run_host() -> Result<i64, Failed> {
         process::spawn("vmm", &grants, [VM_NUMBER, MODE_LINUX | MEMORY_MIB << 8, SWITCH_NAT, 0]);
     let _ = ipc::cap_close(folder);
     let p = r.map_err(|e| fail(e, "cannot start the container host"))?;
+    MONITOR.store(p as u64, Ordering::Release);
     let done = ipc::notify_create().map_err(|e| fail(e, "out of notifications"))?;
     let _ = process::watch(p, done, 1);
     let code = loop {
@@ -177,17 +199,34 @@ fn run_host() -> Result<i64, Failed> {
         }
         let _ = ipc::notify_wait(done);
     };
+    MONITOR.store(0, Ordering::Release);
     let _ = ipc::cap_close(done);
     let _ = ipc::cap_close(p);
     Ok(code)
 }
 
-fn read_outcome(disk: &mut Mount, size: u64) -> Option<Outcome> {
-    let file = disk.open(&format!("{HOST}/disk.img")).ok()?;
+fn read_outcome(disk: &mut Mount, size: u64) -> (Option<Outcome>, Vec<u8>) {
+    let Ok(file) = disk.open(&format!("{HOST}/disk.img")) else { return (None, Vec::new()) };
     let mut sector = [0u8; foddi_ctjob::SECTOR];
     let n = disk.read(&file, foddi_ctjob::result_offset(size), &mut sector).unwrap_or(0);
+    let outcome = Outcome::parse(&sector[..n]);
+    let at = foddi_ctjob::log_offset(size);
+    let mut head = [0u8; foddi_ctjob::LOG_DATA as usize];
+    let n = disk.read(&file, at, &mut head).unwrap_or(0);
+    let mut output = Vec::new();
+    if let Some((len, _)) = foddi_ctjob::log_header(&head[..n]) {
+        output.resize(len, 0);
+        let mut done = 0;
+        while done < len {
+            match disk.read(&file, at + foddi_ctjob::LOG_DATA + done as u64, &mut output[done..]) {
+                Ok(0) | Err(_) => break,
+                Ok(k) => done += k,
+            }
+        }
+        output.truncate(done);
+    }
     disk.close(file);
-    Outcome::parse(&sector[..n])
+    (outcome, output)
 }
 
 /// Runs the pulled image `name` with `args` and waits until it ends.
@@ -213,9 +252,9 @@ pub fn run(disk: &mut Mount, name: &str, args: &[String]) -> Result<Ran, Failed>
         size
     );
     let monitor = run_host();
-    let outcome = read_outcome(disk, size);
+    let (outcome, output) = read_outcome(disk, size);
     let _ = disk.remove(&format!("{HOST}/disk.img"));
     // The monitor saves the guest's screen; the host has none.
     let _ = disk.remove(&format!("{HOST}/screen.ppm"));
-    Ok(Ran { outcome, monitor: monitor? })
+    Ok(Ran { outcome, monitor: monitor?, output })
 }

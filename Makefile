@@ -1104,6 +1104,27 @@ CONTAINER_RUN_LINES := $(CONTAINER_TEST_LINES) \
 	"vm30: hello: args --exit=7 hi" "containersd: registry.foddios.test:8456/test/hello:1 exited with code 7" \
 	"containersd: cannot run registry.foddios.test:8456/test/nothere:1: the image has not been pulled"
 
+# Then the Terminal (step 4), on the first boot's setup in Italian: a pull
+# of test/hello, which shows the notice for a registry the user has not
+# accepted yet (answered with s), a run with --exit=3 whose output the
+# Terminal shows, the image list and the removal of an image never pulled.
+CT_HELLO_REF := registry.foddios.test:8456/test/hello:1
+CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
+  until:welcome:_ready seen:test/nothere:1:_the_image_has_not_been_pulled wait:2 app:terminal until:terminal:_ready wait:1 \
+  type:containers_pull_$(CT_HELLO_REF) ret until:Scaricare_da_questo_registro? wait:0.5 s \
+  until:terminal:_the_user_accepted_the_registry_notice until:terminal:_>_Scaricata: wait:0.5 \
+  type:containers_run_$(CT_HELLO_REF)_--exit=3 ret until:terminal:_the_container_printed wait:0.5 \
+  type:containers_images ret until:terminal:_>_$(CT_HELLO_REF)__sha256: wait:0.5 \
+  type:containers_rmi_registry.foddios.test:8456/test/bad:1 ret until:immagine_non_trovata wait:1 \
+  dump:build/screen-containers-$$fw.ppm
+CONTAINER_TERM_LINES := "terminal: $$ containers pull $(CT_HELLO_REF) (0 arguments)" \
+	"containersd: the user accepted the notice for registry.foddios.test" \
+	"terminal: the user accepted the registry notice" "containersd: pull of $(CT_HELLO_REF) asked for" \
+	"terminal: > Scaricata: " "containersd: run of $(CT_HELLO_REF) asked for (1 arguments)" \
+	"vm30: hello: args --exit=3" "containersd: $(CT_HELLO_REF) exited with code 3" \
+	"terminal: the container printed " "terminal: > $(CT_HELLO_REF)  sha256:" \
+	"terminal: > registry.foddios.test:8456/test/bad:1: immagine non trovata"
+
 # The boot tests, in parts so that no recipe nears the shell's limit of
 # 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
 # part they belong to; tools/docker-gate.sh runs each part on its own,
@@ -2456,11 +2477,12 @@ test-containers: test-deps
 	  printf '%s\n' $(CONTAINER_RUN_LIST) | mcopy -i build/test/disk-ct-$$fw.img - ::/FoddiOS/containers-test; \
 	  ln -sf ../foddios.iso build/test/containers.iso; \
 	  QEMU_NET=1 QEMU_DISK=build/test/disk-ct-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_MEM=1536M QEMU_IDLE_TIMEOUT=600 \
-	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) || exit 1; \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CONTAINER_TERM_SCRIPT)" \
+	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) $(CONTAINER_TERM_LINES) || exit 1; \
 	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/host/disk.img >/dev/null 2>&1 \
 	    || { echo "FAIL: the job disk was left behind"; exit 1; }; \
-	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 2 \
-	    || { echo "FAIL: the second container host did not get its switch port back"; exit 1; }; \
+	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 3 \
+	    || { echo "FAIL: a later container host did not get its switch port back"; exit 1; }; \
 	  tools/check-container-store.sh build/test/disk-ct-$$fw.img || exit 1; \
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
 	done

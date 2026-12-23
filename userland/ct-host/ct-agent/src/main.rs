@@ -9,9 +9,11 @@
 //! 3. applies the layers, lowest first, onto `/ct/root` with the OCI
 //!    whiteout rules (`foddi-oci`), which refuse any path that leaves the
 //!    tree;
-//! 4. starts the container's command in new namespaces (`run.rs`), waits
-//!    for it, prints its exit code, writes it to the job disk's result
-//!    sector for containersd and powers the guest off.
+//! 4. starts the container's command in new namespaces (`run.rs`),
+//!    passes what it prints on to the console and keeps the last of it,
+//!    waits for it, prints its exit code, writes the output and the
+//!    outcome to the job disk's log and result regions for containersd and
+//!    powers the guest off.
 //!
 //! Every line it prints starts with `ct-agent: `, so containersd and the
 //! tests can tell them from the container's own output.
@@ -83,7 +85,16 @@ struct Job {
 
 /// Records how the job ended on the disk, then stops the guest.
 fn finish(disk: Option<i32>, outcome: Outcome) -> ! {
+    finish_with(disk, outcome, &[])
+}
+
+fn finish_with(disk: Option<i32>, outcome: Outcome, output: &[u8]) -> ! {
     if let Some(fd) = disk {
+        let log = foddi_ctjob::encode_log(output);
+        let at = seek_end(fd).map(foddi_ctjob::log_offset);
+        if at.is_err() || at.is_ok_and(|at| pwrite(fd, &log, at) != Ok(log.len())) {
+            println!("ct-agent: cannot write the output to the job disk");
+        }
         let sector = outcome.encode();
         let at = seek_end(fd).map(foddi_ctjob::result_offset);
         if at.is_err()
@@ -175,14 +186,20 @@ fn main(_start: Start) -> i32 {
     println!("ct-agent: the image is ready ({} layers)", job.layers);
     // The child reports a failed start through this pipe; a successful
     // execve closes it.
-    let Ok((report_r, report_w)) = pipe_cloexec() else {
+    let (Ok((report_r, report_w)), Ok((out_r, out_w))) = (pipe_cloexec(), pipe_cloexec()) else {
         println!("ct-agent: cannot create a pipe");
         finish(Some(disk), Outcome::NotPrepared);
     };
     let child = match fork_with(CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC) {
         Ok(0) => {
             close(report_r);
+            close(out_r);
             close(disk);
+            // The container's output goes to the agent, which passes it on.
+            if dup2(out_w, 1).is_err() || dup2(out_w, 2).is_err() {
+                exit(127);
+            }
+            close(out_w);
             let run::Failed(what, e) = run::start(&job.spec);
             println!("ct-agent: cannot {what} (error {e})");
             let _ = write(report_w, &e.to_le_bytes());
@@ -195,6 +212,7 @@ fn main(_start: Start) -> i32 {
         }
     };
     close(report_w);
+    close(out_w);
     let mut report = [0u8; 4];
     let start_error = loop {
         match read(report_r, &mut report) {
@@ -207,6 +225,26 @@ fn main(_start: Start) -> i32 {
     if start_error.is_none() {
         println!("ct-agent: the container is running");
     }
+    // Until every process of the container has closed its output (they
+    // all end when its first process does: it is the PID namespace's
+    // init).
+    let mut output = Vec::new();
+    let mut buf = vec![0u8; 16 * 1024];
+    loop {
+        match read(out_r, &mut buf) {
+            Ok(0) => break,
+            Ok(n) => {
+                let _ = linux_rt::write_all(1, &buf[..n]);
+                output.extend_from_slice(&buf[..n]);
+                if output.len() > 2 * foddi_ctjob::LOG_MAX {
+                    output.drain(..output.len() - foddi_ctjob::LOG_MAX);
+                }
+            }
+            Err(EINTR) => {}
+            Err(_) => break,
+        }
+    }
+    close(out_r);
     let mut code = 255;
     loop {
         match wait_any() {
@@ -219,10 +257,10 @@ fn main(_start: Start) -> i32 {
         }
     }
     match start_error {
-        Some(e) => finish(Some(disk), Outcome::NotStarted(e)),
+        Some(e) => finish_with(Some(disk), Outcome::NotStarted(e), &output),
         None => {
             println!("ct-agent: the container exited with code {code}");
-            finish(Some(disk), Outcome::Exited(code))
+            finish_with(Some(disk), Outcome::Exited(code), &output)
         }
     }
 }

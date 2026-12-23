@@ -38,9 +38,8 @@ pub fn save(disk: &mut Mount, outputs: &Outputs) -> Result<(), i64> {
     let mut written = writeln!(b, "ease={}", if ease { "on" } else { "off" });
     for o in outputs.iter().flatten() {
         let primary = if o.primary { " primary" } else { "" };
-        written = written.and_then(|()| {
-            writeln!(b, "screen={}x{} {},{}{primary}", o.width, o.height, o.x, o.y)
-        });
+        written = written
+            .and_then(|()| writeln!(b, "screen={}x{} {},{}{primary}", o.width, o.height, o.x, o.y));
     }
     written.map_err(|_| ENOMEM)?;
     disk.save(PATH, &b.bytes[..b.len])

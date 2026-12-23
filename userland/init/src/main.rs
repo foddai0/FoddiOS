@@ -901,6 +901,9 @@ fn main() -> i32 {
                 Grant::all(shell_mail),
                 // Questions about other AI programs; passed on to nobody.
                 Grant::only(consent_shell, rights::SEND),
+                // Containers, unbadged: the shell mints a badge for each
+                // Terminal (ADR-0056).
+                Grant::only(containersd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

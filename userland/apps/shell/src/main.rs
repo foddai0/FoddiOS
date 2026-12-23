@@ -110,6 +110,9 @@ pub const SHELL_MAIL: ipc::Handle = 23;
 /// Questions about other AI programs (`consentd`): kept here, so that no
 /// app can answer them.
 pub const CONSENT: ipc::Handle = 24;
+/// The container service (`containersd`), unbadged: the shell mints a
+/// badge for each Terminal (ADR-0056).
+pub const CONTAINERS: ipc::Handle = 25;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

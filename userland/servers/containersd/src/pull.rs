@@ -35,13 +35,8 @@ const MAX_BLOB: u64 = u32::MAX as u64;
 /// What a pull brought.
 pub struct Pulled {
     pub name: String,
-    pub manifest: Digest,
     pub layers: usize,
     pub downloaded: u64,
-    pub reused: usize,
-    /// Files and folders of the unpacked image (when every layer was
-    /// checked in memory).
-    pub files: Option<usize>,
 }
 
 /// Why a pull stopped; `code` is the error for IPC callers.
@@ -268,14 +263,15 @@ pub fn pull(disk: &mut Mount, name: &str) -> Result<Pulled, Failed> {
     // The manifest last: an image is listed only when all of it is here.
     store::write(disk, &digest, &body).map_err(|e| io(e, "saving the manifest"))?;
     store::set_image(disk, &full, &digest).map_err(|e| io(e, "saving the image list"))?;
-    Ok(Pulled {
-        name: full,
-        manifest: digest,
-        layers: m.layers.len(),
-        downloaded,
-        reused,
-        files: checked_all.then_some(rootfs.nodes.len()),
-    })
+    let files = match checked_all {
+        true => format!("{} files", rootfs.nodes.len()),
+        false => String::from("files not counted"),
+    };
+    println!(
+        "containersd: pulled {full} ({} layers, {reused} reused, {downloaded} bytes downloaded, {files}), manifest {digest}",
+        m.layers.len()
+    );
+    Ok(Pulled { name: full, layers: m.layers.len(), downloaded })
 }
 
 /// A pulled image: its manifest's digest, the manifest and the

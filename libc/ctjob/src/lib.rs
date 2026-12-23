@@ -18,8 +18,10 @@
 //! The run spec is text, one `key=value` per line: `hostname`, `user`,
 //! `workdir`, then `arg` and `env` repeated in order. Values cannot hold
 //! a newline or a NUL. The layers are the image's layer blobs, unchanged.
-//! The image is padded to whole 512-byte sectors, and its last sector is
-//! the *result*, which the agent writes before the guest stops:
+//! The image is padded to whole 512-byte sectors and ends with the *log*
+//! ([`LOG_SIZE`] bytes: "FODDILOG", u32 length, u32 flags (1: the start
+//! was cut off), then the last bytes the container printed) and the
+//! *result* sector, both written by the agent before the guest stops:
 //!
 //! ```text
 //!        0   "FODDIRES"
@@ -43,6 +45,12 @@ pub const SECTOR: usize = 512;
 /// Most layers a job may have, and the longest run spec.
 pub const MAX_LAYERS: usize = 128;
 pub const MAX_SPEC: usize = 64 * 1024;
+/// The log region before the result sector.
+pub const LOG_SIZE: usize = 1 << 20;
+pub const LOG_MAGIC: &[u8; 8] = b"FODDILOG";
+const LOG_HEAD: usize = 16;
+/// Most bytes of output the log keeps.
+pub const LOG_MAX: usize = LOG_SIZE - LOG_HEAD;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -218,10 +226,13 @@ impl Header {
     /// part before the result sector every region must fit in.
     pub fn parse(head: &[u8], disk_size: u64) -> Result<Header, Error> {
         let size = Header::size(head)?;
-        if head.len() < size || disk_size < SECTOR as u64 {
+        if head.len() < size {
             return Err(Error::Malformed);
         }
-        let disk_size = disk_size - SECTOR as u64;
+        if disk_size < (SECTOR + LOG_SIZE) as u64 {
+            return Err(Error::Malformed);
+        }
+        let disk_size = disk_size - (SECTOR + LOG_SIZE) as u64;
         let fits = |off: u64, len: u64| {
             off >= size as u64 && off.checked_add(len).is_some_and(|e| e <= disk_size)
         };
@@ -280,10 +291,41 @@ pub fn layout(spec: &Spec, layers: &[(u64, Compression)]) -> Result<Vec<u8>, Err
 }
 
 /// Zero bytes to append to a disk of `size` bytes: up to the end of its
-/// sector, then the result sector.
+/// sector, then the log and the result sector.
 pub fn padding(size: u64) -> usize {
-    (SECTOR as u64 - size % SECTOR as u64) as usize % SECTOR + SECTOR
+    (SECTOR as u64 - size % SECTOR as u64) as usize % SECTOR + LOG_SIZE + SECTOR
 }
+
+/// Where the log of a disk of `disk_size` bytes starts.
+pub fn log_offset(disk_size: u64) -> u64 {
+    disk_size.saturating_sub((SECTOR + LOG_SIZE) as u64)
+}
+
+/// The log region for `output` (its last [`LOG_MAX`] bytes): the header
+/// and the bytes, to be written at [`log_offset`].
+pub fn encode_log(output: &[u8]) -> alloc::vec::Vec<u8> {
+    let cut = output.len() > LOG_MAX;
+    let kept = &output[output.len().saturating_sub(LOG_MAX)..];
+    let mut out = alloc::vec::Vec::with_capacity(LOG_HEAD + kept.len());
+    out.extend_from_slice(LOG_MAGIC);
+    out.extend_from_slice(&(kept.len() as u32).to_le_bytes());
+    out.extend_from_slice(&(cut as u32).to_le_bytes());
+    out.extend_from_slice(kept);
+    out
+}
+
+/// The length of the log and whether its start was cut off, from the
+/// first [`LOG_HEAD`] bytes of the region; the bytes follow them.
+pub fn log_header(head: &[u8]) -> Option<(usize, bool)> {
+    if head.len() < LOG_HEAD || &head[..8] != LOG_MAGIC {
+        return None;
+    }
+    let len = u32_at(head, 8) as usize;
+    (len <= LOG_MAX).then_some((len, u32_at(head, 12) & 1 != 0))
+}
+
+/// Where the log's bytes start, after its header.
+pub const LOG_DATA: u64 = LOG_HEAD as u64;
 
 /// Where the result sector of a disk of `disk_size` bytes starts.
 pub fn result_offset(disk_size: u64) -> u64 {
@@ -314,6 +356,16 @@ mod tests {
         let pad = padding(disk.len() as u64);
         disk.extend(core::iter::repeat_n(0, pad));
         assert_eq!(disk.len() % SECTOR, 0);
+        let l = log_offset(disk.len() as u64) as usize;
+        assert_eq!(log_header(&disk[l..]), None);
+        let log = encode_log(b"hello\n");
+        disk[l..l + log.len()].copy_from_slice(&log);
+        assert_eq!(log_header(&disk[l..]), Some((6, false)));
+        assert_eq!(&disk[l + LOG_DATA as usize..l + LOG_DATA as usize + 6], b"hello\n");
+        let big = alloc::vec![b'x'; LOG_MAX + 10];
+        let log = encode_log(&big);
+        assert_eq!(log.len(), LOG_SIZE);
+        assert_eq!(log_header(&log), Some((LOG_MAX, true)));
         let h = Header::parse(&disk[..Header::size(&disk).unwrap()], disk.len() as u64).unwrap();
         assert_eq!(h.layers.len(), 2);
         assert_eq!(h.layers[0].compression, Compression::Gzip);
@@ -342,8 +394,9 @@ mod tests {
         assert_eq!(Header::parse(&disk, disk.len() as u64), Err(Error::Malformed));
         let end = disk.len() + 100;
         disk.resize(end, 0);
-        assert!(Header::parse(&disk, end as u64 + SECTOR as u64).is_ok());
-        assert_eq!(Header::parse(&disk, end as u64 + 100), Err(Error::Malformed));
+        let tail = (SECTOR + LOG_SIZE) as u64;
+        assert!(Header::parse(&disk, end as u64 + tail).is_ok());
+        assert_eq!(Header::parse(&disk, end as u64 + tail - 1), Err(Error::Malformed));
         disk.truncate(end - 100);
         assert_eq!(
             Header::size(b"FODDICT2\x01\0\0\0\0\0\0\0................"),
