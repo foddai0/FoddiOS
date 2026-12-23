@@ -964,6 +964,8 @@ impl App {
         self.errors.retain(|e| e.0 != account);
         self.folders.retain(|f| f.0 != account);
         self.folders.push((account, folders));
+        // Shown at the end: `go` clears the note.
+        let mut notice = None;
         if let Some((a, secret)) = self.connecting.take_if(|c| c.0.id == account) {
             let target = a.target();
             match self.store.accounts.iter_mut().find(|x| x.id == account) {
@@ -974,11 +976,11 @@ impl App {
                 // Nothing would find the password again.
                 self.secrets.remove(account);
                 self.secrets.remember(account, secret);
-                self.say("mail.not_saved");
+                notice = Some("mail.not_saved");
             } else if self.secrets.put(account, &target, secret) {
                 println!("mail: account {account} stays signed in");
             } else if self.secrets.lasting() {
-                self.say("mail.not_kept");
+                notice = Some("mail.not_kept");
             }
             self.close_dialog();
         }
@@ -987,6 +989,9 @@ impl App {
             _ => Place::AllInboxes,
         };
         self.go(place);
+        if let Some(key) = notice {
+            self.say(key);
+        }
     }
 
     fn remove(&mut self, id: u32) {

@@ -42,7 +42,8 @@ hidden behind having one.
 
 ### Apps' secrets
 Apps and services that sign in somewhere can keep their passwords and tokens
-with `authd` too (mail and calendar later; Wi-Fi does not use it yet, see
+with `authd` too (Calendar and Mail do, ADR-0092 and
+ADR-0093; Wi-Fi does not use it yet, see
 ADR-0097): `FoddiOS/secrets/<app>.bin`, sealed
 under a key derived from the device key and the app. The badge of the
 capability says which app is asking, so an app reaches its own secrets and
