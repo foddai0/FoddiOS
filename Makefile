@@ -2139,7 +2139,7 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
   until:claude:_ready wait:1 f o d d i o s minus t e s t minus k e y minus n o t minus r e a l ret until:claude:_key_accepted wait:1 \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:457,446 press release until:settings:_page_displays wait:1 \
   move:-3000,-2000 move:732,286 press move:-157,98 release until:settings:_screen_arrangement_saved wait:1 \
-  move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 tab $(ACCOUNT_ERASE) shift-7 d i s k shift-7 shift-b a k \
+  move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 tab $(ACCOUNT_ERASE) slash d i s k slash shift-b a k \
   tab tab $(BACKUP_TEST_KEYS) dump@0:build/screen-account-backup.ppm ret until:settings:_backup:_set_up_to wait:1 ret wait:1 \
   move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 dump@0:build/screen-account-settings.ppm \
   move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 tab wait:62 until:shell:_locked,_password_needed \
