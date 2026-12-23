@@ -4,6 +4,7 @@
 
 use foddi_pe::ImportName;
 
+pub mod advacl;
 pub mod advapi32;
 pub mod advsec;
 pub mod bcrypt;
@@ -50,6 +51,7 @@ pub mod mmdevapi;
 pub mod msvcrt;
 pub mod nls;
 pub mod npipeapi;
+pub mod k32extra;
 pub mod ntdll;
 pub mod ole32;
 pub mod oleaut32;
@@ -129,6 +131,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "wininet.dll", lookup: wininet::lookup },
     Dll { name: "urlmon.dll", lookup: urlmon::lookup },
     Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
+    Dll { name: "bcryptprimitives.dll", lookup: bcrypt::primitives::lookup },
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
     Dll { name: "winmm.dll", lookup: winmm::lookup },
@@ -183,6 +186,7 @@ fn shell32_lookup(name: &[u8]) -> Option<usize> {
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
     advapi32::lookup(name)
         .or_else(|| advsec::lookup(name))
+        .or_else(|| advacl::lookup(name))
         .or_else(|| procapi::lookup(name).filter(|_| name == b"CreateProcessAsUserW"))
         .or_else(|| bcrypt::advapi::lookup(name))
         .or(match name {
@@ -203,11 +207,13 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| procapi::lookup(name))
         .or_else(|| jobapi::lookup(name))
         .or_else(|| npipeapi::lookup(name))
+        .or_else(|| k32extra::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
         // KernelBase has the token functions too (api-ms-win-security-base).
         .or_else(|| advsec::lookup(name))
+        .or_else(|| advacl::lookup(name))
         .or_else(|| seh::lookup(name))
         .or_else(|| version::lookup(name))
         // KernelBase has the version resource functions too
@@ -376,7 +382,8 @@ const MODULE_BASE: u64 = 0x7900_0000_0000;
 
 /// Finds a built-in DLL by the name a program uses for it: any case, with
 /// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32,
-/// "api-ms-win-crt-*" to ucrtbase, "api-ms-win-shcore-*" to shcore,
+/// "api-ms-win-crt-*" to ucrtbase, "api-ms-win-mm-*" to winmm,
+/// "api-ms-win-shcore-*" to shcore,
 /// the ntuser sets to user32 and "vcruntime140_1" to vcruntime140.
 pub fn find(name: &[u8]) -> Option<usize> {
     let mut lower = [0u8; 64];
@@ -393,6 +400,8 @@ pub fn find(name: &[u8]) -> Option<usize> {
         lower = b"ucrtbase.dll";
     } else if lower.starts_with(b"vcruntime140") {
         lower = b"vcruntime140.dll";
+    } else if lower.starts_with(b"api-ms-win-mm-") {
+        lower = b"winmm.dll";
     } else if lower.starts_with(b"api-ms-win-shcore-") {
         lower = b"shcore.dll";
     } else if lower.starts_with(b"ext-ms-win-ntuser-") || lower.starts_with(b"api-ms-win-ntuser-") {
@@ -419,10 +428,15 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
     let index = find(dll)?;
     match name {
         ImportName::Name { name, .. } => export(index, name),
-        // Built-in DLLs export by name, and COMCTL32 also by the
-        // ordinals programs import some of its functions with.
+        // Built-in DLLs export by name, and COMCTL32 and WS2_32 also by
+        // the ordinals programs import some of their functions with.
         ImportName::Ordinal(n) if DLLS[index].name == "comctl32.dll" => {
             export(index, comctl32::by_ordinal(n)?)
+        }
+        // WS2_32 keeps the ordinals of the Windows Sockets 1.1
+        // specification, and programs import by them.
+        ImportName::Ordinal(n) if DLLS[index].name == "ws2_32.dll" => {
+            export(index, winsock::by_ordinal(n)?)
         }
         ImportName::Ordinal(_) => None,
     }

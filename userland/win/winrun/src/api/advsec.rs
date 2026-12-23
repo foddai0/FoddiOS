@@ -736,7 +736,7 @@ impl Answer {
 }
 
 /// A default DACL: all access for the user and for SYSTEM.
-fn default_dacl(t: &Token) -> Vec<u8> {
+pub(super) fn default_dacl(t: &Token) -> Vec<u8> {
     let system = sec::sid(5, &[18]);
     let mut aces = Vec::new();
     for s in [&t.user.0, &system] {

@@ -320,7 +320,7 @@ extern "win64" fn SetFilePointer(handle: u64, low: i32, high: *mut i32, method: 
     }
 }
 
-extern "win64" fn SetFilePointerEx(handle: u64, distance: i64, new: *mut i64, method: u32) -> BOOL {
+pub(super) extern "win64" fn SetFilePointerEx(handle: u64, distance: i64, new: *mut i64, method: u32) -> BOOL {
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
     match f.seek(distance, method) {
         Ok(pos) => {
@@ -398,7 +398,7 @@ extern "win64" fn MoveFileExA(from: *const u8, to: *const u8, flags: u32) -> BOO
     done(files::rename(&a(from), &a(to), flags & MOVEFILE_REPLACE_EXISTING != 0))
 }
 
-extern "win64" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL {
+pub(super) extern "win64" fn MoveFileExW(from: *const u16, to: *const u16, flags: u32) -> BOOL {
     done(files::rename(&w(from), &w(to), flags & MOVEFILE_REPLACE_EXISTING != 0))
 }
 

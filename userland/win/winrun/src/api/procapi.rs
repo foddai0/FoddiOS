@@ -793,6 +793,9 @@ extern "win64" fn TerminateProcess(handle: u64, code: u32) -> BOOL {
     }
     let Some(o) = process_object(handle) else { return fail(error::INVALID_HANDLE, FALSE) };
     let Kind::Process { process: kernel, .. } = o.kind() else { return FALSE };
+    if *kernel == crate::sync::SELF_PROCESS {
+        crate::process::exit(code);
+    }
     match process::terminate(*kernel, code as i32) {
         Ok(()) => {
             o.process_code();

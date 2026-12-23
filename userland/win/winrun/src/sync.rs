@@ -122,6 +122,9 @@ impl Waitable {
     /// The exit code of a process object, once the process ended.
     pub fn process_code(&self) -> Option<u32> {
         let Kind::Process { process, code, .. } = self.kind() else { return None };
+        if *process == SELF_PROCESS {
+            return None;
+        }
         if code.is_none() {
             // Windows exit codes are 32-bit; the kernel keeps them signed.
             *code = process::exit_code(*process).map(|c| c as u32);
@@ -234,10 +237,30 @@ impl Waitable {
     }
 }
 
+/// The kernel handle of the process object that stands for this process
+/// itself (`OpenProcess` of its own id, `DuplicateHandle` of
+/// `GetCurrentProcess()`): there is none, and it never ends while seen.
+pub const SELF_PROCESS: Handle = Handle::MAX;
+
+/// The object of this process itself.
+pub fn self_process() -> Arc<Waitable> {
+    static mut SELF: Option<Arc<Waitable>> = None;
+    // SAFETY: only used under the winrun lock.
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SELF) };
+    slot.get_or_insert_with(|| {
+        Arc::new(Waitable::new(Kind::Process {
+            process: SELF_PROCESS,
+            pid: syscall::getpid() as u32,
+            code: None,
+        }))
+    })
+    .clone()
+}
+
 impl Drop for Waitable {
     fn drop(&mut self) {
         match self.0.get_mut() {
-            Kind::Process { process, .. } => {
+            Kind::Process { process, .. } if *process != SELF_PROCESS => {
                 let _ = ipc::cap_close(*process);
             }
             Kind::Named { id, .. } => crate::named::close(*id),

@@ -33,7 +33,7 @@ exports! {
     CreateSemaphoreExA, CreateSemaphoreExW, CreateSemaphoreW, CreateThread, OpenEventA, OpenEventW,
     OpenMutexA, OpenMutexW, OpenSemaphoreA, OpenSemaphoreW,
     DeleteCriticalSection, DuplicateHandle, EnterCriticalSection, ExitThread,
-    GetExitCodeThread, GetHandleInformation, GetThreadId, GetThreadPriority, InitOnceExecuteOnce,
+    GetExitCodeThread, GetHandleInformation, GetThreadId, GetThreadPriority, InitOnceBeginInitialize, InitOnceComplete, InitOnceExecuteOnce,
     InitializeConditionVariable, InitializeCriticalSection,
     InitializeCriticalSectionAndSpinCount, InitializeCriticalSectionEx, InitializeSRWLock,
     LeaveCriticalSection, ReleaseMutex, ReleaseSRWLockExclusive, ReleaseSRWLockShared,
@@ -347,6 +347,63 @@ extern "win64" fn InitOnceExecuteOnce(
     }
 }
 
+const INIT_ONCE_CHECK_ONLY: u32 = 1;
+const INIT_ONCE_INIT_FAILED: u32 = 4;
+
+/// `InitOnceBeginInitialize`: the first caller gets `pending` TRUE and
+/// runs the initialization itself, then calls `InitOnceComplete`; others
+/// wait for it (or, with `INIT_ONCE_CHECK_ONLY`, only look).
+extern "win64" fn InitOnceBeginInitialize(once: u64, flags: u32, pending: *mut BOOL, context: *mut u64) -> BOOL {
+    let w = word(once);
+    // SAFETY: the INIT_ONCE is 8 bytes, 8-byte aligned.
+    let whole = unsafe { &*(once as *const AtomicU64) };
+    let put_pending = |v: BOOL| {
+        if !pending.is_null() {
+            // SAFETY: the program passed room for a BOOL.
+            unsafe { pending.write(v) };
+        }
+    };
+    loop {
+        match w.load(Ordering::Acquire) & 3 {
+            2 => {
+                put_pending(FALSE);
+                if !context.is_null() {
+                    // SAFETY: the program passed room for a pointer.
+                    unsafe { context.write(whole.load(Ordering::Acquire) & !3) };
+                }
+                return TRUE;
+            }
+            _ if flags & INIT_ONCE_CHECK_ONLY != 0 => {
+                put_pending(TRUE);
+                return fail(error::INVALID_PARAMETER, FALSE);
+            }
+            0 if w.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() => {
+                put_pending(TRUE);
+                return TRUE;
+            }
+            0 => {}
+            _ => {
+                syscall::futex_wait(w.as_ptr(), 1, syscall::FOREVER);
+            }
+        }
+    }
+}
+
+/// `InitOnceComplete`: the initialization started with
+/// `InitOnceBeginInitialize` ended (or failed, `INIT_ONCE_INIT_FAILED`).
+extern "win64" fn InitOnceComplete(once: u64, flags: u32, context: u64) -> BOOL {
+    let w = word(once);
+    // SAFETY: as in InitOnceBeginInitialize.
+    let whole = unsafe { &*(once as *const AtomicU64) };
+    if w.load(Ordering::Acquire) & 3 != 1 {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let failed = flags & INIT_ONCE_INIT_FAILED != 0;
+    whole.store(if failed { 0 } else { (context & !3) | 2 }, Ordering::Release);
+    syscall::futex_wake(w.as_ptr(), u64::MAX);
+    TRUE
+}
+
 // ---- Sleeping (raw) --------------------------------------------------------
 
 extern "win64" fn SleepEx(ms: u32, _alertable: BOOL) -> u32 {
@@ -375,6 +432,9 @@ pub(super) fn poll(handle: u64) -> bool {
 pub(super) fn object(handle: u64) -> Option<Arc<Waitable>> {
     if handle == CURRENT_THREAD {
         return threads::current().object.clone();
+    }
+    if handle == crate::process::CURRENT_PROCESS {
+        return Some(sync::self_process());
     }
     match files::get(handle)? {
         Object::Waitable(w) => Some(w.clone()),
@@ -414,7 +474,7 @@ fn named_handle(kind: u64, name: &str, args: [u64; 3], create: bool) -> u64 {
     }
 }
 
-fn create_event(manual: bool, initial: bool, name: Option<String>) -> u64 {
+pub(super) fn create_event(manual: bool, initial: bool, name: Option<String>) -> u64 {
     match name {
         Some(n) => named_handle(winobj::KIND_EVENT, &n, [manual as u64, initial as u64, 0], true),
         None => {

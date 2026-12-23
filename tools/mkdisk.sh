@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the test disk: a 64 MiB FAT32 image (no partition table) with a
 # few files for the filesystem checks. Needs mtools.
-# Usage: tools/mkdisk.sh <out.img>
+# Usage: tools/mkdisk.sh <out.img> [size, default 64M]
 set -euo pipefail
 
 OUT="$1"
@@ -11,7 +11,7 @@ trap 'rm -rf "$TMP"' EXIT
 
 rm -f "$OUT"
 mkdir -p "$(dirname "$OUT")"
-truncate -s 64M "$OUT"
+truncate -s "${2:-64M}" "$OUT"
 mformat -i "$OUT" -F -v FODDIOS ::
 mcopy -i "$OUT" "$SRC/hello.txt" ::/hello.txt
 # A longer text for the viewer (scrolling).

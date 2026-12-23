@@ -1,7 +1,8 @@
 /*
  * The real-programs test (ADR-0086): runs unmodified open-source programs
  * that tools/win-apps.sh built with MinGW-w64 (Lua, zlib's test programs,
- * bzip2) through CreateProcess, the way their own test targets do, and
+ * bzip2), and Chromium's content_shell as the Chromium project builds it
+ * (tools/chromium.sh, ADR-0133), through CreateProcess, the way their own test targets do, and
  * compares the files they write. The programs and their data are on the
  * test disk under C:\winapps; their output goes to winrun's log.
  */
@@ -176,6 +177,29 @@ static void bzip2_tests(void)
         printf("bzip2's own test passed: 6 files compressed and decompressed\n");
 }
 
+/* Chromium's content_shell, part 1: the browser process starts and
+ * prints its version. */
+static void chromium_tests(void)
+{
+    const char *dir = "C:\\winapps\\chromium";
+    const char *out = "C:\\winapps\\chromium\\version.txt";
+    long code = run("C:\\winapps\\chromium\\content_shell.exe", "content_shell.exe --version", dir, NULL, out);
+    char text[256] = {0};
+    HANDLE f = CreateFileA(out, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    DWORD n = 0;
+    if (f != INVALID_HANDLE_VALUE) {
+        ReadFile(f, text, sizeof text - 1, &n, NULL);
+        CloseHandle(f);
+    }
+    text[strcspn(text, "\r\n")] = 0;
+    printf("content_shell --version exited with code %ld and printed: %s\n", code, text);
+    if (code != 0 || strncmp(text, "Content Shell ", 14) != 0) {
+        fail("content_shell --version");
+        return;
+    }
+    printf("Chromium's content_shell started and printed its version\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -183,6 +207,7 @@ int main(void)
     lua_tests();
     zlib_tests();
     bzip2_tests();
+    chromium_tests();
     if (failures) {
         printf("FAILED: %d check(s)\n", failures);
         return 1;

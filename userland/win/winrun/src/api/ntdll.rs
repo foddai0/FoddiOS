@@ -34,7 +34,7 @@ exports! {
     NtOpenProcessTokenEx, NtOpenThreadToken, NtOpenThreadTokenEx, NtQueryInformationProcess,
     NtQueryInformationToken, NtSetInformationToken, ZwOpenProcessToken, ZwOpenProcessTokenEx,
     ZwOpenThreadToken, ZwOpenThreadTokenEx, ZwQueryInformationToken, ZwSetInformationToken,
-    NtQueryInformationThread, NtQueryObject, NtQuerySystemInformation, NtUnmapViewOfSection,
+    NtQueryInformationThread, NtQueryObject, NtQueryVolumeInformationFile, NtWriteFile, NtQuerySystemInformation, NtUnmapViewOfSection,
     RtlAllocateHeap, RtlAnsiStringToUnicodeString, RtlCompareMemory, RtlCompareUnicodeString,
     RtlCopyMemory, RtlCopyUnicodeString, RtlCreateHeap, RtlDestroyHeap, RtlEqualUnicodeString,
     RtlFillMemory, RtlFreeAnsiString, RtlFreeHeap, RtlFreeUnicodeString, RtlGetCurrentPeb,
@@ -1411,4 +1411,85 @@ extern "win64" fn ZwSetInformationToken(
     len: u32,
 ) -> NTSTATUS {
     NtSetInformationToken(token, class, info, len)
+}
+
+// ---- Files -------------------------------------------------------------------
+
+/// Fills an IO_STATUS_BLOCK: the status, then the byte count.
+fn io_status(iosb: *mut u64, status: NTSTATUS, information: u64) -> NTSTATUS {
+    if !iosb.is_null() {
+        // SAFETY: the program passed its 16-byte IO_STATUS_BLOCK.
+        unsafe {
+            iosb.write_unaligned(status as u64);
+            iosb.add(1).write_unaligned(information);
+        }
+    }
+    status
+}
+
+/// Writes to a file at once (winrun completes every NtWriteFile before it
+/// returns), at `offset` when the program gives one.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn NtWriteFile(
+    handle: u64,
+    event: u64,
+    _apc: u64,
+    _apc_context: u64,
+    iosb: *mut u64,
+    data: *const u8,
+    size: u32,
+    offset: *const i64,
+    _key: *const u32,
+) -> NTSTATUS {
+    // FILE_WRITE_TO_END_OF_FILE and FILE_USE_FILE_POINTER_POSITION mean the
+    // file's own position, as no offset does.
+    // SAFETY: a non-null offset points at the program's LARGE_INTEGER.
+    let at = (!offset.is_null()).then(|| unsafe { offset.read_unaligned() }).filter(|&o| o >= 0);
+    if let Some(at) = at {
+        if super::fileapi::SetFilePointerEx(handle, at, core::ptr::null_mut(), 0) == 0 {
+            return io_status(iosb, crate::aio::ntstatus(process::last_error()) as NTSTATUS, 0);
+        }
+    }
+    let mut written = 0u32;
+    if super::fileapi::WriteFile(handle, data, size, &mut written, 0) == 0 {
+        return io_status(iosb, crate::aio::ntstatus(process::last_error()) as NTSTATUS, 0);
+    }
+    if event != 0 {
+        super::synch::SetEvent(event);
+    }
+    io_status(iosb, STATUS_SUCCESS, written as u64)
+}
+
+const FILE_FS_DEVICE_INFORMATION: u32 = 4;
+const FILE_DEVICE_DISK: u32 = 7;
+const FILE_DEVICE_NAMED_PIPE: u32 = 0x11;
+const FILE_DEVICE_CONSOLE: u32 = 0x50;
+
+/// Answers FileFsDeviceInformation, what programs ask to tell a disk file
+/// from a pipe or the console; other classes are not kept.
+extern "win64" fn NtQueryVolumeInformationFile(
+    handle: u64,
+    iosb: *mut u64,
+    out: *mut u32,
+    size: u32,
+    class: u32,
+) -> NTSTATUS {
+    if class != FILE_FS_DEVICE_INFORMATION {
+        return io_status(iosb, STATUS_INVALID_INFO_CLASS, 0);
+    }
+    if size < 8 || out.is_null() {
+        return io_status(iosb, STATUS_INFO_LENGTH_MISMATCH, 0);
+    }
+    let device = match handle {
+        crate::process::STDIN | crate::process::STDOUT | crate::process::STDERR => FILE_DEVICE_CONSOLE,
+        h if files::file(h).is_some() => FILE_DEVICE_DISK,
+        h if matches!(files::get(h), Some(Object::Pipe(_) | Object::NamedPipe(_))) => FILE_DEVICE_NAMED_PIPE,
+        _ => return io_status(iosb, STATUS_INVALID_HANDLE, 0),
+    };
+    // SAFETY: the program passed at least 8 bytes (checked above).
+    unsafe {
+        out.write_unaligned(device);
+        out.add(1).write_unaligned(0);
+    }
+    io_status(iosb, STATUS_SUCCESS, 8)
 }

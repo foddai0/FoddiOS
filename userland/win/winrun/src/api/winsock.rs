@@ -26,6 +26,46 @@ use libfoddi::ipc::{self, Message};
 use libfoddi::net::{self, IpAddr, Ipv4, Ipv6, Net};
 use libfoddi::syscall::{self, EAGAIN};
 
+
+/// The ordinals of the Windows Sockets 1.1 specification's functions
+/// (its appendix lists them), which WS2_32 keeps.
+pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
+    Some(match n {
+        1 => b"accept",
+        2 => b"bind",
+        3 => b"closesocket",
+        4 => b"connect",
+        5 => b"getpeername",
+        6 => b"getsockname",
+        7 => b"getsockopt",
+        8 => b"htonl",
+        9 => b"htons",
+        10 => b"ioctlsocket",
+        11 => b"inet_addr",
+        12 => b"inet_ntoa",
+        13 => b"listen",
+        14 => b"ntohl",
+        15 => b"ntohs",
+        16 => b"recv",
+        17 => b"recvfrom",
+        18 => b"select",
+        19 => b"send",
+        20 => b"sendto",
+        21 => b"setsockopt",
+        22 => b"shutdown",
+        23 => b"socket",
+        51 => b"gethostbyaddr",
+        52 => b"gethostbyname",
+        57 => b"gethostname",
+        111 => b"WSAGetLastError",
+        112 => b"WSASetLastError",
+        115 => b"WSAStartup",
+        116 => b"WSACleanup",
+        151 => b"__WSAFDIsSet",
+        _ => return None,
+    })
+}
+
 exports! {
     WSACleanup, WSAGetLastError, WSASetLastError, WSAStartup, __WSAFDIsSet, accept, bind,
     closesocket, connect, freeaddrinfo, FreeAddrInfoW, getaddrinfo, GetAddrInfoW,

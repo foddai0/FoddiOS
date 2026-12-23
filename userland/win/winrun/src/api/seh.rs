@@ -981,7 +981,50 @@ fn unhandled(record: &mut ExceptionRecord, ctx: &mut Context) {
             return;
         }
     }
+    delay_load_report(record);
     fatal(record.code, record.address)
+}
+
+/// Exception codes of a delay-load helper (the C++ toolchain's
+/// `VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND)` and
+/// `(..., ERROR_PROC_NOT_FOUND)`); their first parameter points at a
+/// `DelayLoadInfo`.
+const DELAY_LOAD_NO_MODULE: u32 = 0xC06D_007E;
+const DELAY_LOAD_NO_PROC: u32 = 0xC06D_007F;
+
+/// Names the DLL and function a delay-loaded import failed on, so a
+/// missing built-in function shows up as clearly as a missing import.
+fn delay_load_report(record: &ExceptionRecord) {
+    if !matches!(record.code, DELAY_LOAD_NO_MODULE | DELAY_LOAD_NO_PROC)
+        || record.count < 1
+        || record.info[0] == 0
+    {
+        return;
+    }
+    let info = record.info[0] as *const u64;
+    // SAFETY: the helper raised the exception with its DelayLoadInfo
+    // (x64 layout: szDll at 24, fImportByName at 32, the name or ordinal
+    // at 40), which it keeps on its stack while the exception is handled.
+    let (dll, by_name, what) = unsafe {
+        (info.add(3).read_unaligned(), info.add(4).read_unaligned() as u32, info.add(5).read_unaligned())
+    };
+    if dll == 0 {
+        return;
+    }
+    // SAFETY: NUL-terminated names in the program's delay-import table.
+    let dll = unsafe { super::cstr(dll as *const u8) };
+    let dll = core::str::from_utf8(dll).unwrap_or("?");
+    if by_name != 0 && what != 0 {
+        // SAFETY: as above.
+        let name = core::str::from_utf8(unsafe { super::cstr(what as *const u8) }).unwrap_or("?");
+        libfoddi::println!("winrun: {}: delay-loaded {dll}!{name} is missing", process::get().name);
+    } else {
+        libfoddi::println!(
+            "winrun: {}: delay-loaded {dll} (ordinal {}) is missing",
+            process::get().name,
+            what as u32
+        );
+    }
 }
 
 fn fatal(code: u32, address: u64) -> ! {

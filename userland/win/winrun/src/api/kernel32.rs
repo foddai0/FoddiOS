@@ -55,7 +55,7 @@ extern "win64" fn GetCurrentThread() -> u64 {
     CURRENT_THREAD
 }
 
-extern "win64" fn GetCurrentProcessId() -> u32 {
+pub(super) extern "win64" fn GetCurrentProcessId() -> u32 {
     syscall::getpid() as u32
 }
 
@@ -319,12 +319,27 @@ pub(super) fn load_library(name: &[u8]) -> u64 {
     if let Some(i) = super::find(name) {
         return super::module_handle(i);
     }
+    // The program itself, by its file name (with or without a folder).
+    let p = process::get();
+    let file = name.rsplit(|&c| c == b'\\' || c == b'/').next().unwrap_or(name);
+    if file.eq_ignore_ascii_case(p.name.as_bytes()) {
+        return p.image_base;
+    }
     match crate::modules::load(name) {
         Ok(i) => {
             crate::modules::attach_new();
             process::get().dlls[i].base
         }
-        Err(e) => fail(e, 0),
+        Err(e) => {
+            // Shown in the log: programs often stop at once on this, with
+            // a message that does not name the DLL.
+            libfoddi::println!(
+                "winrun: {}: LoadLibrary of {} failed (error {e})",
+                p.name,
+                alloc::string::String::from_utf8_lossy(name)
+            );
+            fail(e, 0)
+        }
     }
 }
 
@@ -348,7 +363,7 @@ extern "win64" fn LoadLibraryExW(name: *const u16, _file: u64, _flags: u32) -> u
     LoadLibraryW(name)
 }
 
-extern "win64" fn FreeLibrary(_module: u64) -> BOOL {
+pub(super) extern "win64" fn FreeLibrary(_module: u64) -> BOOL {
     TRUE
 }
 
@@ -467,14 +482,14 @@ fn module_path(module: u64) -> Option<alloc::string::String> {
     crate::modules::by_handle(module).map(|m| m.path.clone())
 }
 
-extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
+pub(super) extern "win64" fn GetModuleFileNameA(module: u64, buf: *mut u8, size: u32) -> u32 {
     match module_path(module) {
         Some(path) => copy_out(path.as_bytes(), buf, size),
         None => fail(error::MOD_NOT_FOUND, 0),
     }
 }
 
-extern "win64" fn GetModuleFileNameW(module: u64, buf: *mut u16, size: u32) -> u32 {
+pub(super) extern "win64" fn GetModuleFileNameW(module: u64, buf: *mut u16, size: u32) -> u32 {
     match module_path(module) {
         Some(path) => {
             let path: alloc::vec::Vec<u16> = path.encode_utf16().collect();
@@ -565,7 +580,7 @@ const ERROR_COMMITMENT_LIMIT: u32 = 1455;
 
 /// Reserves address space, commits pages in it, or both. A chosen address
 /// is only accepted inside a region reserved earlier (to commit there).
-extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) -> u64 {
+pub(super) extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) -> u64 {
     if size == 0 || kind & (MEM_COMMIT | MEM_RESERVE) == 0 {
         return fail(error::INVALID_PARAMETER, 0);
     }
@@ -577,18 +592,21 @@ extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) 
     let start = if existing {
         addr & !(PAGE - 1)
     } else {
-        if addr != 0 {
-            // A chosen address outside our regions: Windows may refuse too,
-            // and programs then ask without one.
-            return fail(ERROR_INVALID_ADDRESS, 0);
-        }
-        match v.reserve(size as u64) {
+        let reserved = if addr != 0 {
+            // A chosen address: granted when that address space is free,
+            // refused otherwise (as on Windows; programs then ask without).
+            v.reserve_at(addr, size as u64)
+        } else {
+            v.reserve(size as u64)
+        };
+        match reserved {
+            None if addr != 0 => return fail(ERROR_INVALID_ADDRESS, 0),
             Some(b) => b,
             None => return fail(error::NOT_ENOUGH_MEMORY, 0),
         }
     };
     if kind & MEM_COMMIT != 0 {
-        let length = if existing { size as u64 + (addr - start) } else { size as u64 };
+        let length = if addr != 0 { size as u64 + (addr - start) } else { size as u64 };
         // A job's committed memory limit (ADR-0130); counts the whole
         // range, even pages that were committed already.
         if crate::jobs::over_memory(v.committed(), length) {
@@ -609,7 +627,7 @@ extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, protect: u32) 
 
 /// MEM_DECOMMIT gives the pages back (size 0: the whole region);
 /// MEM_RELEASE the whole region, by its base address.
-extern "win64" fn VirtualFree(addr: u64, size: usize, kind: u32) -> BOOL {
+pub(super) extern "win64" fn VirtualFree(addr: u64, size: usize, kind: u32) -> BOOL {
     let v = &mut process::get().virt;
     let Some((base, region_size)) = v.region(addr).map(|r| (r.base, r.size)) else {
         return fail(ERROR_INVALID_ADDRESS, FALSE);
@@ -627,7 +645,7 @@ extern "win64" fn VirtualFree(addr: u64, size: usize, kind: u32) -> BOOL {
 }
 
 /// Changes the protection of committed pages or of pages of the image.
-extern "win64" fn VirtualProtect(addr: u64, size: usize, protect: u32, old: *mut u32) -> BOOL {
+pub(super) extern "win64" fn VirtualProtect(addr: u64, size: usize, protect: u32, old: *mut u32) -> BOOL {
     let Some(protect) = memory::protection(protect) else {
         return fail(error::INVALID_PARAMETER, FALSE);
     };
@@ -690,7 +708,7 @@ extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
 
 const TLS_OUT_OF_INDEXES: u32 = u32::MAX;
 
-extern "win64" fn TlsAlloc() -> u32 {
+pub(super) extern "win64" fn TlsAlloc() -> u32 {
     let used = &mut process::get().tls_used;
     match used.iter().position(|u| !u) {
         Some(i) => {
@@ -702,7 +720,7 @@ extern "win64" fn TlsAlloc() -> u32 {
     }
 }
 
-extern "win64" fn TlsFree(slot: u32) -> BOOL {
+pub(super) extern "win64" fn TlsFree(slot: u32) -> BOOL {
     let used = &mut process::get().tls_used;
     match used.get_mut(slot as usize) {
         Some(u) if *u => {
@@ -714,7 +732,7 @@ extern "win64" fn TlsFree(slot: u32) -> BOOL {
     }
 }
 
-extern "win64" fn TlsGetValue(slot: u32) -> u64 {
+pub(super) extern "win64" fn TlsGetValue(slot: u32) -> u64 {
     if !process::get().tls_used.get(slot as usize).copied().unwrap_or(false) {
         return fail(error::INVALID_PARAMETER, 0);
     }
@@ -723,7 +741,7 @@ extern "win64" fn TlsGetValue(slot: u32) -> u64 {
     process::tls_get(slot as usize)
 }
 
-extern "win64" fn TlsSetValue(slot: u32, value: u64) -> BOOL {
+pub(super) extern "win64" fn TlsSetValue(slot: u32, value: u64) -> BOOL {
     if !process::get().tls_used.get(slot as usize).copied().unwrap_or(false) {
         return fail(error::INVALID_PARAMETER, FALSE);
     }
@@ -772,7 +790,7 @@ extern "win64" fn QueryPerformanceFrequency(out: *mut i64) -> BOOL {
 /// 100-nanosecond intervals between 1601-01-01 and 1970-01-01.
 const EPOCH_1601: u64 = 116_444_736_000_000_000;
 
-extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
+pub(super) extern "win64" fn GetSystemTimeAsFileTime(out: *mut u64) {
     if !out.is_null() {
         // SAFETY: the program passed a pointer to a FILETIME (8 bytes).
         unsafe { out.write_unaligned(EPOCH_1601 + syscall::time_now_ms() * 10_000) };
