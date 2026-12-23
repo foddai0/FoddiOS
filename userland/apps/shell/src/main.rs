@@ -21,7 +21,8 @@
 //! (passed on to Settings), 15 = the backup service, 16 = `vmmd`, 17 = `llmd` (SEND and GRANT, passed on to the
 //! Local models app), 18 = the NVIDIA driver (SEND and GRANT, passed on to
 //! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `authd` (the password,
-//! ADR-0096). Start argument 0: the system slot (0
+//! ADR-0096), 21 = the Wi-Fi service (passed on to Settings only, ADR-0097).
+//! Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
 //! At first boot it shows the welcome screen (language and name) and saves
@@ -40,6 +41,7 @@ mod input;
 mod lock;
 mod notify;
 mod profile;
+mod quick;
 mod setup;
 mod sound;
 mod winmenu;
@@ -96,9 +98,12 @@ pub const AUDIO: ipc::Handle = 19;
 /// The user's password (`authd`, ADR-0096), unbadged: the shell signs the
 /// user in and mints a badge for Settings and for apps that keep secrets.
 pub const AUTHD: ipc::Handle = 20;
+/// The Wi-Fi service (`wifid`), passed on to Settings and to nothing else:
+/// it is told passwords.
+pub const WIFI: ipc::Handle = 21;
 /// claude-d and the shell itself with Mail's badges, passed on to Mail.
-pub const CLAUDE_MAIL: ipc::Handle = 21;
-pub const SHELL_MAIL: ipc::Handle = 22;
+pub const CLAUDE_MAIL: ipc::Handle = 22;
+pub const SHELL_MAIL: ipc::Handle = 23;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -125,6 +130,9 @@ pub const SOUND: u64 = 1 << 16;
 pub const TIMER_SOUND: u64 = 1 << 17;
 /// One bit per running app (`desktop::MAX_RUNNING`, 8), from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
+/// The next frame of the quick panel's opening (above the running apps
+/// and the two bits of the sound control).
+pub const TIMER_QUICK: u64 = 1 << 18;
 
 fn main() -> i32 {
     let mut display = match Display::connect(DISPLAY) {

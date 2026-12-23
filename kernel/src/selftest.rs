@@ -37,6 +37,7 @@ const TESTS: &[Test] = &[
     Test { name: "ipc::call_without_receiver_fails", run: tests::ipc_orphaned_callers },
     Test { name: "acpi::s5_package", run: tests::acpi_s5_package },
     Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
+    Test { name: "efi::fault_recovery", run: tests::efi_fault_recovery },
     Test { name: "serial::log_ring", run: tests::log_ring },
 ];
 
@@ -386,6 +387,15 @@ mod tests {
         assert_eq!(find_s5(&short), Some((1, 7)));
         assert_eq!(find_s5(b"no sleep states here"), None);
         assert_eq!(find_s5(&[0x08, b'_', b'S', b'5', b'_', 0x12]), None);
+    }
+
+    /// An exception inside a firmware call ends the call, not the system.
+    pub fn efi_fault_recovery() {
+        for _ in 0..3 {
+            assert!(crate::efi::fault_test());
+        }
+        // BootCurrent is never written.
+        assert!(crate::efi::set(crate::efi::BOOT_CURRENT, &[1, 0]).is_err());
     }
 
     pub fn cpu_identification() {

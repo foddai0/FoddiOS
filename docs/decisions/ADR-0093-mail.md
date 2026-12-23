@@ -55,7 +55,9 @@ Checked on the services' own pages on 2026-12-21:
   what is sent (subject, date and text, no attachments) and to whom, each
   time. The message is untrusted text, so `claude-d` answers Mail on a badge
   of its own (`BADGE_MAIL`): no tools, no web search, the small model, short
-  answers, and a system prompt that Mail cannot change. What comes back only
+  answers, and a system prompt that Mail cannot change. The question goes to
+  Claude, as the dialog says, also when the user chose another agent for the
+  chat (ADR-0064). What comes back only
   fills the form of a new event in Calendar, which the user checks and
   saves. A message that tries to give orders can at worst fill the form with
   nonsense.

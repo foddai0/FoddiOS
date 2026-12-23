@@ -14,6 +14,8 @@ Actions:
   wheel:N         turn the mouse wheel N steps (positive: towards the user)
   dump:PATH       screenshot (PPM) to PATH
   dump@N:PATH     screenshot of screen N of the virtio GPU (id gpu0)
+  untilN:TEXT     like until, waiting up to N seconds and never sending
+                  the mouse actions again
   until:TEXT      wait until TEXT appears in the serial log (after the
                   point where the previous until matched; _ is a space)
   seen:TEXT       wait until TEXT appears anywhere in the serial log, before
@@ -37,6 +39,7 @@ monitor commands are never repeated: sending them twice would change
 what the test checks.
 """
 import os
+import re
 import socket
 import sys
 import time
@@ -105,6 +108,16 @@ RESET_STEP = 200
 # that appears several times (such as "created folder") is waited for anew.
 seen = 0
 
+# The terminal codes of the start-up menu: UEFI's serial console puts one
+# before every letter, so its words are found only without them.
+TERMINAL_CODES = re.compile(rb"\x1b\[[0-9;=?]*[A-Za-z]")
+
+
+def read_log():
+    """The serial log so far, without terminal codes."""
+    with open(log_path, "rb") as f:
+        return TERMINAL_CODES.sub(b"", f.read())
+
 
 def wait_for(text, seconds):
     """Waits for `text` after the previous match; True if it appeared."""
@@ -112,8 +125,7 @@ def wait_for(text, seconds):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with open(log_path, "rb") as f:
-                log = f.read()
+            log = read_log()
             at = log.find(text.encode(), seen)
             if at >= 0:
                 seen = at + len(text)
@@ -140,9 +152,8 @@ def seen_anywhere(text, seconds):
     deadline = time.time() + seconds
     while time.time() < deadline:
         try:
-            with open(log_path, "rb") as f:
-                if text.encode() in f.read():
-                    return True
+            if text.encode() in read_log():
+                return True
         except FileNotFoundError:
             pass
         time.sleep(0.2)
@@ -222,6 +233,15 @@ for i, action in enumerate(actions):
         text = action[5:].replace("_", " ")
         if not seen_anywhere(text, UNTIL_SECONDS):
             sys.exit(f"qemu-keys: {text!r} never appeared")
+        continue
+    slow = re.match(r"until(\d+):", action)
+    if slow:
+        # For what takes minutes by itself (a guest system booting under
+        # emulation): no resend, which would only start it again.
+        text = action[slow.end() :].replace("_", " ")
+        if not wait_for(text, int(slow.group(1))):
+            sys.exit(f"qemu-keys: {text!r} never appeared")
+        replay_from = None
         continue
     if action.startswith("until:"):
         text = action[6:].replace("_", " ")

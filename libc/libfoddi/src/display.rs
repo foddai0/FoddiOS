@@ -77,6 +77,10 @@ pub const WINDOW_ACTIVATE: u64 = 17;
 pub const CLIENT_NEW: u64 = 18;
 /// Shell only: client `data[0]` has exited; destroy its surfaces.
 pub const CLIENT_GONE: u64 = 19;
+/// Shell only: asks the client `data[0]` to show itself again, as an
+/// [`EventKind::Summon`]: `data[1]` a point and `data[2]` a size (packed),
+/// `data[3]` the character that was typed, or 0.
+pub const CLIENT_SUMMON: u64 = 40;
 
 /// The `data[0]`-th output (screen). Reply: `data[0]` 1 if it exists,
 /// `data[1]` x,y and `data[2]` w,h (packed) in desktop coordinates,
@@ -217,6 +221,9 @@ pub const FLAG_ALL_KEYS: u64 = 1 << 12;
 /// appear on their own, so what the user is typing keeps going where it
 /// was.
 pub const FLAG_NO_FOCUS: u64 = 1 << 13;
+/// The popup takes the keyboard focus when it is shown (the assistant's
+/// panel, where the user types). Other popups leave the focus alone.
+pub const FLAG_FOCUS: u64 = 1 << 14;
 
 /// Space at the bottom of the main screen kept free for the dock: windows
 /// are not placed or dragged below it.
@@ -301,6 +308,11 @@ pub enum EventKind {
     /// ignore it, games use it to know how long a key is held. A program
     /// that loses the focus should take every key as released.
     KeyUp = 14,
+    /// The shell asks a program without a window (the assistant's panel) to
+    /// show itself: it grows from the rectangle at (`x`, `y`) whose size is
+    /// packed in `code` (width in bits 16-31, height in bits 0-15).
+    /// `position` is the character that opened it, or 0.
+    Summon = 15,
 }
 
 /// One input event.
@@ -727,6 +739,17 @@ impl Display {
         ipc::call(self.ep, &mut msg)?;
         check(&msg)?;
         Ok((msg.cap as Handle, msg.data[0]))
+    }
+
+    /// Shell only: asks a program without a window to show itself, growing
+    /// from (x, y, w, h); `typed` is the character that opened it, or 0.
+    pub fn summon(
+        &self,
+        client: u64,
+        (x, y, w, h): (i32, i32, i32, i32),
+        typed: u32,
+    ) -> Result<(), i64> {
+        self.call(CLIENT_SUMMON, &[client, pack(x, y), pack(w, h), typed as u64]).map(|_| ())
     }
 
     /// Shell only.
