@@ -22,7 +22,9 @@ all_of() {
 }
 
 asked="$(cat "$log")"
-has "$asked" "imap: +\\Seen on 'Foto della gita'" "the message was not marked as read"
+has "$asked" "imap: connection lost before a change" "the connection was not lost once, as it should be"
+has "$asked" "imap: +\\Seen on 'Foto della gita'" "the message was not marked as read after the connection was lost"
+has "$asked" "imap: +\\Seen on 'Riunione di progetto'" "the message that opened at the second try was not marked as read"
 answer="from Anna Serra <anna@foddios.test> to Laura Melis <laura@foddios.test> cc None bcc None subject 'Re: Foto della gita' text 'Grazie, bella foto.' files ['gita.png (228 bytes)'] reply yes"
 has "$asked" "smtp: <anna@foddios.test> to <laura@foddios.test> <marco@foddios.test>: $answer" "the answer did not go out as written, or shows the hidden receiver"
 has "$asked" "imap: kept in Posta inviata: $answer" "no copy of the answer in the sent messages"

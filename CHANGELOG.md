@@ -22,6 +22,17 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Thread dump for hangs: on an NMI (QEMU's monitor command `nmi`) the kernel
+  prints every thread with what it waits for (a call names the endpoint and
+  the server thread that has it) and where it is in its program. The boot
+  tests ask for it when a line they wait for does not come, so a hang in a
+  test log names the stuck call.
+- Voice service (ADR-0109): `voiced` listens for one sentence through the
+  microphone permission, lowers the music meanwhile, finds the end of the
+  sentence from the silence after it and turns it into text on the
+  computer; the sound is never stored or sent. Nothing uses it from the
+  desktop yet: the microphone permission for it comes with the assistant's
+  panel, and it needs a speech model in `FoddiOS/models`.
 - Speech to text engine, first step of the voice assistant (ADR-0109):
   `libc/speech` turns 16 kHz sound into a log-mel spectrogram and runs a
   Whisper-type encoder-decoder on the CPU with greedy decoding, written
@@ -32,6 +43,119 @@ release moves it under its version when `develop` is merged into `main`.
   only for the server they were given for. Without a FoddiOS password the
   key is on the same disk. Removing an account deletes them.
 - Network on the Dell PowerEdge R710's built-in ports (ADR-0102): a `bnx2` driver for the Broadcom NetXtreme II BCM5709 (first port, polled) with Broadcom's on-chip firmware, its chip logic tested on the host against a model of the controller; `make test-r710` now boots the installer from a USB stick on a USB 2 controller.
+- The screens lock when a remote desktop session ends (ADR-0063), with
+  the lock screen of the user account (ADR-0096): it asks for the
+  password when the account has one; without one a click or a key opens
+  it. The remote desktop account that left the desktop is let in again
+  without the lock screen at its next session; another account finds
+  the lock screen. Screens locked before the session ended open for
+  nobody by themselves.
+- The Start menu no longer minimizes a program that is already in front
+  when its name is typed and Enter pressed (it asked the display server
+  for the window, which is also how a taskbar button minimizes one).
+- FoddiOS Remote Desktop, measurements (ADR-0063, day 19):
+  `tools/frd-bench.py` measures a session (sign-in, the first picture, a
+  letter typed to its picture, a pointer step, a dragged window, a desktop
+  at rest) directly or through a link of a given rate and delay, and
+  `docs/REMOTE-DESKTOP.md` has the numbers of one run per link in a
+  virtual machine (not real hardware, not a real network). Found and fixed
+  by measuring: the network server answered a short wait only at its
+  100 ms tick, so a key's picture came about 100 ms late (a wait that ends
+  before the next tick now has a timer of its own; a letter typed over a
+  direct link went from 106 ms to 39 ms under the same conditions); the
+  welcome and lock screens kept the moving wallpaper going during a
+  remote session, a megabyte for each of its frames on a screen of 1920 x 1080
+  (they keep it still now, like the desktop). The hour-long fuzz run of
+  day 18 found that a name of 201 to 245 bytes or a password of more than
+  256 bytes was understood but could not be written back: both are refused
+  now (`MAX_NAME`, `MAX_PASSWORD` in `foddi-frd`), and `FRD_FUZZ_STATE`
+  replays a failed round.
+- FoddiOS Remote Desktop, hardening (ADR-0063, day 18): fuzz tests for
+  every parser and decoder of the protocol (`libc/frd/tests/fuzz.rs`; not
+  the TLS layer below) and
+  for the picture a client builds (`clients/core/src/fuzz.rs`), a moment
+  each in `make test-host` and as long as wanted with `make fuzz-frd`
+  (overflow checks on); the boot test sends 20 seconds of random and
+  damaged messages to the running server, before and after sign-in. An
+  hour a target with overflow checks found one fault, in no decoder (a
+  length that was read but could not be written, see day 19) and no
+  panic; this is testing, not a security audit.
+  Fixed on the way: a client no longer
+  lets a server make its pictures larger than the monitors it sent (a
+  server could ask for gigabytes); a connection that does not sign in
+  no longer keeps the server's one place for two minutes (it gives way
+  to the next after 5 s, and must say `HELLO` within 15 s); the Remote
+  app takes a connection for lost after 30 s of silence; the server's
+  message caps are checked against its buffer when it is built.
+- FoddiOS Remote Desktop, a server without a monitor (ADR-0063, day 17):
+  the `server` boot entry now runs the desktop too, for remote sessions
+  only. It waits on a parked screen that nobody sees, goes to the
+  session's screens when a client signs in, and back when it leaves. The
+  machine's own screen keeps showing the server console during a session
+  (no padlock) and its keyboard and mouse never reach the desktop (the
+  power button still shuts the machine down). The desktop was not locked
+  between sessions at first; it is now (see above). A machine with no graphics card at all starts the same way
+  instead of starting nothing (checked under BIOS; UEFI not yet tried). `test-r710` boots the server image on the emulated
+  R710 with nothing attached and signs in from a client;
+  `tools/qemu-test.sh` gained `QEMU_NO_SCREEN=1`.
+- FoddiOS Remote Desktop, the Remote app (ADR-0063, day 16): FoddiOS's
+  own client, `apps/remote`, in the Start menu. A form takes the address
+  (with `:port` if not 5791), the name and the password; the first time
+  the other computer's fingerprint is shown to compare and is then
+  remembered in `FoddiOS/remote-known`, and a changed one asks again with
+  a warning. The window's content is the other computer's desktop, one
+  screen of the window's size, made anew when the window is maximized;
+  keys, pointer, wheel and copied text pass, and this desktop's pointer
+  is hidden over it. It is `clients/core`, the same code as the Windows
+  client, over FoddiOS's TCP. In the gate a second virtual machine opens
+  the app, connects to the machine under test and works its Start menu
+  and Calculator (`tools/frd-app-check.sh`; `tools/qemu-keys.py` gained
+  `log:PATH` to follow the other machine's log).
+- FoddiOS Remote Desktop, lossy tiles (ADR-0063, day 15): parts of the
+  screen that do not compress (photographs, video) first travel as small
+  DCT pictures and are sent again exact as soon as they rest, within
+  0.8 s; text and flat drawings always travel exact. In the boot test a
+  lossy part of the wallpaper has 167 bytes against 4.5 KiB for the exact
+  tile, about one level of error per colour value. The encoder and the
+  decoder are FoddiOS's own (`libc/frd/src/lossy.rs`, from the text of
+  ITU-T T.81), in the reduced form of the ADR: which tiles go lossy is
+  decided by a size test, and a client gets none unless it announces
+  the feature. The clients do not announce it yet (the choice in the
+  Windows client's menu comes after a lawyer's answer, LEG7), so today
+  only the test clients use it.
+- FoddiOS Remote Desktop, the switch (ADR-0063, day 14): Settings >
+  Network > Remote desktop turns the server on and off without a restart
+  and shows where to connect, the fingerprint to compare the first time,
+  who is connected (with a Disconnect button) and a switch for the shared
+  clipboard, which replaces the file of day 13 as the way to set it. The
+  web panel's overview has the same switch, address, fingerprint and
+  Disconnect button, so a server without a monitor can be switched on
+  from a browser; the server console shows the address while it is on.
+  `remoted` follows the switch within a second: off, it closes its port
+  and removes its firewall rule, and on a fresh disk it does not even
+  connect to the network service. English and Italian.
+- FoddiOS Remote Desktop, clipboard text (ADR-0063, day 13): text copied
+  on the client can be pasted in FoddiOS and text copied in FoddiOS on
+  the client, up to 1 MiB. Each side tells the other when its clipboard
+  changed and the text travels when it is asked for, in pieces. The
+  Windows client follows the Windows clipboard (line ends converted both
+  ways); it leaves alone what a password manager marks as private, keeps
+  FoddiOS's text out of Windows's clipboard history and cloud sync, and
+  has "Share the clipboard" in its window menu. On the FoddiOS machine
+  the file `FoddiOS/remote-clipboard-off` turns sharing off. Text that
+  came from a client is removed from the desktop's clipboard when its
+  session ends. remoted's log says only how many bytes went, never the
+  text (with the tests' account, also a checksum of it).
+- FoddiOS Remote Desktop, live layout changes (ADR-0063, day 12): the
+  client may change its monitors during a session (one added or removed,
+  another resolution, another window size, another primary) and the
+  desktop moves straight to the new screens, without passing through the
+  machine's own. Windows left on a screen that went come back to the main
+  one, and maximized windows take the new size. During a session the
+  machine's own screens show a padlock and its keyboard and mouse do
+  nothing. For now the desktop cannot be taken back at the machine
+  itself: the session ends when the client leaves or the machine
+  restarts.
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and
@@ -253,6 +377,10 @@ release moves it under its version when `develop` is merged into `main`.
 - What goes to Claude also loses file names with an apostrophe before a
   space, such as `'Downloads/Mario' notes.pdf'`: the filter used to see the
   name end at that apostrophe and kept the rest (LEG16, ADR-0042).
+- A moving wallpaper stays still while the desktop is on remote screens
+  (or parked): every frame of it redrew every remote screen, about
+  290 KiB a frame on a fast machine, which also broke the copy check of
+  `tools/frd-check.py` under KVM.
 - The assistant uses Claude Opus 5.6, which requires Anthropic to keep
   requests and answers for 30 days; the storage optimization uses Claude Sonnet 5.6.
 - A moving wallpaper stays still while the desktop is on remote screens:
@@ -284,6 +412,14 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- Two backups made in the same second, or around a small clock correction,
+  keep their order. Before, the newer one could be listed as the older, and
+  a plan that keeps only the last backups could delete it.
+- A click on the Start menu (or another glass panel of the desktop) could
+  go to the desktop or the window behind it when it came while the shell was
+  drawing the panel again, for example right after the pointer moved over
+  it; on a slow or busy computer this happened often enough that the menu
+  seemed frozen. Glass panels now always take the clicks on them.
 - When the assistant brought a window to the front that was already in front,
   the desktop hid it instead.
 - The Start menu fits the screen again: with Mail and Calendar in it, its top

@@ -9,7 +9,7 @@ ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
 USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models llmapi mcp-check mcpd consentd \
-                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod musicd audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs bnx2
+                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod musicd audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs bnx2 remote voiced
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
@@ -50,7 +50,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers fuzz-frd
 
 all: iso
 
@@ -573,6 +573,11 @@ CLAUDE_SCRIPT = ctrl-spc until:claude:_ready wait:1 dump:build/screen-claude-con
   move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Nobody wait:0.3 \
   move:-2000,-2000 move:773,374 press release until:ping_answered_for_Local wait:0.3 \
+  move:-2000,-2000 move:928,530 press release until:settings:_page_remote_desktop wait:0.5 \
+  move:-2000,-2000 move:773,200 press release until:settings:_remote_desktop_on until:remoted:_ready_at \
+  until:remote_desktop:_listening wait:0.5 dump:build/screen-settings-remote-$$fw.ppm \
+  move:-2000,-2000 move:773,200 press release until:settings:_remote_desktop_off until:remoted:_switched_off wait:0.5 \
+  move:-2000,-2000 move:516,118 press release until:settings:_page_network wait:0.5 \
   move:-2000,-2000 move:773,452 press release until:settings:_page_firewall wait:0.5 \
   move:-2000,-2000 move:569,225 press release 8 0 8 0 wait:0.3 \
   move:-2000,-2000 move:1032,225 press release until:allowed_TCP_port_8080 wait:0.3 \
@@ -928,7 +933,7 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   dump:build/screen-mail-write-$$fw.ppm move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,172 press release until:mail:_message_shown wait:1 dump:build/screen-mail-$$fw.ppm move:-2000,-2000 move:1052,109 press release wait:2 \
   ret until:calendar:_an_event_from_Mail until:calendar:_ready wait:2 dump:build/screen-mail-event-$$fw.ppm ret until:calendar:_event_saved wait:1 \
-  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
+  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_not_read wait:1 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
   ret until:calendar:_event_saved wait:1 app:mail wait:1 move:-2000,-2000 move:400,109 press release type:pacco ret until:mail:_account_1:_1_messages wait:2 \
   esc until:account_2:_2_messages wait:2 move:-2000,-2000 move:400,238 press release until:mail:_message_shown wait:1 r wait:2 type:Ricevuto. wait:1 \
   move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
@@ -1081,6 +1086,17 @@ remote-client:
 test-host: $(LLM_FIXTURES) $(SPEECH_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 
+# A long fuzz run of FoddiOS Remote Desktop's parsers, decoders and the
+# client's picture (ADR-0063, day 18; libc/frd/tests/fuzz.rs,
+# clients/core/src/fuzz.rs), with overflow checks on: every target for
+# FUZZ_SECONDS (default an hour; the targets of a crate run side by side).
+# `make test-host` runs the same targets for a moment each.
+FUZZ_SECONDS ?= 3600
+FUZZ_SEED ?= 1
+fuzz-frd:
+	cd libc/frd && FRD_FUZZ_MS=$$(( $(FUZZ_SECONDS) * 1000 )) FRD_FUZZ_SEED=$(FUZZ_SEED) cargo test --test fuzz --target-dir ../../build/host-target -- --nocapture
+	cd clients/core && FRD_FUZZ_MS=$$(( $(FUZZ_SECONDS) * 1000 )) FRD_FUZZ_SEED=$(FUZZ_SEED) cargo test --target-dir ../../build/host-target fuzz -- --nocapture
+
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
 # The desktop boot may last 720 s at most: without KVM the local model
 # checks and the Models app's chat (ADR-0055) add about three minutes.
@@ -1160,6 +1176,7 @@ test-boot-desktop: test-deps
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
 	  mcopy -i build/disk-$$fw.img build/speech/*.gguf build/speech/*.expect build/speech/sound.f32 ::/FoddiOS/llm-test/; \
+	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/llm-test/voice-test; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
@@ -1170,6 +1187,8 @@ test-boot-desktop: test-deps
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
 	      "llm-check: tiny-whisper-f32: transcribed as the reference" "llm-check: tiny-whisper-mixed: transcribed as the reference" \
+	      "voiced: ready" "voiced: test mode, the test sound instead of the microphone" "voiced: speech model ready (" \
+	      "voiced: listening" "voiced: sentence 1 heard, " "llm-check: voiced: heard the test sentence as the reference" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
 	      "llm-check: llmd answered as the reference" "llm-check: llmd reused " \
 	      "llmd: downloading tiny-llama-f32.gguf (" "llm-check: download broke off at " "llmd: resuming tiny-llama-f32.gguf at " \
@@ -1203,7 +1222,11 @@ test-boot-desktop: test-deps
 	      "optimd: rules changed: on, suggestions only" "optimd: run finished (with Claude): 0 action(s), 2 proposal(s), 1 finding(s)" \
 	      "settings: remote administration at http://10.0.2.15" \
 	      "settings: firewall on, " "settings: page network" "settings: page connection" "settings: connection: IPv4 10.0.2.15, IPv6 fec0::" "netd: firewall: ping answered for Nobody" "settings: ping answered for Local" \
-	      "settings: page firewall" "netd: firewall: allow TCP port 8080 from the local network" \
+	      "settings: page firewall" "remoted: remote desktop is off" "settings: page remote desktop" \
+	      "settings: remote desktop: off, nobody connected, clipboard shared" "settings: remote desktop on" "remoted: ready at 10.0.2.15:5791" \
+	      "settings: remote desktop: listening, nobody connected, clipboard shared" "settings: remote desktop off" \
+	      "netd: firewall: closed TCP port 5791" "remoted: switched off, not listening any more" \
+	      "netd: firewall: allow TCP port 8080 from the local network" \
 	      "netd: firewall: allow UDP port 9090 from anyone" "netd: firewall: closed UDP port 9090" \
 	      "claude-d: full control on" "settings: Claude full control on" \
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
@@ -1615,13 +1638,13 @@ test-boot-devices: test-deps
 	  printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-desktop.switch; \
 	  mcopy -o -i build/disk-sata-$$fw.img build/remote-desktop.switch ::/FoddiOS/remote-desktop || exit 1; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=150 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=900 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
 	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" QEMU_DISK3_SSD=1 \
 	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049,tcp:127.0.0.1:15791-:5791" \
 	  QEMU_HOST_CHECK='python3 tools/webadmin-check.py "$$SERIAL_LOG" 18080 18443 && python3 tools/smb-check.py "$$SERIAL_LOG" 18445 \
 	    && python3 tools/nfs-check.py "$$SERIAL_LOG" 18080 18111 12049 \
-	    && python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-desktop.switch build/frd-screen-'$$fw' "remote-check: done"' \
+	    && FRD_PANEL_PORT=18080 FRD_APP_CHECK="tools/frd-app-check.sh $(ISO) '$$fw' $(DISK) build/remote-desktop.switch $$SERIAL_LOG 15791" python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-desktop.switch build/frd-screen-'$$fw' "remote-check: done"' \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started ahci" "ahci: ready, disk on port 1, 131072 sectors" \
 	      "fat: FAT32 volume mounted" "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: space ok" "fs-check: done" \
 	      "webadmin: ready at http://10.0.2.15" "webadmin: HTTPS ready at https://10.0.2.15" "webadmin: administrator password set" \
@@ -1636,10 +1659,15 @@ test-boot-devices: test-deps
 	      "display: remote screen 2 at 1600,0 size 800x600" "remote-check: the desktop is on three remote screens" \
 	      "remote-check: pointer shown on the third screen" "remote-check: overlapping screens refused" \
 	      "display: remote screens gone" "remote-check: done" \
-	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: unexpected message, closing" \
+	      "remoted: new key and certificate (saved: true)" "remoted: ready at 10.0.2.15:5791 (with the test account)" "remoted: 10.0.2.2: disconnected by an administrator" \
+	      "remoted: 10.0.2.2: 'FoddiOS (test)' connected, protocol 0" "shell: start menu search 'calc' opens calculator" "calculator: result 23" \
+	      "webadmin: remote desktop: asked to disconnect (saved: true)" "webadmin: remote desktop turned off (saved: true)" \
+	      "remoted: switched off, not listening any more" "webadmin: remote desktop turned on (saved: true)" \
+	      "remoted: 10.0.2.2: unexpected message, closing" \
 	      "remoted: 10.0.2.2: 'frd-check' connected, protocol 0" "remoted: 10.0.2.2: wrong name or password" \
 	      "remoted: 10.0.2.2: 'test' signed in" "remoted: 10.0.2.2: 'admin' signed in" "remoted: 10.0.2.2: sign-in is paused for 60 s" "remoted: 10.0.2.2: keyboard layout us" "remoted: 10.0.2.2: session on 3 screen(s), desktop 2400x600" \
-	      "remoted: 10.0.2.2: session on 2 screen(s), desktop 1664x768" "remoted: 10.0.2.2: the client left (reason 0)" \
+	      "remoted: 10.0.2.2: session on 2 screen(s), desktop 1664x768" "display: this machine's screens are locked during the remote session" "display: window 'Welcome' brought back to the main screen" \
+	      "remoted: 10.0.2.2: session on 3 screen(s), desktop 1824x1368" "remoted: 10.0.2.2: session on 1 screen(s), desktop 1000x700" "remoted: 10.0.2.2: session on 2 screen(s), desktop 1600x600" "remoted: 10.0.2.2: session on 1 screen(s), desktop 640x480" "remoted: 10.0.2.2: clipboard text from the client, 3150 bytes" "remoted: 10.0.2.2: clipboard text to the client, 2 bytes" "calculator: copied 42" "remoted: 10.0.2.2: the client left (reason 0)" \
 	      "storaged: ready, 3 disk(s), system on disk 1" "storaged: refused: disk 1 holds the running system" \
 	      "storaged: created partition 1 'Alpha' on disk 2" "storaged: formatted partition 2 on disk 2 as FAT32 'BETA'" \
 	      "vfs: mounted /vol1" "disk-check: /vol2 holds beta.txt" "storaged: /vol2 unmounted" \
@@ -2007,7 +2035,7 @@ test-boot-vms: test-deps
 	      move:-2000,-2000 move:890,191 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
 	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,434 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
-	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
+	      move:-2000,-2000 move:506,528 press release until:settings:_page_devices wait:1 \
 	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm \
 	      move:-2000,-2000 move:894,342 press release until:devices_as_a_map wait:1 move:-2000,-2000 move:650,382 press release until:settings:_page_device wait:1 \
 	      s a l o t t o tab c a s a wait:0.5 ret until:0a:00:02:02_saved wait:1 dump:build/screen-device-$$fw.ppm \
@@ -2046,11 +2074,19 @@ test-boot-vms: test-deps
 	      "netd: DHCP lease" "init: text mode: this is the hardware report" "[kernel] power button pressed" \
 	      "init: power button pressed, shutting down" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  cp $(DISK) build/disk-server-$$fw.img; mmd -i build/disk-server-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-server-$$fw.img - ::/FoddiOS/sharing; \
-	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm" QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=60 \
+	  printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-server.switch; \
+	  mcopy -o -i build/disk-server-$$fw.img build/remote-server.switch ::/FoddiOS/remote-desktop || exit 1; \
+	  QEMU_DISK=build/disk-server-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="srvcon: showing the setup code" QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 \
+	  QEMU_KEYS="wait:2 dump:build/screen-server-$$fw.ppm until:display:_remote_screen_0 wait:3 x y z wait:1 dump:build/screen-server-session-$$fw.ppm" \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:15791-:5791" QEMU_HOST_CHECK='FRD_SERVER_MODE=1 python3 tools/frd-check.py "$$SERIAL_LOG" 15791 build/remote-server.switch' \
 	    tools/qemu-test.sh build/test/servertest.iso $$fw timeout "init: started srvcon" "srvcon: ready, " \
-	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" || exit 1; \
-	  if grep -q "init: started shell" build/test/servertest-$$fw.log; then echo "FAIL: the desktop started in server mode"; exit 1; fi; \
+	      "webadmin: setup code" "srvcon: showing the setup code and http://10.0.2.15" \
+	      "display: the desktop is on a parked screen until a remote session takes it" "init: started shell" \
+	      "display: the desktop goes from its parked screen to the remote session" "shell: name 'Server' language en" \
+	      "display: remote screens gone, the desktop waits on its parked screen" || exit 1; \
+	  if grep -q "display: this machine's screens are locked" build/test/servertest-$$fw.log; then echo "FAIL: the server's console gave way to the padlock"; exit 1; fi; \
 	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
@@ -3022,7 +3058,9 @@ test-beside-refused:
 # virtual disk 0 of a PERC 6/i (SAS1078), with the log mirrored to COM2
 # (the iDRAC's serial console), under BIOS and UEFI; then an installation
 # onto a PERC H700 (SAS2108) under BIOS, as the R710 has, and a boot of
-# the installed system from that controller without the ISO.
+# the installed system from that controller without the ISO. Before that,
+# the server image with no graphics card at all (ADR-0063, day 17): a
+# remote desktop client still gets the desktop.
 test-r710: $(DISK)
 	mkdir -p build/test
 	for fw in bios uefi; do \
@@ -3037,6 +3075,17 @@ test-r710: $(DISK)
 	  grep -q "fs-check: done" build/test/com2test-$$fw.log.com2 || { echo "FAIL: user programs not on COM2"; exit 1; }; \
 	  fsck.fat -n build/disk-r710.img || exit 1; \
 	done
+	cp $(DISK) build/disk-r710.img; mmd -i build/disk-r710.img ::/FoddiOS
+	printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-r710.switch
+	mcopy -o -i build/disk-r710.img build/remote-r710.switch ::/FoddiOS/remote-desktop
+	cp build/test/servertest.iso build/test/r710-server.iso
+	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_NO_SCREEN=1 QEMU_NET=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=400 \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:15795-:5791" QEMU_HOST_CHECK='FRD_SERVER_MODE=1 python3 tools/frd-check.py "$$SERIAL_LOG" 15795 build/remote-r710.switch' \
+	  tools/qemu-test.sh build/test/r710-server.iso bios timeout "No usable framebuffer, serial output only" "megaraid: firmware ready" \
+	    "display: the desktop is on a parked screen until a remote session takes it" "init: started shell" \
+	    "remoted: ready at 10.0.2.15:5791 (with the test account)" "display: remote screen 0 at 0,0 size 1024x768" \
+	    "shell: name 'Server' language en" "display: remote screens gone, the desktop waits on its parked screen"
+	if grep -q "init: started srvcon" build/test/r710-server-bios.log; then echo "FAIL: the console started without a screen"; exit 1; fi
 	cp $(ISO) build/test/r710-install.iso
 	cp $(ISO) build/test/r710-installed.iso
 	rm -f build/r710.img && truncate -s 2G build/r710.img
@@ -3084,7 +3133,8 @@ test-release: release-iso $(DISK)
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-release-$$fw.img QEMU_DISK_RW=1 \
 	    tools/qemu-test.sh $(RELEASE_ISO) $$fw timeout "init: starting system services (release image)" \
 	      "init: all services running" "fat: FAT32 volume mounted" "shell: ready" \
-	      "webadmin: off (remote administration is off in Settings > System)" "smbd: off (sharing is off in Settings > System)" || exit 1; \
+	      "webadmin: off (remote administration is off in Settings > System)" "smbd: off (sharing is off in Settings > System)" \
+	      "remoted: remote desktop is off" || exit 1; \
 	  log=build/release/$$(basename $(RELEASE_ISO) .iso)-$$fw.log; \
 	  ! grep -E "init: started (fs-check|disk-check|sys-check|winrun|net-check) " $$log || { echo "FAIL: a boot check ran in the release image"; exit 1; }; \
 	  ! mdir -i build/disk-release-$$fw.img ::/WinTest >/dev/null 2>&1 || { echo "FAIL: the release image wrote test files"; exit 1; }; \

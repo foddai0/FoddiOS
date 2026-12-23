@@ -50,8 +50,8 @@ pub struct Part<'a> {
 
 impl Part<'_> {
     /// Checks the rectangle against a screen of `sw` x `sh` pixels and
-    /// the data's size where the encoding fixes it. Palette and
-    /// compressed data are checked by their decoders.
+    /// the data's size where the encoding fixes it. Palette, compressed
+    /// and lossy data are checked by their decoders.
     pub fn check(&self, sw: u16, sh: u16) -> Result<(), Error> {
         if self.w == 0 || self.h == 0 {
             return Err(Error::Invalid);
@@ -67,6 +67,8 @@ impl Part<'_> {
             encoding::RAW if tile && self.data.len() == pixels * 4 => Ok(()),
             encoding::FILL if self.data.len() == 4 => Ok(()),
             encoding::PALETTE | encoding::COMPRESSED if tile && !self.data.is_empty() => Ok(()),
+            // The scale, a reserved byte and at least one byte of bits.
+            encoding::LOSSY if tile && self.data.len() > crate::lossy::HEADER => Ok(()),
             encoding::COPY if self.data.len() == 4 => {
                 let fx = u16::from_le_bytes([self.data[0], self.data[1]]) as u32;
                 let fy = u16::from_le_bytes([self.data[2], self.data[3]]) as u32;
@@ -273,6 +275,9 @@ mod tests {
         assert_eq!(copy.check(810, 600), Ok(()));
         // An encoding that does not exist.
         assert_eq!(parse(PART, &[9, 0, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0]), Err(Error::Invalid));
-        assert!(part(encoding::LOSSY, 0, 0, 8, 8, &raw[..8]).check(800, 600).is_err());
+        // A lossy part lies inside one tile and has more than its header.
+        assert_eq!(part(encoding::LOSSY, 0, 0, 8, 8, &raw[..8]).check(800, 600), Ok(()));
+        assert!(part(encoding::LOSSY, 60, 0, 8, 8, &raw[..8]).check(800, 600).is_err());
+        assert!(part(encoding::LOSSY, 0, 0, 8, 8, &raw[..2]).check(800, 600).is_err());
     }
 }

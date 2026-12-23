@@ -280,6 +280,14 @@ name = "foddi-frd"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-frd-client"
+version = "0.1.0"
+dependencies = [
+ "foddi-frd",
+ "foddi-tls",
+]
+
+[[package]]
 name = "foddi-games"
 version = "0.1.0"
 dependencies = [
@@ -695,6 +703,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "remote"
+version = "1.0.0"
+dependencies = [
+ "foddi-frd",
+ "foddi-frd-client",
+ "foddi-gfx",
+ "foddi-keymap",
+ "foddi-locale",
+ "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
 name = "remoted"
 version = "0.1.0"
 dependencies = [
@@ -896,6 +917,15 @@ dependencies = [
  "foddi-gfx",
  "foddi-keymap",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "voiced"
+version = "0.1.0"
+dependencies = [
+ "foddi-llm",
+ "foddi-speech",
  "libfoddi",
 ]
 

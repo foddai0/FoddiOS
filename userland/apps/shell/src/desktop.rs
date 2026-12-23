@@ -426,8 +426,12 @@ pub struct Desktop<'a> {
     motion: WallClock,
     /// The desktop is on screens that are not this machine's: a moving
     /// wallpaper stays still, since every frame of it would cross the
-    /// network.
+    /// network (or be drawn for nobody).
     away: bool,
+    /// The account of the remote session that has the desktop now.
+    session: Option<libfoddi::remote::Name>,
+    /// The account whose remote session ended and locked the screens.
+    left_by: Option<libfoddi::remote::Name>,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -538,6 +542,8 @@ impl<'a> Desktop<'a> {
             geom,
             motion: WallClock::new(),
             away: outputs.iter().flatten().any(|o| o.away),
+            session: None,
+            left_by: None,
             bar,
             menu,
             menu_open: false,
@@ -601,6 +607,9 @@ impl<'a> Desktop<'a> {
         desk.check_music(d);
         desk.draw_menu(d);
         desk.arm_clock(d);
+        // A desktop that starts inside a remote session (the first start
+        // was done from another computer) knows whose it is.
+        desk.session = desk.remote_account();
         let bits = (TIMER_DISKS, TIMER_UPDATES);
         let space = geom.card_space();
         desk.notices =
@@ -801,6 +810,65 @@ impl<'a> Desktop<'a> {
             c.draw(d, self.fonts, self.lang);
         }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
+    }
+
+    /// The account connected by remote desktop now, as remoted reports it.
+    fn remote_account(&mut self) -> Option<libfoddi::remote::Name> {
+        let status = self.disk.as_mut().and_then(libfoddi::remote::Status::read)?;
+        status.client.map(|c| c.account)
+    }
+
+    /// A remote session began or ended (the screens change at both
+    /// moments, and remoted has written who is connected before). When
+    /// one ends, or another account takes the desktop over, the screens
+    /// lock (ADR-0096): whoever comes next signs in at the lock screen,
+    /// with the password when there is one. Only the account whose
+    /// session ended is let in again without it: it had the desktop open
+    /// and has just signed in to the remote desktop server again.
+    fn session_changed(&mut self, d: &mut Display) {
+        let now = self.remote_account();
+        if now == self.session {
+            return;
+        }
+        let before = core::mem::replace(&mut self.session, now);
+        // No account names in these lines: the journal may go to a
+        // diagnosis (ADR-0042).
+        if let Some(who) = now
+            && self.lock.is_some()
+        {
+            if self.left_by == Some(who) {
+                self.unlock(d, false);
+                println!("shell: desktop unlocked for the account that left it");
+            } else {
+                println!("shell: the desktop stays locked for another account");
+            }
+            return;
+        }
+        // A lock that was there already (the padlock, no input for a
+        // while) stays as it is, and opens for nobody by itself.
+        if let Some(who) = before
+            && self.lock.is_none()
+        {
+            self.lock(d);
+            if self.lock.is_some() {
+                self.left_by = Some(who);
+                println!("shell: locked when a remote session ended");
+            }
+        }
+    }
+
+    /// Takes the lock screen away: after a sign-in at it, or for the
+    /// account whose remote session had locked the screens.
+    fn unlock(&mut self, d: &mut Display, signed_in: bool) {
+        self.left_by = None;
+        if let Some(lock) = self.lock.take() {
+            self.motion = if signed_in { lock.close(d) } else { lock.dismiss(d) };
+            self.motion.arm(d, aurora::FRAME_MS);
+            self.draw_bar(d);
+            if let Some(c) = self.consent.as_mut() {
+                c.locked(d, self.fonts, self.lang, false);
+            }
+        }
     }
 
     /// Screens were added or rearranged: follow the main one.
@@ -2463,7 +2531,16 @@ impl<'a> Desktop<'a> {
     /// already in front).
     /// Opens Start menu entry `i`: an app, or a Windows program.
     fn open_entry(&mut self, d: &Display, i: usize) {
-        let Some(w) = self.win_app(i).copied() else { return self.open_app(d, i) };
+        let Some(w) = self.win_app(i).copied() else {
+            // The Start menu brings a running program to the front. If its
+            // window has the keyboard already there is nothing to do:
+            // asking the display server for it again would minimize it,
+            // as a click on its taskbar button does.
+            if self.windows_of(i).next().is_some_and(|t| t.focused && t.visible) {
+                return;
+            }
+            return self.open_app(d, i);
+        };
         println!("shell: opening the Windows program '{}' ({})", w.name(), w.path());
         let result = (|| {
             let mem = ipc::mem_create(4096)?;
@@ -2643,7 +2720,8 @@ impl<'a> Desktop<'a> {
             return self.refresh_tasks(d);
         }
         if e.is(EventKind::OutputsChanged) {
-            return self.outputs_changed(d);
+            self.outputs_changed(d);
+            return self.session_changed(d);
         }
         if e.is(EventKind::AppearanceChanged) {
             return self.restyle(d, e.code);
@@ -2885,16 +2963,15 @@ impl<'a> Desktop<'a> {
         while let Some(e) = d.next_event() {
             if let Some(lock) = &mut self.lock {
                 if e.is(EventKind::OutputsChanged) {
-                    lock.outputs_changed(d);
-                } else if lock.event(d, &e) {
-                    if let Some(lock) = self.lock.take() {
-                        self.motion = lock.close(d);
-                        self.motion.arm(d, aurora::FRAME_MS);
-                        self.draw_bar(d);
-                        if let Some(c) = self.consent.as_mut() {
-                            c.locked(d, self.fonts, self.lang, false);
-                        }
+                    // Not when the lock is about to go because the account
+                    // that left is back (`session_changed`, below): drawn
+                    // again on its screens it would reach them first.
+                    let back = self.left_by.is_some() && self.remote_account() == self.left_by;
+                    if !back && let Some(lock) = &mut self.lock {
+                        lock.outputs_changed(d);
                     }
+                } else if lock.event(d, &e) {
+                    self.unlock(d, true);
                     continue;
                 }
                 if !(e.is(EventKind::OutputsChanged)

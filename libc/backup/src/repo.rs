@@ -119,6 +119,10 @@ pub fn name_id(name: &str) -> Option<Id> {
     parse_hex(base_name(name))
 }
 
+/// How far back (seconds) a clock correction may go without a new snapshot
+/// taking its place before the last one.
+const CLOCK_SLACK: u64 = 60;
+
 /// One backup run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Snapshot {
@@ -701,9 +705,16 @@ impl<S: Store> Repository<S> {
             .into_iter()
             .rev()
             .find(|(_, s)| s.host == opts.host && s.paths == paths)
-            .map(|(id, s)| (id, s.tree));
+            .map(|(id, s)| (id, s.tree, s.time));
+        // Snapshots are ordered by time: a run in the same second as the
+        // last one, or after the clock was set back a little, still counts
+        // as the newer of the two.
+        let time = match parent {
+            Some((_, _, last)) if last >= opts.time && last - opts.time <= CLOCK_SLACK => last + 1,
+            _ => opts.time,
+        };
         let parent_root = match parent {
-            Some((_, tree)) => self.load_tree(&tree).ok(),
+            Some((_, tree, _)) => self.load_tree(&tree).ok(),
             None => None,
         };
         // The machine's own credentials never go into a backup, whatever
@@ -744,11 +755,11 @@ impl<S: Store> Repository<S> {
         root.nodes.sort_by(|a, b| a.name.cmp(&b.name));
         let tree = self.save_tree(&root, rng)?;
         let snap = Snapshot {
-            time: opts.time,
+            time,
             host: String::from(opts.host),
             paths,
             tree,
-            parent: parent.map(|(id, _)| id),
+            parent: parent.map(|(id, ..)| id),
             stats,
         };
         let id = self.save_snapshot(&snap, rng)?;

@@ -8,7 +8,11 @@
 //! tiles the display server changed, frame by frame, and passes on the
 //! client's keys and pointer.
 //!
-//! Off unless the file `FoddiOS/remote-desktop` exists on the disk.
+//! It listens only while the file `FoddiOS/remote-desktop` exists on the
+//! disk (`libfoddi::remote`): the switch is looked at once a second, so
+//! Settings and the web panel turn it on and off
+//! without a restart. While it runs it keeps `FoddiOS/remote-status`
+//! current for them.
 //! People sign in as the machine's administrator (`accounts.rs`). When
 //! that file holds `test <password>` there is also an account named
 //! `test`, with a password the boot tests make up for each run.
@@ -21,10 +25,12 @@ mod identity;
 mod screens;
 
 use accounts::{Accounts, SignIn};
+use foddi_frd::clipboard::{self, Clip, Incoming};
 use foddi_frd::control::{self, Control, Monitor, bye, result};
 use foddi_frd::flate::Deflater;
 use foddi_frd::input::{self, Input};
 use foddi_frd::layout::{self, Layout};
+use foddi_frd::lossy;
 use foddi_frd::screen::{self, Message as Picture, TILE, encoding};
 use foddi_frd::{HEADER, Header, MAX_MONITORS, channel, feature, tile};
 use foddi_keymap::{Layout as Keyboard, code, mods, translate};
@@ -36,6 +42,7 @@ use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
+use libfoddi::remote::{self, Name, State, Status};
 use libfoddi::syscall::{self, EAGAIN, sleep_ms, uptime_ms};
 use screens::Screens;
 
@@ -47,15 +54,32 @@ const DISPLAY: Handle = 2;
 const NET_BUF: u64 = 0x1000_0000;
 const FS_BUF: u64 = 0x2000_0000;
 
-const SWITCH_FILE: &str = "FoddiOS/remote-desktop";
+const SWITCH_FILE: &str = remote::FILE;
+/// How often the switch and the request to disconnect are looked at.
+const SWITCH_MS: u64 = 1000;
 const TEST_PREFIX: &[u8] = b"test ";
 const SERVER_NAME: &str = "FoddiOS";
 
 /// Bytes received and not yet handled; the largest message a client sends
 /// is well below this.
 const IN_SIZE: usize = 4096;
+/// The largest body of a message a client may send: every cap below fits,
+/// which the build checks.
+const BODY_SIZE: usize = clipboard::DATA_HEADER + clipboard::PIECE;
+const _: () = {
+    let mut kind = 0u8;
+    loop {
+        assert!(control::cap(kind) <= BODY_SIZE && input::cap(kind) <= BODY_SIZE);
+        assert!(clipboard::cap(kind) <= BODY_SIZE);
+        if kind == u8::MAX {
+            break;
+        }
+        kind += 1;
+    }
+    assert!(screen::cap(screen::ACK) <= BODY_SIZE && HEADER + BODY_SIZE <= IN_SIZE);
+};
 /// Control messages waiting to leave.
-const CTL_SIZE: usize = 2048;
+const CTL_SIZE: usize = 4096;
 /// Picture messages waiting to leave: a few raw tiles.
 const PIC_SIZE: usize = 96 * 1024;
 /// The largest picture message: a raw tile.
@@ -65,6 +89,13 @@ const FRAME_MS: u64 = 15;
 /// A client that has not signed in and told its monitors after this long
 /// is dropped.
 const SIGN_IN_MS: u64 = 120_000;
+/// A connection that has not even said `HELLO` (the TLS handshake and one
+/// message) after this long is dropped...
+const HELLO_MS: u64 = 15_000;
+/// ...and one that has not signed in yet gives way to a new connection
+/// once it is this old: there is one place, and whoever holds it without
+/// signing in must not keep everybody else out for two minutes.
+const GIVE_WAY_MS: u64 = 5_000;
 /// A `PING` leaves when nothing was sent for this long...
 const PING_MS: u64 = 10_000;
 /// ...and a client that was silent for this long is gone.
@@ -77,7 +108,22 @@ const GRID: usize = 128;
 const WORDS: usize = GRID * GRID / 64;
 const TILE_AREA: usize = TILE as usize * TILE as usize;
 /// The optional features this server has.
-const FEATURES: u32 = feature::PALETTE | feature::COMPRESSED | feature::COPY;
+const FEATURES: u32 = feature::PALETTE
+    | feature::COMPRESSED
+    | feature::COPY
+    | feature::LOSSY
+    | feature::CLIPBOARD_TEXT;
+/// How often the desktop's clipboard is looked at for a change.
+const CLIP_MS: u64 = 250;
+/// How often tiles that were sent lossy are looked at: one that has not
+/// changed for a whole turn is sent again without loss.
+const RESEND_MS: u64 = 400;
+/// A tile is sent lossy only if its lossless form would be larger than
+/// this share of its pixels' bytes: a quarter. Flat drawings and text
+/// compress far below it and never travel lossy.
+const LOSSY_ABOVE: usize = 4;
+/// Rectangles smaller than this many pixels are not worth a lossy part.
+const LOSSY_MIN: usize = 256;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -116,6 +162,27 @@ impl Tiles {
                 let bit = ty as usize * GRID + tx as usize;
                 self.0[bit / 64] |= 1 << (bit % 64);
             }
+        }
+    }
+
+    fn has(&self, tx: usize, ty: usize) -> bool {
+        let bit = ty * GRID + tx;
+        self.0[bit / 64] & 1 << (bit % 64) != 0
+    }
+
+    fn set(&mut self, tx: usize, ty: usize, on: bool) {
+        let bit = ty * GRID + tx;
+        if on {
+            self.0[bit / 64] |= 1 << (bit % 64);
+        } else {
+            self.0[bit / 64] &= !(1 << (bit % 64));
+        }
+    }
+
+    /// Adds the tiles marked in `other`.
+    fn add(&mut self, other: &Tiles) {
+        for (a, b) in self.0.iter_mut().zip(&other.0) {
+            *a |= b;
         }
     }
 
@@ -184,6 +251,10 @@ impl Moves {
 struct Session {
     socket: u64,
     peer: Ipv4,
+    /// The name the client gave for its computer.
+    device: Name,
+    /// The account that signed in.
+    account: Name,
     phase: Phase,
     inbuf: [u8; IN_SIZE],
     in_len: usize,
@@ -222,6 +293,20 @@ struct Session {
     acked: [u32; MAX_OUTPUTS],
     /// Per screen: the client has not been sent the whole picture yet.
     whole: [bool; MAX_OUTPUTS],
+    /// Per screen: tiles the client shows from a lossy part sent since
+    /// the last turn of [`RESEND_MS`], and those from the turn before,
+    /// which are sent again without loss at the next turn unless they
+    /// changed in between.
+    lossy_new: [Tiles; MAX_OUTPUTS],
+    lossy_old: [Tiles; MAX_OUTPUTS],
+    /// Per screen: tiles whose turn it is to be sent without loss.
+    resend: [Tiles; MAX_OUTPUTS],
+    /// The same for the frame being sent.
+    resending: Tiles,
+    lossy_turn: u64,
+    /// Lossy parts sent, and tiles sent again without loss after one.
+    lossy_parts: u64,
+    resent: u64,
     /// What both sides can do (`foddi_frd::feature` bits).
     features: u32,
     /// Where the search for a screen with changes starts, so every screen
@@ -237,6 +322,18 @@ struct Session {
     wheel: i32,
     frames: u64,
     bytes: u64,
+    /// The sequence number of the desktop's clipboard last looked at.
+    clip_seen: u64,
+    clip_checked: u64,
+    /// The serial of the last offer made to the client.
+    clip_serial: u32,
+    /// Clipboard text on its way to the client: serial, position, length.
+    clip_out: Option<(u32, usize, usize)>,
+    /// Clipboard text arriving from the client.
+    clip_in: Incoming,
+    /// The desktop clipboard's sequence number when it last got text
+    /// from the client: such text goes when the session ends.
+    clip_theirs: Option<u64>,
 }
 
 impl Session {
@@ -244,6 +341,8 @@ impl Session {
         Session {
             socket: 0,
             peer: Ipv4(0),
+            device: Name::empty(),
+            account: Name::empty(),
             phase: Phase::Hello,
             inbuf: [0; IN_SIZE],
             in_len: 0,
@@ -270,6 +369,13 @@ impl Session {
             sent: [0; MAX_OUTPUTS],
             acked: [0; MAX_OUTPUTS],
             whole: [true; MAX_OUTPUTS],
+            lossy_new: [Tiles::new(); MAX_OUTPUTS],
+            lossy_old: [Tiles::new(); MAX_OUTPUTS],
+            resend: [Tiles::new(); MAX_OUTPUTS],
+            resending: Tiles::new(),
+            lossy_turn: 0,
+            lossy_parts: 0,
+            resent: 0,
             features: 0,
             turn: 0,
             mods: 0,
@@ -279,6 +385,12 @@ impl Session {
             wheel: 0,
             frames: 0,
             bytes: 0,
+            clip_seen: 0,
+            clip_checked: 0,
+            clip_serial: 0,
+            clip_out: None,
+            clip_in: Incoming::new(),
+            clip_theirs: None,
         }
     }
 
@@ -286,6 +398,8 @@ impl Session {
     /// large to be built on the stack and copied.
     fn reset(&mut self) {
         self.phase = Phase::Hello;
+        self.device = Name::empty();
+        self.account = Name::empty();
         self.in_len = 0;
         self.skip = 0;
         (self.ctl_pos, self.ctl_len) = (0, 0);
@@ -303,6 +417,8 @@ impl Session {
         self.sent = [0; MAX_OUTPUTS];
         self.acked = [0; MAX_OUTPUTS];
         self.whole = [true; MAX_OUTPUTS];
+        self.forget_lossy();
+        (self.lossy_parts, self.resent) = (0, 0);
         self.features = 0;
         self.turn = 0;
         self.mods = 0;
@@ -310,6 +426,10 @@ impl Session {
         self.buttons = 0;
         self.pointer = (0, 0);
         self.wheel = 0;
+        (self.clip_seen, self.clip_checked, self.clip_serial) = (0, 0, 0);
+        self.clip_out = None;
+        self.clip_in.clear();
+        self.clip_theirs = None;
         self.frames = 0;
         self.bytes = 0;
     }
@@ -328,18 +448,34 @@ impl Session {
     fn control(&mut self, msg: &Control) -> bool {
         let mut body = [0u8; 700];
         let Ok((kind, n)) = control::write(&mut body, msg) else { return false };
+        self.queue(channel::CONTROL, kind, &body[..n])
+    }
+
+    /// Queues a clipboard message, in the same queue. False: no room.
+    fn clip(&mut self, msg: &Clip) -> bool {
+        let mut body = [0u8; clipboard::DATA_HEADER + clipboard::PIECE];
+        let Ok((kind, n)) = clipboard::write(&mut body, msg) else { return false };
+        self.queue(channel::CLIPBOARD, kind, &body[..n])
+    }
+
+    fn queue(&mut self, channel: u8, kind: u8, body: &[u8]) -> bool {
         if self.ctl_pos == self.ctl_len {
             self.ctl_pos = 0;
             self.ctl_len = 0;
         }
-        match foddi_frd::message(&mut self.ctl[self.ctl_len..], channel::CONTROL, kind, &body[..n])
-        {
+        match foddi_frd::message(&mut self.ctl[self.ctl_len..], channel, kind, body) {
             Ok(m) => {
                 self.ctl_len += m;
                 true
             }
             Err(_) => false,
         }
+    }
+
+    /// Room left in the queue of control and clipboard messages.
+    fn ctl_room(&self) -> usize {
+        // A queue that was sent whole starts again at its beginning.
+        if self.ctl_pos == self.ctl_len { CTL_SIZE } else { CTL_SIZE - self.ctl_len }
     }
 
     /// Says goodbye; the caller then drops the connection.
@@ -358,6 +494,32 @@ impl Session {
             self.pic_pos = 0;
         }
         &mut self.pic[self.pic_len..]
+    }
+
+    fn forget_lossy(&mut self) {
+        for i in 0..MAX_OUTPUTS {
+            self.lossy_new[i].clear();
+            self.lossy_old[i].clear();
+            self.resend[i].clear();
+        }
+        self.resending.clear();
+    }
+
+    /// Once every [`RESEND_MS`]: the tiles that were sent lossy a turn ago
+    /// and have not changed since are due without loss, so nothing stays
+    /// blurred for longer than two turns after it stopped changing.
+    fn turn_lossy(&mut self, now: u64) {
+        if now.saturating_sub(self.lossy_turn) < RESEND_MS {
+            return;
+        }
+        self.lossy_turn = now;
+        for i in 0..MAX_OUTPUTS {
+            let due = self.lossy_old[i];
+            self.resend[i].add(&due);
+            self.dirty[i].add(&due);
+            self.lossy_old[i] = self.lossy_new[i];
+            self.lossy_new[i].clear();
+        }
     }
 
     fn all_dirty(&mut self, screens: &Screens) {
@@ -385,6 +547,10 @@ struct Server {
     disk: Mount,
     keys: Keys,
     accounts: Accounts,
+    /// The optional features announced: all, or all but the clipboard.
+    features: u32,
+    /// What Settings, the web panel and the server console show.
+    status: Status,
 }
 
 /// Sends what TLS has ready, as far as the socket takes it.
@@ -410,6 +576,20 @@ fn clean<'a>(name: &str, out: &'a mut [u8; 48]) -> &'a str {
         len += c.encode_utf8(&mut out[len..]).len();
     }
     core::str::from_utf8(&out[..len]).unwrap_or("")
+}
+
+/// Adler-32 of `bytes`, for the boot tests' log lines only.
+fn adler(bytes: &[u8]) -> u32 {
+    let (mut a, mut b) = (1u32, 0u32);
+    for chunk in bytes.chunks(4096) {
+        for &byte in chunk {
+            a += byte as u32;
+            b += a;
+        }
+        a %= 65521;
+        b %= 65521;
+    }
+    b << 16 | a
 }
 
 impl Server {
@@ -459,9 +639,46 @@ impl Server {
         if s.buttons != 0 && s.phase == Phase::Active {
             self.screens.pointer(s.pointer, 0, 0);
         }
+        // Text that came from this client does not stay for whoever uses
+        // the desktop next, here or from another computer; text copied
+        // in FoddiOS itself does. The copies made on the way go too.
+        if let Some(seq) = s.clip_theirs.take()
+            && self.screens.clipboard_state().is_some_and(|(_, now)| now == seq)
+        {
+            let _ = self.screens.clipboard_put(0);
+        }
+        self.screens.clipboard_wipe();
+        // First the status, then the screens: the shell reads who is
+        // connected when the screens change, and locks the desktop when
+        // it finds nobody.
+        if self.status.client.take().is_some() {
+            self.publish();
+        }
         self.screens.end();
+        if s.lossy_parts > 0 {
+            println!(
+                "remoted: {}: {} lossy part(s), {} tile(s) sent again without loss",
+                s.peer, s.lossy_parts, s.resent
+            );
+        }
         println!("remoted: {}: disconnected ({} frames, {} bytes sent)", s.peer, s.frames, s.bytes);
         false
+    }
+
+    /// Writes the status for Settings, the web panel and the console.
+    fn publish(&mut self) {
+        if let Err(e) = self.status.write(&mut self.disk) {
+            println!("remoted: cannot write the status: error {e}");
+        }
+    }
+
+    /// Which optional features the next client is offered: the clipboard
+    /// only while its switch is on (passwords travel through clipboards).
+    fn offer(&mut self) {
+        self.features = FEATURES;
+        if !remote::clipboard(&mut self.disk) {
+            self.features &= !feature::CLIPBOARD_TEXT;
+        }
     }
 
     /// Receives into the session's input. `Ok(0)`: the peer closed.
@@ -515,6 +732,11 @@ impl Server {
                 (channel::CONTROL, k) if control::cap(k) > 0 => Some(control::cap(k)),
                 (channel::INPUT, input::RELEASE_ALL) => Some(0),
                 (channel::INPUT, k) if input::cap(k) > 0 => Some(input::cap(k)),
+                (channel::CLIPBOARD, k)
+                    if clipboard::cap(k) > 0 && s.features & feature::CLIPBOARD_TEXT != 0 =>
+                {
+                    Some(clipboard::cap(k))
+                }
                 (c, screen::ACK) if c >= channel::SCREEN => Some(screen::cap(screen::ACK)),
                 _ => None,
             };
@@ -537,12 +759,13 @@ impl Server {
             if s.in_len < HEADER + length {
                 return true;
             }
-            let mut body = [0u8; 700];
+            let mut body = [0u8; BODY_SIZE];
             body[..length].copy_from_slice(&s.inbuf[HEADER..HEADER + length]);
             s.consume(HEADER + length);
             let ok = match h.channel {
                 channel::CONTROL => self.control(s, h.kind, &body[..length]),
                 channel::INPUT => self.input(s, h.kind, &body[..length]),
+                channel::CLIPBOARD => self.clip_message(s, h.kind, &body[..length]),
                 c => self.ack(s, (c - channel::SCREEN) as usize, &body[..length]),
             };
             match ok {
@@ -553,6 +776,116 @@ impl Server {
                     s.bye(bye::PROTOCOL, what);
                     return false;
                 }
+            }
+        }
+    }
+
+    /// A clipboard message from the client.
+    fn clip_message(
+        &mut self,
+        s: &mut Session,
+        kind: u8,
+        body: &[u8],
+    ) -> Result<bool, &'static str> {
+        let msg = clipboard::parse(kind, body).map_err(|_| "malformed clipboard message")?;
+        match msg {
+            Some(Clip::Offer { serial, formats }) => {
+                // The desktop's clipboard holds content, not a promise:
+                // text is fetched as soon as it is offered. An offer
+                // without text leaves the desktop's clipboard alone.
+                if formats & clipboard::format::TEXT != 0 {
+                    s.clip_in.expect(serial);
+                    s.clip(&Clip::Request { serial, format: clipboard::format::TEXT });
+                } else {
+                    s.clip_in.clear();
+                }
+            }
+            Some(Clip::Request { serial, format }) => {
+                // Only the latest offer can be asked for, and only once
+                // at a time.
+                if serial == s.clip_serial && format == clipboard::format::TEXT {
+                    let len = self.screens.clipboard_take().unwrap_or(0);
+                    s.clip_out = Some((serial, 0, len));
+                }
+            }
+            Some(Clip::Data { serial, format, total, offset, bytes }) => {
+                if format != clipboard::format::TEXT {
+                    return Ok(true);
+                }
+                let store = self.screens.clipboard_in();
+                let whole = s
+                    .clip_in
+                    .piece(store, serial, total, offset, bytes)
+                    .map_err(|_| "clipboard pieces out of order")?;
+                if let Some(len) = whole {
+                    let text = &self.screens.clipboard_in()[..len];
+                    if core::str::from_utf8(text).is_err() {
+                        return Err("clipboard text is not UTF-8");
+                    }
+                    let sum = adler(text);
+                    match self.screens.clipboard_put(len) {
+                        // Our own change is not offered back.
+                        Ok(seq) => {
+                            s.clip_seen = seq;
+                            s.clip_theirs = Some(seq);
+                            s.clip_out = None;
+                            println!(
+                                "remoted: {}: clipboard text from the client, {len} bytes",
+                                s.peer
+                            );
+                            if self.accounts.has_test_account() {
+                                println!("remoted: test: clipboard from the client {sum:08x}");
+                            }
+                        }
+                        Err(e) => println!("remoted: {}: clipboard not set: error {e}", s.peer),
+                    }
+                }
+            }
+            None => {}
+        }
+        Ok(true)
+    }
+
+    /// Offers the desktop's clipboard when it changed (and once when the
+    /// session starts, if it holds something), and sends the pieces of
+    /// text the client asked for as the queue has room.
+    fn clipboard(&mut self, s: &mut Session, now: u64) {
+        if s.features & feature::CLIPBOARD_TEXT == 0 {
+            return;
+        }
+        if now.saturating_sub(s.clip_checked) >= CLIP_MS {
+            s.clip_checked = now;
+            if let Some((len, seq)) = self.screens.clipboard_state()
+                && seq != s.clip_seen
+            {
+                s.clip_seen = seq;
+                s.clip_serial = s.clip_serial.wrapping_add(1);
+                s.clip_out = None;
+                let text = len > 0 && len <= screens::CLIP_MAX as u64;
+                let formats = if text { clipboard::format::TEXT } else { 0 };
+                s.clip(&Clip::Offer { serial: s.clip_serial, formats });
+            }
+        }
+        while let Some((serial, pos, len)) = s.clip_out {
+            if s.ctl_room() < CTL_SIZE / 2 {
+                break;
+            }
+            let end = (pos + clipboard::PIECE).min(len);
+            let bytes = &self.screens.clipboard_out()[pos..end];
+            let format = clipboard::format::TEXT;
+            let total = len as u32;
+            if !s.clip(&Clip::Data { serial, format, total, offset: pos as u32, bytes }) {
+                break;
+            }
+            if end == len {
+                s.clip_out = None;
+                println!("remoted: {}: clipboard text to the client, {len} bytes", s.peer);
+                if self.accounts.has_test_account() {
+                    let sum = adler(&self.screens.clipboard_out()[..len]);
+                    println!("remoted: test: clipboard to the client {sum:08x}");
+                }
+            } else {
+                s.clip_out = Some((serial, end, len));
             }
         }
     }
@@ -571,7 +904,11 @@ impl Server {
                 if self.accounts.has_test_account() && s.phase == Phase::Active {
                     // For the boot tests, as in `layout`. Parts not yet
                     // sent are in the record but not at the client.
-                    if s.sending.is_none() && s.pic_pos == s.pic_len {
+                    // The same holds for tiles the client still shows
+                    // from a lossy part.
+                    let owed = (0..self.screens.count())
+                        .any(|i| s.lossy_new[i].any() || s.lossy_old[i].any() || s.resend[i].any());
+                    if s.sending.is_none() && s.pic_pos == s.pic_len && !owed {
                         for i in 0..self.screens.count() {
                             let sum = self.screens.shadow_sum(i);
                             println!("remoted: test: screen {i} ended as {sum:08x}");
@@ -583,13 +920,14 @@ impl Server {
                 Ok(false)
             }
             (Phase::Hello, Control::Hello { version, features, name }) => {
-                s.features = features & FEATURES;
+                s.features = features & self.features;
                 let name = clean(name, &mut name_buf);
                 // The lower of the two; true to its name once the
                 // protocol has a version after 0.
                 #[allow(clippy::unnecessary_min_or_max)]
                 let version = version.min(foddi_frd::VERSION);
                 println!("remoted: {}: '{name}' connected, protocol {version}", s.peer);
+                s.device = Name::new(name);
                 s.phase = Phase::SignIn;
                 Ok(s.control(&Control::Welcome {
                     version,
@@ -606,6 +944,7 @@ impl Server {
                         // The name of an account that exists: safe to log.
                         let account = clean(user, &mut name_buf);
                         println!("remoted: {}: '{account}' signed in", s.peer);
+                        s.account = Name::new(account);
                         s.phase = Phase::Monitors;
                         s.keyboard = self.screens.machine_layout().unwrap_or(Keyboard::Us);
                         return Ok(s.control(&Control::SignedIn {
@@ -639,6 +978,10 @@ impl Server {
             (Phase::Monitors, Control::Monitors { list, count }) => {
                 self.layout(s, &list[..count])?;
                 s.phase = Phase::Active;
+                // Only who signed in is shown as connected.
+                self.status.client =
+                    Some(remote::Client { peer: s.peer.0, device: s.device, account: s.account });
+                self.publish();
                 Ok(true)
             }
             (Phase::Active, Control::Monitors { list, count }) => {
@@ -687,6 +1030,9 @@ impl Server {
         // Frame numbers go on; nothing of the old layout is still owed.
         s.acked = s.sent;
         s.whole = [true; MAX_OUTPUTS];
+        // Every tile travels again: what was lossy on the old screens
+        // does not matter any more.
+        s.forget_lossy();
         // SAFETY: single-threaded; no other reference to the streams
         // exists while this one does.
         for stream in unsafe { (*core::ptr::addr_of_mut!(STREAMS)).iter_mut() } {
@@ -797,6 +1143,7 @@ impl Server {
         if self.screens.take_lost() {
             s.all_dirty(&self.screens);
         }
+        s.turn_lossy(uptime_ms());
         while let Some(d) = self.screens.next_dirty() {
             let i = d.output() as usize;
             if i >= self.screens.count() {
@@ -842,6 +1189,11 @@ impl Server {
                         s.pic_len += head + 4;
                         z.parts += 1;
                         self.screens.shadow_move(z.screen, to, from);
+                        // The client copied what it shows: if any of it
+                        // was lossy, where it went is too.
+                        if s.lossy_new[z.screen].any() || s.lossy_old[z.screen].any() {
+                            s.lossy_new[z.screen].mark(to.0, to.1, to.2, to.3);
+                        }
                     }
                 }
                 s.sending = Some(z);
@@ -898,7 +1250,10 @@ impl Server {
                     shadow.copy_from_slice(row);
                 }
             }
-            if z.whole {
+            // A tile whose turn it is to be sent without loss travels
+            // whole, whether it differs from the record or not.
+            let resend = s.resending.has(tx, ty);
+            if z.whole || resend {
                 (x0, y0, x1, y1) = (0, 0, w, h);
             }
             if x0 >= x1 || y0 >= y1 {
@@ -929,6 +1284,17 @@ impl Server {
                 {
                     (kind, size) = (encoding::PALETTE, n);
                 }
+                // Lossy only by size, never by looking at what the
+                // picture shows: when the client takes lossy parts and no
+                // lossless form of this rectangle gets below a quarter of
+                // its pixels. The tile then follows without loss once it
+                // has stopped changing.
+                let lossy = s.features & feature::LOSSY != 0
+                    && !resend
+                    && kind == encoding::RAW
+                    && count >= LOSSY_MIN;
+                let limit = if lossy { count * 4 / LOSSY_ABOVE } else { size - 1 };
+                let mut fits = false;
                 // Worth a try when the palette form is not already tiny.
                 if s.features & feature::COMPRESSED != 0 && size > 256 {
                     for (b, p) in bytes.chunks_exact_mut(4).zip(tile.iter()) {
@@ -940,11 +1306,35 @@ impl Server {
                     // otherwise the stream is as if this was not tried.
                     // SAFETY: as above.
                     let attempt = unsafe { &mut *core::ptr::addr_of_mut!(TILE_TRY) };
-                    if let Some(n) = stream.compress(bytes, &mut attempt[..size - 1]) {
+                    if let Some(n) = stream.compress(bytes, &mut attempt[..limit]) {
                         packed[..n].copy_from_slice(&attempt[..n]);
                         (kind, size) = (encoding::COMPRESSED, n);
+                        fits = true;
+                    }
+                    if lossy && !fits {
+                        match lossy::encode(tile, bw, bh, lossy::SCALE, &mut packed[..limit]) {
+                            Some(n) => (kind, size) = (encoding::LOSSY, n),
+                            // Not smaller either: without loss after all.
+                            None => {
+                                if let Some(n) = stream.compress(bytes, &mut attempt[..size - 1]) {
+                                    packed[..n].copy_from_slice(&attempt[..n]);
+                                    (kind, size) = (encoding::COMPRESSED, n);
+                                }
+                            }
+                        }
                     }
                 }
+            }
+            if kind == encoding::LOSSY {
+                s.lossy_new[z.screen].set(tx, ty, true);
+                s.lossy_old[z.screen].set(tx, ty, false);
+                s.lossy_parts += 1;
+            } else if resend {
+                s.resent += 1;
+            } else if bw * bh == full {
+                // The whole tile without loss: nothing of it is owed.
+                s.lossy_new[z.screen].set(tx, ty, false);
+                s.lossy_old[z.screen].set(tx, ty, false);
             }
             if !z.started {
                 let layout_id = s.layout_id;
@@ -997,6 +1387,8 @@ impl Server {
             let frame = s.sent[i].wrapping_add(1);
             s.job = s.dirty[i];
             s.dirty[i].clear();
+            s.resending = s.resend[i];
+            s.resend[i].clear();
             let moved =
                 s.moves[i].take().filter(|_| !s.whole[i] && s.features & feature::COPY != 0);
             s.sending = Some(Sending {
@@ -1032,72 +1424,76 @@ fn switched_on(disk: &mut Mount) -> Option<([u8; 64], usize)> {
     Some((password, len))
 }
 
-fn main() -> i32 {
-    let Ok(mut disk) = Mount::connect(VFS, "disk", FS_BUF) else {
-        println!("remoted: no disk, remote desktop is off");
-        return 0;
-    };
-    let Some((password, password_len)) = switched_on(&mut disk) else {
-        println!("remoted: remote desktop is off");
-        return 0;
-    };
-    let mut net = match Net::connect(NETD, NET_BUF) {
-        Ok(n) => n,
-        Err(e) => {
-            println!("remoted: cannot reach netd: error {e}");
-            return 1;
-        }
-    };
-    let mut address = None;
-    for _ in 0..600 {
-        match net.config() {
-            Ok(Some(c)) => {
-                address = Some(c.address);
-                break;
+/// Why [`serve`] came back.
+enum Stopped {
+    /// The switch was turned off.
+    SwitchedOff,
+    /// Something failed that will not get better by trying again.
+    Failed,
+}
+
+/// Listens and serves sessions until remote desktop is switched off.
+fn serve(server: &mut Server, s: &mut Session, t: &mut Tls) -> Stopped {
+    // Without a network address there is nothing to listen on yet.
+    let mut waiting = false;
+    let address = loop {
+        match server.net.config() {
+            Ok(Some(c)) => break c.address,
+            Ok(None) => {}
+            Err(e) => {
+                println!("remoted: cannot ask netd for the address: error {e}");
+                return Stopped::Failed;
             }
-            Ok(None) => sleep_ms(100),
-            Err(_) => break,
         }
-    }
-    let Some(address) = address else {
-        println!("remoted: no network address, not starting");
-        return 0;
-    };
-    let Some(keys) = Keys::load_or_make(&mut disk) else {
-        println!("remoted: cannot make a certificate");
-        return 1;
+        if !waiting {
+            waiting = true;
+            println!("remoted: no network address yet, waiting");
+            server.status = Status { state: State::NoNetwork, ..Status::default() };
+            server.publish();
+        }
+        sleep_ms(SWITCH_MS);
+        if !remote::enabled(&mut server.disk) {
+            return Stopped::SwitchedOff;
+        }
     };
     let port = foddi_frd::PORT;
-    let listener = match net.tcp_listen(port) {
+    let listener = match server.net.tcp_listen(port) {
         Ok(l) => l,
         Err(e) => {
             println!("remoted: cannot listen on port {port}: error {e}");
-            return 1;
+            return Stopped::Failed;
         }
     };
     // The firewall lets the local network in while the server is on.
     let rule = Rule::new(Proto::Tcp, port, Scope::Local, "Remote desktop");
-    if let Err(e) = net.firewall_allow(&rule) {
+    if let Err(e) = server.net.firewall_allow(&rule) {
         println!("remoted: cannot open the firewall: error {e}");
     }
-    let hex = keys.fingerprint();
+    let hex = server.keys.fingerprint();
     println!("remoted: fingerprint {}", core::str::from_utf8(&hex).unwrap_or(""));
-    let accounts = Accounts::new(&password[..password_len]);
-    let note = if accounts.has_test_account() { " (with the test account)" } else { "" };
+    let note = if server.accounts.has_test_account() { " (with the test account)" } else { "" };
     println!("remoted: ready at {address}:{port}{note}");
+    server.status = Status {
+        state: State::Listening,
+        address: address.0,
+        port,
+        fingerprint: hex,
+        client: None,
+    };
+    server.publish();
+    server.offer();
+    if server.features & feature::CLIPBOARD_TEXT == 0 {
+        println!("remoted: the clipboard is not shared");
+    }
 
-    let mut server = Server { net, screens: Screens::new(DISPLAY), disk, keys, accounts };
-    // SAFETY: single-threaded; the only references to the session state.
-    let s = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
-    // SAFETY: as above.
-    let t = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
     let mut used = false;
+    let mut looked = uptime_ms();
     loop {
         let mut want_write = 0u64;
         if used && (s.pending_out() || !t.output().is_empty()) {
             want_write |= 1 << s.socket;
         }
-        let timeout = if used && s.phase == Phase::Active { FRAME_MS } else { 1000 };
+        let timeout = if used && s.phase == Phase::Active { FRAME_MS } else { SWITCH_MS };
         let (readable, writable) = match server.net.wait(want_write, timeout) {
             Ok(r) => r,
             Err(e) => {
@@ -1106,6 +1502,31 @@ fn main() -> i32 {
                 continue;
             }
         };
+        let now = uptime_ms();
+        if now.saturating_sub(looked) >= SWITCH_MS {
+            looked = now;
+            let on = remote::enabled(&mut server.disk);
+            // Asked in Settings (inside the remote session) or in the web panel.
+            let leave = remote::take_disconnect(&mut server.disk);
+            if used && (!on || leave) {
+                if on {
+                    println!("remoted: {}: disconnected by an administrator", s.peer);
+                    s.bye(bye::USER, "ended by an administrator");
+                } else {
+                    s.bye(bye::SWITCHED_OFF, "remote desktop was switched off");
+                }
+                let _ = server.flush(s, t);
+                used = server.end(s, t);
+            }
+            if !on {
+                server.net.tcp_close(listener);
+                if let Err(e) = server.net.firewall_remove(Proto::Tcp, port) {
+                    println!("remoted: cannot close the firewall: error {e}");
+                }
+                println!("remoted: switched off, not listening any more");
+                return Stopped::SwitchedOff;
+            }
+        }
         if readable & 1 << listener != 0 {
             while let Ok((socket, peer, _)) = server.net.tcp_accept(listener, false) {
                 // A client that vanished must not turn the next one away:
@@ -1122,6 +1543,11 @@ fn main() -> i32 {
                         Err(_) => used = server.end(s, t),
                     }
                 }
+                let waiting = s.phase != Phase::Active && s.phase != Phase::Monitors;
+                if used && waiting && uptime_ms().saturating_sub(s.started) > GIVE_WAY_MS {
+                    println!("remoted: {}: not signed in, gives way to {peer}", s.peer);
+                    used = server.end(s, t);
+                }
                 if used {
                     // One session at a time; the sign-in work answers
                     // "in use" properly.
@@ -1131,6 +1557,7 @@ fn main() -> i32 {
                 }
                 s.reset();
                 t.reset();
+                server.offer();
                 s.socket = socket;
                 s.peer = peer;
                 s.started = uptime_ms();
@@ -1144,7 +1571,6 @@ fn main() -> i32 {
             continue;
         }
         let bit = 1u64 << s.socket;
-        let now = uptime_ms();
         let mut alive = true;
         if writable & bit != 0 || s.pending_out() {
             alive = server.flush(s, t);
@@ -1171,6 +1597,7 @@ fn main() -> i32 {
             alive = server.pump(s);
             if alive && s.phase == Phase::Active {
                 server.pictures(s);
+                server.clipboard(s, now);
                 // A layout change that failed ends the session.
                 alive = s.phase == Phase::Active;
                 if alive && now.saturating_sub(s.last_out) > PING_MS {
@@ -1181,6 +1608,10 @@ fn main() -> i32 {
             // Whatever was queued, also a goodbye, goes out now.
             let flushed = server.flush(s, t);
             alive = alive && flushed;
+        }
+        if alive && s.phase == Phase::Hello && now.saturating_sub(s.started) > HELLO_MS {
+            println!("remoted: {}: no HELLO in time, closing", s.peer);
+            alive = false;
         }
         if alive && s.phase != Phase::Active && now.saturating_sub(s.started) > SIGN_IN_MS {
             println!("remoted: {}: not signed in in time, closing", s.peer);
@@ -1195,5 +1626,71 @@ fn main() -> i32 {
         if !alive {
             used = server.end(s, t);
         }
+    }
+}
+
+fn main() -> i32 {
+    let Ok(mut disk) = Mount::connect(VFS, "disk", FS_BUF) else {
+        println!("remoted: no disk, remote desktop is off");
+        return 0;
+    };
+    // Nothing of an earlier run counts: neither a request to disconnect
+    // nor, after a power cut, a status that says someone is connected.
+    let _ = remote::take_disconnect(&mut disk);
+    if Status::read(&mut disk).is_some_and(|s| s.state != State::Off) {
+        let _ = Status::default().write(&mut disk);
+    }
+    // While it is off (as on a fresh disk) the server talks to nobody but
+    // the disk: no connection to the network service, no key, no port.
+    let mut said = false;
+    let (password, password_len) = loop {
+        if let Some(p) = switched_on(&mut disk) {
+            break p;
+        }
+        if !said {
+            said = true;
+            println!("remoted: remote desktop is off");
+        }
+        sleep_ms(2 * SWITCH_MS);
+    };
+    let net = match Net::connect(NETD, NET_BUF) {
+        Ok(n) => n,
+        Err(e) => {
+            println!("remoted: cannot reach netd: error {e}");
+            return 1;
+        }
+    };
+    let Some(keys) = Keys::load_or_make(&mut disk) else {
+        println!("remoted: cannot make a certificate");
+        return 1;
+    };
+    let accounts = Accounts::new(&password[..password_len]);
+    let mut server = Server {
+        net,
+        screens: Screens::new(DISPLAY),
+        disk,
+        keys,
+        accounts,
+        features: FEATURES,
+        status: Status::default(),
+    };
+    // SAFETY: single-threaded; the only references to the session state.
+    let s = unsafe { &mut *core::ptr::addr_of_mut!(SESSION) };
+    // SAFETY: as above.
+    let t = unsafe { &mut *core::ptr::addr_of_mut!(TLS) };
+    loop {
+        if let Stopped::Failed = serve(&mut server, s, t) {
+            return 1;
+        }
+        server.status = Status::default();
+        server.publish();
+        // Off: wait for the switch, as at the start.
+        let (password, len) = loop {
+            sleep_ms(2 * SWITCH_MS);
+            if let Some(p) = switched_on(&mut server.disk) {
+                break p;
+            }
+        };
+        server.accounts = Accounts::new(&password[..len]);
     }
 }

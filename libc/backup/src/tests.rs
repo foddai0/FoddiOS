@@ -304,6 +304,30 @@ fn backup_and_restore() {
 }
 
 #[test]
+fn runs_in_the_same_second_keep_their_order() {
+    // Snapshot ids are random, so one pair could be in order by chance.
+    for seed in 0..12 {
+        let mut rng = TestRng(40 + seed);
+        let mut store = MemStore::default();
+        new_repo(&mut store, &mut rng);
+        let mut fs = sample();
+        let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+        // The third run comes after the clock was set back a little.
+        let ids = [100, 100, 98].map(|t| {
+            fs.add("/disk/readme.txt", format!("{seed} {t}").into_bytes(), rng.0 as u64);
+            repo.backup(&mut fs, &opts(&["/disk"], &[], t), &mut rng).unwrap().0
+        });
+        let listed: Vec<_> = repo.snapshots().unwrap().iter().map(|(id, _)| *id).collect();
+        assert_eq!(listed, ids);
+        repo.prune(&Policy { last: 1, ..Policy::default() }, &mut rng).unwrap();
+        assert_eq!(repo.snapshots().unwrap()[0].0, ids[2], "the newest one is kept");
+        // A clock that was wrong by far does not carry over.
+        repo.backup(&mut fs, &opts(&["/disk"], &[], 7), &mut rng).unwrap();
+        assert_eq!(repo.snapshots().unwrap()[0].1.time, 7);
+    }
+}
+
+#[test]
 fn second_run_stores_only_changes() {
     let mut rng = TestRng(5);
     let mut store = MemStore::default();

@@ -1,0 +1,11 @@
+[package]
+name = "voiced"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS voice service: listens for a sentence and turns it into text on the computer"
+publish = false
+
+[dependencies]
+foddi-llm = { path = "../../../libc/llm" }
+foddi-speech = { path = "../../../libc/speech" }
+libfoddi = { path = "../../../libc/libfoddi" }

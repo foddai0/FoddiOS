@@ -128,6 +128,8 @@ struct Setup<'a> {
     wall_t: u64,
     /// "shell: ready" is said once the panel stands still.
     ready: bool,
+    /// A remote session has the desktop: the wallpaper stays still.
+    away: bool,
 }
 
 impl Setup<'_> {
@@ -384,6 +386,9 @@ impl Setup<'_> {
     /// rise has brought it. Returns the wait before the next frame, or
     /// `None` when nothing moves any more.
     fn frame(&mut self, d: &Display) -> Option<u64> {
+        if self.away && self.ready {
+            return None;
+        }
         let start = syscall::uptime_ms();
         let rising = !self.rise.finished(self.wall_t);
         self.wall_t = start;
@@ -399,7 +404,9 @@ impl Setup<'_> {
             }
             println!("shell: ready");
         }
-        anim::enabled().then(|| frame_wait(took))
+        // Away from this machine every frame of the wallpaper would cross
+        // the network as a whole screen: it stays still there.
+        (anim::enabled() && !self.away).then(|| frame_wait(took))
     }
 
     /// The closing greeting: the user's name rises into the middle of the
@@ -641,6 +648,12 @@ pub fn primary(d: &mut Display) -> Rect {
     Rect::new(p.x, p.y, p.width, p.height)
 }
 
+/// True while the desktop is shown somewhere else than on this machine's
+/// own screens (a remote session has it).
+pub fn away(d: &mut Display) -> bool {
+    d.outputs().iter().flatten().any(|o| o.away)
+}
+
 impl Setup<'_> {
     /// Keeps the welcome screen on the primary screen.
     fn follow_primary(&mut self, d: &mut Display) {
@@ -686,6 +699,7 @@ pub fn run(
         rise: Timeline::done(),
         wall_t: syscall::uptime_ms(),
         ready: false,
+        away: away(d),
     };
     s.rise = Timeline::new(s.wall_t, anim::LONG, Ease::Decelerate);
     s.redraw_all(d);
@@ -698,6 +712,10 @@ pub fn run(
         while let Some(e) = d.next_event() {
             if e.is(EventKind::OutputsChanged) {
                 s.follow_primary(d);
+                let was = core::mem::replace(&mut s.away, away(d));
+                if was && !s.away {
+                    let _ = ipc::notify_after(d.notification, TIMER_WALL, anim::FRAME_LARGE);
+                }
             } else if e.surface == s.surface.id && !done {
                 done = s.event(d, disk, e);
             }

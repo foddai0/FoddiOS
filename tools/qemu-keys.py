@@ -23,11 +23,19 @@ Actions:
                   still look after the previous until's match. For lines whose
                   order against the others depends on timing.
   wait:SECONDS    pause
+  log:PATH        from here on `until` reads the serial log PATH, from its
+                  present end (and `seen` all of it): for a test with two
+                  machines, where what this one does shows in the other's log
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
                   Start menu's search: Ctrl+Escape, waits for the menu, the
                   id, Enter; then waits for the shell to say it opened it. Use it instead of clicking
                   taskbar or menu coordinates, which change as apps are added.
+
+Thread dump: when a wait lasts QEMU_DUMP_AFTER seconds (default 60), and
+again when it gives up, the script sends the monitor command `nmi`, which
+makes the kernel print every thread with what it waits for (see
+kernel/src/diag.rs).
 
 Retries: under emulation QEMU's PS/2 mouse sometimes loses motion or a
 button change, so a click lands in the wrong place or a double click
@@ -101,6 +109,11 @@ RETRIES = 2
 # such as installcheck or backup-check run beside the test); the test's own
 # QEMU timeout still bounds the run.
 UNTIL_SECONDS = 180
+# How long a wait lasts before the kernel is asked for its thread dump
+# (QEMU_DUMP_AFTER, in seconds), and how long to wait for the dump when
+# giving up.
+DUMP_AFTER_SECONDS = float(os.environ.get("QEMU_DUMP_AFTER", "60"))
+DUMP_SECONDS = 20
 # Moves larger than this are split; each part is one monitor command.
 # Motion towards the top left corner only needs to reach it (the pointer
 # stops there), so it goes in larger steps.
@@ -122,11 +135,40 @@ def read_log():
         return TERMINAL_CODES.sub(b"", f.read())
 
 
+# When the current `until` (or `seen`) started waiting, and whether it
+# asked for a thread dump already (see `ask_dump`); None before the monitor
+# is connected.
+waiting_since = None
+dumped = False
+
+
+def ask_dump():
+    """Asks the kernel for its thread dump (an NMI, see kernel/src/diag.rs)
+    once the current wait has lasted DUMP_AFTER_SECONDS: the log then shows
+    what every thread waits for, so a hang names the stuck call even when
+    QEMU's own timeout ends the run before the wait gives up."""
+    global dumped
+    if dumped or waiting_since is None or time.time() - waiting_since < DUMP_AFTER_SECONDS:
+        return
+    dumped = True
+    try:
+        monitor("nmi", 0.2)
+    except OSError as e:
+        print(f"qemu-keys: cannot ask for the thread dump: {e}", file=sys.stderr)
+
+
+def start_waiting():
+    global waiting_since, dumped
+    waiting_since = time.time()
+    dumped = False
+
+
 def wait_for(text, seconds):
     """Waits for `text` after the previous match; True if it appeared."""
     global seen
     deadline = time.time() + seconds
     while time.time() < deadline:
+        ask_dump()
         try:
             log = read_log()
             at = log.find(text.encode(), seen)
@@ -154,6 +196,7 @@ def seen_anywhere(text, seconds):
     """Waits for `text` anywhere in the log; leaves the match point alone."""
     deadline = time.time() + seconds
     while time.time() < deadline:
+        ask_dump()
         try:
             if text.encode() in read_log():
                 return True
@@ -220,6 +263,25 @@ def run(action):
         monitor(f"sendkey {action}")
 
 
+def give_up(text):
+    """Ends the run because `text` never appeared, after asking the kernel
+    for its thread dump (again: the state may have changed since the dump
+    of `ask_dump`)."""
+    try:
+        start = len(read_log())
+        monitor("nmi", 0.2)
+        deadline = time.time() + DUMP_SECONDS
+        while time.time() < deadline:
+            if b"[kernel] thread dump end" in read_log()[start:]:
+                break
+            time.sleep(0.2)
+        else:
+            print("qemu-keys: no thread dump in the log", file=sys.stderr)
+    except OSError as e:
+        print(f"qemu-keys: cannot ask for the thread dump: {e}", file=sys.stderr)
+    sys.exit(f"qemu-keys: {text!r} never appeared")
+
+
 def repeatable(action):
     """Actions that can be sent again without changing what is tested."""
     return (
@@ -232,10 +294,18 @@ def repeatable(action):
 # something that must not be repeated came after it.
 replay_from = None
 for i, action in enumerate(actions):
+    if action.startswith("log:"):
+        log_path = action[4:]
+        # Counted as `wait_for` reads it, without the terminal codes (a
+        # UEFI firmware writes many).
+        seen = len(read_log()) if os.path.exists(log_path) else 0
+        replay_from = None
+        continue
+    start_waiting()
     if action.startswith("seen:"):
         text = action[5:].replace("_", " ")
         if not seen_anywhere(text, UNTIL_SECONDS):
-            sys.exit(f"qemu-keys: {text!r} never appeared")
+            give_up(text)
         continue
     slow = re.match(r"until(\d+):", action)
     if slow:
@@ -243,7 +313,7 @@ for i, action in enumerate(actions):
         # emulation): no resend, which would only start it again.
         text = action[slow.end() :].replace("_", " ")
         if not wait_for(text, int(slow.group(1))):
-            sys.exit(f"qemu-keys: {text!r} never appeared")
+            give_up(text)
         replay_from = None
         continue
     if action.startswith("until:"):
@@ -254,7 +324,7 @@ for i, action in enumerate(actions):
         tries = RETRIES if mouse else 0
         while not wait_for(text, FIRST_TRY_SECONDS if tries else UNTIL_SECONDS):
             if not tries:
-                sys.exit(f"qemu-keys: {text!r} never appeared")
+                give_up(text)
             tries -= 1
             print(
                 f"qemu-keys: {text!r} did not appear, sending again: "
