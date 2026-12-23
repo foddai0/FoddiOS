@@ -91,6 +91,10 @@ Model Context Protocol (MCP) is a project of LF Projects, LLC; FoddiOS
 implements its public specification and is not affiliated with, endorsed or
 certified by it.
 
+Lossy tiles of FoddiOS Remote Desktop implement ITU-T T.81 (1992) from its
+text; the example tables of its Annex K are reproduced as data. No
+third-party code.
+
 Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
 Apple and iCloud are trademarks of Apple Inc. Google Calendar and Gmail are
 trademarks of Google LLC. Fastmail, Libero, Nextcloud and Yahoo are trademarks

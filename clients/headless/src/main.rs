@@ -124,8 +124,11 @@ fn run(args: &[String]) -> Result<(), String> {
         *seen.borrow_mut() = hex(f);
         fingerprint == "any" || fingerprint.eq_ignore_ascii_case(&hex(f))
     };
+    // With lossy tiles, so the boot tests run this decoder too: the
+    // screens are compared once they rest, when every tile is exact.
+    let features = foddi_frd_client::SUPPORTED;
     let mut c =
-        Client::connect(Tcp(stream), random, &pin, "frd-headless").map_err(|e| {
+        Client::connect_with(Tcp(stream), random, &pin, "frd-headless", features).map_err(|e| {
             match seen.borrow().as_str() {
                 "" => format!("no connection: {e:?}"),
                 f => format!("the server's fingerprint is {f}, not the one given: not connected"),
@@ -169,7 +172,7 @@ fn run(args: &[String]) -> Result<(), String> {
             Event::Bye(reason) => {
                 return Err(format!("the server ended the session (reason {reason})"));
             }
-            Event::None => {}
+            Event::None | Event::Clipboard => {}
         }
     }
 

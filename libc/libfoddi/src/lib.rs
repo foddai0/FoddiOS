@@ -30,6 +30,7 @@ pub mod net;
 pub mod openfiles;
 pub mod optimize;
 pub mod process;
+pub mod remote;
 pub mod screens;
 pub mod security;
 pub mod sharing;

@@ -163,6 +163,10 @@ fn main() -> i32 {
     // `wifitest`: Wi-Fi with a stand-in card (ADR-0097).
     let wifi_test = shifts >> 47 & 1 != 0 && !RELEASE;
     let shifts = shifts & !(0x1ffff << 47);
+    // The display server's: the colour shifts, and in server mode the
+    // flag that keeps the desktop off this machine's screens.
+    let display_shifts =
+        (shifts & 0xff_ffff) | if server_mode { display::START_CONSOLE } else { 0 };
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -178,6 +182,11 @@ fn main() -> i32 {
             .expect("init: mint");
     let display_gpu = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_GPU)
         .expect("init: mint");
+    // The server console draws on this machine's screens, apart from the
+    // desktop (ADR-0063).
+    let display_console =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_CONSOLE)
+            .expect("init: mint");
     let display_shell =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_SHELL)
             .expect("init: mint");
@@ -554,7 +563,7 @@ fn main() -> i32 {
                 Grant::all(display_ep),
                 Grant::only(FRAMEBUFFER, rights::READ | rights::WRITE),
             ],
-            [width, height, pitch, shifts],
+            [width, height, pitch, display_shifts],
             true,
         )
         .interactive(),
@@ -930,7 +939,7 @@ fn main() -> i32 {
         // shell with `server` on the command line).
         Service::new(
             "srvcon",
-            &[Grant::only(display_shell, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
+            &[Grant::only(display_console, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
             [0; 4],
             true,
         ),
@@ -1456,10 +1465,10 @@ fn main() -> i32 {
             false,
         ),
     ];
-    // Without a framebuffer there is nothing to draw on.
-    let graphical = |name: &str| name == "display" || name == "shell" || name == "srvcon";
     for (i, s) in services.iter_mut().enumerate() {
-        if width == 0 && graphical(s.name) {
+        // Without a framebuffer the console has nothing to draw on; the
+        // desktop still runs, for remote sessions (ADR-0063).
+        if width == 0 && s.name == "srvcon" {
             s.keep_alive = false;
             continue;
         }
@@ -1523,9 +1532,10 @@ fn main() -> i32 {
         {
             continue;
         }
-        // One of the two takes the screen; a server runs no Windows demos
-        // and plays no music.
-        if (server_mode && matches!(s.name, "shell" | "winrun" | "musicd"))
+        // A server's screen shows the console and its desktop is for
+        // remote sessions only (ADR-0063); it runs no Windows demos and
+        // plays no music.
+        if (server_mode && matches!(s.name, "winrun" | "musicd"))
             || (!server_mode && s.name == "srvcon")
         {
             s.keep_alive = false;

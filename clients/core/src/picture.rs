@@ -4,6 +4,7 @@ use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 use foddi_frd::flate::Inflater;
+use foddi_frd::lossy;
 use foddi_frd::screen::{Part, TILE, encoding};
 use foddi_frd::tile;
 
@@ -137,6 +138,18 @@ impl Picture {
                     self.next[(y + r) * stride + x..][..w].copy_from_slice(src);
                 }
             }
+            encoding::LOSSY => {
+                let mut tile = [0u32; TILE_PIXELS];
+                if w * h > TILE_PIXELS {
+                    return Err("a lossy part larger than a tile");
+                }
+                lossy::decode(p.data, w, h, &mut tile[..w * h]).map_err(|_| "a bad lossy tile")?;
+                for (row, src) in
+                    self.next.chunks_exact_mut(stride).skip(y).zip(tile[..w * h].chunks_exact(w))
+                {
+                    row[x..x + w].copy_from_slice(src);
+                }
+            }
             _ => return Err("a part this client did not ask for"),
         }
         if p.encoding != encoding::COPY {
@@ -182,6 +195,40 @@ mod tests {
     /// A picture that no encoding makes trivial.
     fn sample(w: usize, h: usize) -> Vec<u32> {
         (0..w * h).map(|i| ((i * 7919) ^ (i / w * 31)) as u32 & 0x00ff_ffff).collect()
+    }
+
+    #[test]
+    fn a_lossy_part_then_the_exact_one() {
+        let mut p = Picture::new(100, 80);
+        p.begin();
+        // A smooth picture: lossy keeps it within a few levels.
+        let tile: Vec<u32> = (0..36 * 20)
+            .map(|i| {
+                let (x, y) = ((i % 36) as u32, (i / 36) as u32);
+                (40 + x * 4) << 16 | (200 - y * 5) << 8 | ((x + y) * 3)
+            })
+            .collect();
+        let mut data = [0u8; 4096];
+        let n = lossy::encode(&tile, 36, 20, lossy::SCALE, &mut data).unwrap();
+        p.part(&part(encoding::LOSSY, (64, 40, 36, 20), &data[..n])).unwrap();
+        p.end();
+        for (i, want) in tile.iter().enumerate() {
+            let got = p.pixels()[(40 + i / 36) * 100 + 64 + i % 36];
+            for shift in [0, 8, 16] {
+                let d = (got >> shift & 255) as i32 - (want >> shift & 255) as i32;
+                assert!(d.abs() <= 24, "pixel {i}: {got:06x} for {want:06x}");
+            }
+        }
+        // Outside the part nothing changed.
+        assert_eq!(p.pixels()[39 * 100 + 64], 0);
+        p.begin();
+        p.part(&part(encoding::RAW, (64, 40, 36, 20), &bytes(&tile))).unwrap();
+        p.end();
+        assert_eq!(p.pixels()[40 * 100 + 64], tile[0]);
+        // Broken data and a part larger than a tile are refused.
+        p.begin();
+        assert!(p.part(&part(encoding::LOSSY, (0, 0, 36, 20), &data[..n / 2])).is_err());
+        assert!(p.part(&part(encoding::LOSSY, (0, 0, 80, 20), &data[..n])).is_err());
     }
 
     #[test]

@@ -23,6 +23,9 @@ Actions:
                   still look after the previous until's match. For lines whose
                   order against the others depends on timing.
   wait:SECONDS    pause
+  log:PATH        from here on `until` reads the serial log PATH, from its
+                  present end (and `seen` all of it): for a test with two
+                  machines, where what this one does shows in the other's log
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
                   Start menu's search: Ctrl+Escape, waits for the menu, the
@@ -232,6 +235,13 @@ def repeatable(action):
 # something that must not be repeated came after it.
 replay_from = None
 for i, action in enumerate(actions):
+    if action.startswith("log:"):
+        log_path = action[4:]
+        # Counted as `wait_for` reads it, without the terminal codes (a
+        # UEFI firmware writes many).
+        seen = len(read_log()) if os.path.exists(log_path) else 0
+        replay_from = None
+        continue
     if action.startswith("seen:"):
         text = action[5:].replace("_", " ")
         if not seen_anywhere(text, UNTIL_SECONDS):
