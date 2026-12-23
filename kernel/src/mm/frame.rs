@@ -157,6 +157,19 @@ pub fn init(entries: impl Iterator<Item = &'static MemoryMapEntry> + Clone) -> u
     usable_bytes
 }
 
+/// Takes the free frame at `phys` out of the allocator for good. Returns
+/// false when it is in use or not usable memory.
+pub fn reserve(phys: u64) -> bool {
+    let frame = (phys / PAGE_SIZE) as usize;
+    let mut guard = ALLOCATOR.lock();
+    let Some(b) = guard.as_mut() else { return false };
+    if frame >= b.frames || b.is_used(frame) {
+        return false;
+    }
+    b.set_used(frame);
+    true
+}
+
 /// Bounds of the kernel's reserve (1 MiB to 16 MiB; 1/64 of RAM between).
 const MIN_RESERVE: usize = 256;
 const MAX_RESERVE: usize = 4096;

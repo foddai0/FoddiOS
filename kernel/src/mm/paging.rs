@@ -56,7 +56,7 @@ pub enum MapError {
     OutOfMemory,
 }
 
-fn read_cr3() -> u64 {
+pub fn read_cr3() -> u64 {
     let value: u64;
     // SAFETY: reading CR3 has no side effects.
     unsafe { asm!("mov {}, cr3", out(reg) value, options(nomem, nostack, preserves_flags)) };
@@ -298,6 +298,11 @@ pub unsafe fn switch_root(root: u64) {
         // SAFETY: guaranteed by the caller.
         unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
     }
+}
+
+/// Physical address of the PML4 in use.
+pub fn active_root() -> u64 {
+    read_cr3()
 }
 
 /// Creates a new PML4 with an empty user half and the shared kernel half.

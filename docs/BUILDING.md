@@ -10,6 +10,7 @@ Linux (or WSL2 on Windows) with:
 - `git` and access to github.com and gitlab.com the first time `make test` runs: `tools/win-apps.sh` fetches the open-source programs of the real-programs test (ADR-0086)
 - `qemu-system-x86_64` and `ovmf` (to run and test), `openssl` (its test server, for the AES-GCM TLS test)
 - `flex`, `bison`, `bc`, `libelf-dev`, `libssl-dev`, `cpio` (to build the small Linux kernel the virtual machine test runs as a guest; `tools/mklinux-guest.sh` downloads its source from the Ubuntu archive once and caches it in `~/.cache/foddios`)
+- optional: the Bochs emulator for `make test-vmx` (virtual machines on an emulated Intel PC): `tools/docker/build-bochs.sh build/bochs` downloads and builds it; without it that test is skipped
 
 On Ubuntu/Debian:
 
@@ -30,7 +31,14 @@ inside the pinned container defined in `tools/docker/Dockerfile`.
 | `make run-uefi` | Same with UEFI firmware (OVMF) |
 | `make test` | Headless boot test with BIOS and UEFI; fails if the expected serial output is missing |
 | `make disk` | Builds `build/disk.img`, a FAT32 test disk (needs mtools) |
+| `make test-ntfs` | Opens a Windows (NTFS) test disk in Files, copies its files and compares them (ADR-0108) |
 | `make clean` | Removes build outputs (keeps the Limine build) |
+
+## Cloud drives in Settings > Backup
+
+Dropbox, Google Drive and OneDrive are offered only by a build that has the
+app's client ids, from `cloud-registrations.mk` or the environment:
+see [CLOUD-REGISTRATION.md](CLOUD-REGISTRATION.md). Never commit them.
 
 ## Running the ISO on Windows
 
@@ -89,6 +97,12 @@ menu has two entries:
   each ("AHCI: supported", "no driver yet"...), the disk and network card the drivers found and
   the address the network gave. Use it when the desktop cannot be used (for example no working
   keyboard) and send a photo of the screen with the problem report.
+
+**Secure Boot must be off** to start FoddiOS. Turning it off lowers the protection of the other
+system too, and can make Windows ask for the BitLocker recovery key: have the key at hand before
+you change it. On a disk that already holds another system the installer can use the free space
+next to it (ADR-0098); that is experimental and has been tried on virtual disks only, so back up
+your files first, and start the stick in the same mode (UEFI or BIOS) as the other system.
 
 What works today on real hardware: SATA disks on an AHCI controller and NVMe SSDs (the installer
 lets you choose the disk when there are several), Intel

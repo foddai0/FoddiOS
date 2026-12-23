@@ -5,10 +5,16 @@
 //! the second partition and checks that its volume is gone. It also
 //! checks that the system disk is refused.
 //!
+//! FoddiFS volumes are checked on disks of their own (`foddifs_volume`).
+//!
 //! Capabilities: 0 = vfs, 1 = storaged.
 
 #![no_std]
 #![no_main]
+
+extern crate alloc;
+
+mod foddifs_volume;
 
 use libfoddi::fs::{self, Mount};
 use libfoddi::ipc::Handle;
@@ -17,6 +23,7 @@ use libfoddi::storage::{self as stg, Item, Storage};
 use libfoddi::syscall::EPERM;
 
 libfoddi::entry!(main);
+libfoddi::heap!();
 
 const VFS: Handle = 0;
 const STORAGED: Handle = 1;
@@ -67,6 +74,7 @@ fn layout(s: &Storage, disk: usize) {
         let kind = match item.kind {
             stg::KIND_FREE => "free",
             stg::KIND_FAT32 => "FAT32",
+            stg::KIND_FODDIFS => "FoddiFS",
             stg::KIND_EFI => "EFI",
             stg::KIND_MIRROR => "mirror",
             _ => "other",
@@ -316,7 +324,7 @@ fn run(s: &Storage) -> Result<bool, i64> {
 
 fn main() -> i32 {
     let s = Storage(STORAGED);
-    match run(&s) {
+    match run(&s).and_then(|done| foddifs_volume::run(&s).map(|()| done)) {
         Ok(true) => {
             println!("disk-check: done");
             0

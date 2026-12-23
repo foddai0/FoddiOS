@@ -115,6 +115,23 @@ impl Mirror {
         Ok(())
     }
 
+    /// Flushes the disks of both members; one that cannot is out, as after
+    /// a failed write.
+    fn flush(&mut self) -> Result<(), i64> {
+        let mut done = false;
+        for m in 0..2 {
+            if !self.members[m].ok {
+                continue;
+            }
+            let r = self.select(self.members[m].disk).and_then(|()| fs::disk_flush(BLOCK));
+            match r {
+                Ok(()) => done |= self.members[m].sync.is_none(),
+                Err(_) => self.fail(m),
+            }
+        }
+        if done { Ok(()) } else { Err(EIO) }
+    }
+
     fn working(&self) -> u64 {
         let mut bits = 0;
         for (i, m) in self.members.iter().enumerate() {
@@ -356,6 +373,7 @@ fn main() -> i32 {
             fs::BLK_TRIM if msg.data[0].checked_add(msg.data[1]).is_some_and(|e| e <= sectors) => {
                 mirror.trim(msg.data[0], msg.data[1]).map(|()| msg.data[1])
             }
+            fs::BLK_FLUSH => mirror.flush().map(|()| 0),
             fs::BLK_SELECT if msg.data[0] == 0 => Ok(0),
             fs::BLK_SELECT => Err(ENODEV),
             fs::BLK_READ | fs::BLK_WRITE => {

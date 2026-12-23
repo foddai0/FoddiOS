@@ -77,14 +77,21 @@ pub const WINDOW_ACTIVATE: u64 = 17;
 pub const CLIENT_NEW: u64 = 18;
 /// Shell only: client `data[0]` has exited; destroy its surfaces.
 pub const CLIENT_GONE: u64 = 19;
+/// Shell only: asks the client `data[0]` to show itself again, as an
+/// [`EventKind::Summon`]: `data[1]` a point and `data[2]` a size (packed),
+/// `data[3]` the character that was typed, or 0.
+pub const CLIENT_SUMMON: u64 = 40;
 
 /// The `data[0]`-th output (screen). Reply: `data[0]` 1 if it exists,
 /// `data[1]` x,y and `data[2]` w,h (packed) in desktop coordinates,
-/// `data[3]` flags (bit 0 primary, bit 1 eased pointer movement).
+/// `data[3]` flags (bit 0 primary, bit 1 eased pointer movement, bit 2
+/// not a screen of this machine: a remote session's).
 pub const OUTPUT_LIST: u64 = 20;
 /// Shell and system clients: place output `data[0]` at `data[1]` (x,y
 /// packed); bit 0 of `data[2]` makes it the primary one. Outputs may not
-/// overlap and must all be connected through touching edges.
+/// overlap and must all be connected through touching edges. Bit 1: more
+/// screens follow; nothing changes until the call without it, which places
+/// them all at once.
 pub const OUTPUT_CONFIGURE: u64 = 21;
 /// Shell and system clients: bit 0 of `data[0]` eases pointer movement
 /// between screens (where edges only partly touch, the pointer jumps to
@@ -101,6 +108,15 @@ pub const GPU_REGISTER: u64 = 24;
 /// (virtio-gpu) drives the screens, 0 on the firmware framebuffer,
 /// `data[4]` the number of screens.
 pub const DISPLAY_STATS: u64 = 29;
+
+/// Shell only: locks every screen to surface `data[0]` (ADR-0096). Until it
+/// is called again, with 0, only that surface is shown, on any screen, and
+/// only it gets keys and the pointer; the rest is black, also when the
+/// surface or the shell goes away.
+pub const SCREEN_LOCK: u64 = 30;
+/// Shell only. Reply: `data[0]` milliseconds since the user last touched
+/// the keyboard, the mouse or a remote session's.
+pub const INPUT_IDLE: u64 = 31;
 
 /// Clients: put text on the system clipboard. `cap` = memory holding
 /// `data[0]` bytes of UTF-8 (at most [`CLIPBOARD_MAX`]); no `cap` and 0
@@ -196,6 +212,18 @@ pub const FLAG_ALPHA: u64 = 1 << 10;
 /// size when asked with [`EventKind::Resize`], so the maximize button
 /// works.
 pub const FLAG_RESIZABLE: u64 = 1 << 11;
+/// The surface also gets the keys that have no key code (F1, F3 to F12,
+/// Insert...), as Key and KeyUp events with code 0 and their
+/// [`Event::position`]: for programs that pass the keyboard on, such as a
+/// virtual machine's screen.
+pub const FLAG_ALL_KEYS: u64 = 1 << 12;
+/// Flag: showing the surface does not give it the keyboard: for cards that
+/// appear on their own, so what the user is typing keeps going where it
+/// was.
+pub const FLAG_NO_FOCUS: u64 = 1 << 13;
+/// The popup takes the keyboard focus when it is shown (the assistant's
+/// panel, where the user types). Other popups leave the focus alone.
+pub const FLAG_FOCUS: u64 = 1 << 14;
 
 /// Space at the bottom of the main screen kept free for the dock: windows
 /// are not placed or dragged below it.
@@ -280,6 +308,11 @@ pub enum EventKind {
     /// ignore it, games use it to know how long a key is held. A program
     /// that loses the focus should take every key as released.
     KeyUp = 14,
+    /// The shell asks a program without a window (the assistant's panel) to
+    /// show itself: it grows from the rectangle at (`x`, `y`) whose size is
+    /// packed in `code` (width in bits 16-31, height in bits 0-15).
+    /// `position` is the character that opened it, or 0.
+    Summon = 15,
 }
 
 /// One input event.
@@ -294,12 +327,17 @@ pub struct Event {
     /// When the display server queued the event: milliseconds since boot,
     /// wrapping (for double clicks).
     pub time: u32,
-    _reserved: [u32; 2],
+    /// Key and KeyUp: which key it was, whatever the layout: its position
+    /// (a usage of the HID keyboard page) in bits 0-7 and the modifiers
+    /// held ([`foddi_keymap::mods`]) in bits 8-15. 0 when the server does
+    /// not know it (keys from a remote desktop that sends key codes).
+    pub position: u32,
+    _reserved: u32,
 }
 
 impl Event {
     pub const fn new(kind: EventKind, surface: u32, code: u32, x: i32, y: i32) -> Event {
-        Event { kind: kind as u32, code, x, y, surface, time: 0, _reserved: [0; 2] }
+        Event { kind: kind as u32, code, x, y, surface, time: 0, position: 0, _reserved: 0 }
     }
 
     pub fn is(&self, kind: EventKind) -> bool {
@@ -703,6 +741,17 @@ impl Display {
         Ok((msg.cap as Handle, msg.data[0]))
     }
 
+    /// Shell only: asks a program without a window to show itself, growing
+    /// from (x, y, w, h); `typed` is the character that opened it, or 0.
+    pub fn summon(
+        &self,
+        client: u64,
+        (x, y, w, h): (i32, i32, i32, i32),
+        typed: u32,
+    ) -> Result<(), i64> {
+        self.call(CLIENT_SUMMON, &[client, pack(x, y), pack(w, h), typed as u64]).map(|_| ())
+    }
+
     /// Shell only.
     pub fn client_gone(&self, client: u64) -> Result<(), i64> {
         self.call(CLIENT_GONE, &[client]).map(|_| ())
@@ -743,6 +792,9 @@ pub struct Output {
     pub primary: bool,
     /// Eased pointer movement between screens (the same for all).
     pub ease: bool,
+    /// Not a screen of this machine: what it shows travels over the
+    /// network (the same for all).
+    pub away: bool,
 }
 
 impl Display {
@@ -763,6 +815,7 @@ impl Display {
             height,
             primary: flags & 1 != 0,
             ease: flags & 2 != 0,
+            away: flags & 4 != 0,
         }))
     }
 
@@ -779,7 +832,7 @@ impl Display {
         if out[0].is_none() {
             let (width, height) = (self.width as i32, self.height as i32);
             out[0] =
-                Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true });
+                Some(Output { index: 0, x: 0, y: 0, width, height, primary: true, ease: true, away: false });
         }
         if let Some(p) = out.iter().flatten().find(|o| o.primary) {
             (self.width, self.height) = (p.width as u32, p.height as u32);
@@ -793,9 +846,36 @@ impl Display {
         self.call(OUTPUT_CONFIGURE, &[index as u64, pack(x, y), primary as u64]).map(|_| ())
     }
 
+    /// Shell and system clients: places all of `outputs` at once.
+    pub fn configure_outputs(&self, outputs: &[Option<Output>; MAX_OUTPUTS]) -> Result<(), i64> {
+        let n = outputs.iter().flatten().count();
+        for (i, o) in outputs.iter().flatten().enumerate() {
+            let flags = o.primary as u64 | ((i + 1 < n) as u64) << 1;
+            self.call(OUTPUT_CONFIGURE, &[o.index as u64, pack(o.x, o.y), flags])?;
+        }
+        Ok(())
+    }
+
     /// Shell and system clients: turns eased pointer movement on or off.
     pub fn set_pointer_ease(&self, on: bool) -> Result<(), i64> {
         self.call(POINTER_EASE, &[on as u64]).map(|_| ())
+    }
+
+    /// (Shell) Shows only this surface and gives it all input, until
+    /// [`Display::unlock_screens`].
+    pub fn lock_screens(&self, s: &Surface) -> Result<(), i64> {
+        self.call(SCREEN_LOCK, &[s.id as u64]).map(|_| ())
+    }
+
+    /// (Shell) Shows the desktop again.
+    pub fn unlock_screens(&self) -> Result<(), i64> {
+        self.call(SCREEN_LOCK, &[0]).map(|_| ())
+    }
+
+    /// (Shell) Milliseconds since the user last touched the keyboard or
+    /// the mouse.
+    pub fn idle_ms(&self) -> Result<u64, i64> {
+        self.call(INPUT_IDLE, &[]).map(|r| r.data[0])
     }
 
     /// (System clients) Sets the keyboard layout.

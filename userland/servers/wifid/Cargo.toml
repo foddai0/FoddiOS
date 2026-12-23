@@ -1,0 +1,10 @@
+[package]
+name = "wifid"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS Wi-Fi service: finds networks, signs in, keeps the saved ones"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-wifi = { path = "../../../libc/wifi" }

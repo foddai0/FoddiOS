@@ -31,4 +31,23 @@ if [[ -n "$(dd if="$IMG" bs=512 skip=$((2048 + STAGE2_SECTORS)) count=$((2048 - 
     echo "mkbootcode: Limine's second stage is larger than $STAGE2_SECTORS sectors" >&2
     exit 1
 fi
+
+# An installation next to another system has its BIOS boot partition
+# elsewhere (ADR-0098): the installer writes the second stage's byte
+# position into the first stage itself, 8 bytes at 0x1a4. Make sure that
+# this field, and nothing else, follows the partition's place.
+IMG2="$WORK/template2.img"
+truncate -s 64M "$IMG2"
+sgdisk -o -n 1:34816:36863 -t 1:EF02 -n 2:36864:0 -t 2:EF00 "$IMG2" >/dev/null
+"$LIMINE/bin/limine" bios-install "$IMG2" 1 >/dev/null 2>&1
+python3 - "$IMG" "$IMG2" <<'EOF'
+import sys
+
+one, two = (open(p, "rb").read(440) for p in sys.argv[1:])
+field = slice(0x1A4, 0x1AC)
+places = [int.from_bytes(code[field], "little") for code in (one, two)]
+rest = [code[: field.start] + code[field.stop :] for code in (one, two)]
+if places != [2048 * 512, 34816 * 512] or rest[0] != rest[1]:
+    sys.exit("mkbootcode: Limine's first stage keeps the second one's place elsewhere")
+EOF
 echo "==> $OUT/limine-mbr.bin, $OUT/limine-stage2.bin"

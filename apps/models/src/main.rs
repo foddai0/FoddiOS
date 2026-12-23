@@ -44,7 +44,7 @@ const LLMD: Handle = 1;
 const SHARED_BUF: u64 = 0x1000_0000;
 
 const W: i32 = 720;
-const H: i32 = 580;
+const H: i32 = 640;
 static WIDTH: AtomicI32 = AtomicI32::new(W);
 static HEIGHT: AtomicI32 = AtomicI32::new(H);
 
@@ -59,6 +59,8 @@ fn win_h() -> i32 {
 const PAD: i32 = 28;
 const TOP_H: i32 = 56;
 const BOTTOM_H: i32 = 76;
+/// The strip above the Models tab's footer: the API for other programs.
+const API_H: i32 = 60;
 const ROW_H: i32 = 76;
 const TIMER_CARET: u64 = 1 << 1;
 /// Wakes the loop for the next slice of a download or an answer.
@@ -82,6 +84,8 @@ enum Target {
     Field,
     Send,
     NewChat,
+    /// The switch of the API for other programs.
+    Api,
 }
 
 /// A model the Models tab lists: a catalog entry, installed or not, or a
@@ -129,6 +133,8 @@ struct App<'f> {
     selected: Option<usize>,
     /// The loaded model's file name.
     loaded: String,
+    /// The API for other programs is on.
+    api: bool,
     loading: Option<usize>,
     download: Option<Download>,
     input: String,
@@ -167,6 +173,17 @@ fn row_rect(i: usize) -> Rect {
     Rect::new(PAD - 8, TOP_H + 64 + i as i32 * (ROW_H + 8), win_w() - 2 * PAD + 16, ROW_H)
 }
 
+/// Where the rows of the Models tab must end.
+fn rows_end() -> i32 {
+    win_h() - BOTTOM_H - API_H
+}
+
+/// The switch of the API for other programs.
+fn api_rect() -> Rect {
+    let y = rows_end() + (API_H - ui::TOGGLE_H) / 2;
+    Rect::new(win_w() - PAD + 8 - 16 - ui::TOGGLE_W, y, ui::TOGGLE_W, ui::TOGGLE_H)
+}
+
 fn tabs_rect() -> Rect {
     Rect::new(win_w() - PAD + 8 - 200, (TOP_H - 32) / 2, 200, 32)
 }
@@ -194,6 +211,7 @@ impl<'f> App<'f> {
 
     /// Reads the models on the disk again and rebuilds the rows.
     fn refresh(&mut self) {
+        self.api = self.llm.api(None).unwrap_or(false);
         let mut files: Vec<String> = Vec::new();
         if let Ok((_, list)) = self.llm.models() {
             for line in list.lines() {
@@ -346,6 +364,14 @@ impl<'f> App<'f> {
         if question.is_empty() || self.busy != Busy::Idle || self.loaded.is_empty() {
             return;
         }
+        // Another program (the assistant, a diagnosis) may have loaded its
+        // own model since the last question; this does nothing otherwise.
+        let file = self.loaded.clone();
+        if let Err(e) = self.llm.load(&file) {
+            println!("models: cannot load {file} again: error {e}");
+            self.fail(tr(self.lang, "models.load_failed"));
+            return;
+        }
         self.input.clear();
         self.chat.push(Message { from_user: true, failed: false, text: question });
         // Earlier turns that still fit the buffer, newest kept.
@@ -460,6 +486,9 @@ impl<'f> App<'f> {
                     return Some(Target::Delete(i));
                 }
             }
+            if api_rect().inset(-8).contains(x, y) {
+                return Some(Target::Api);
+            }
             return None;
         }
         if self.new_chat_rect().contains(x, y) {
@@ -494,7 +523,7 @@ impl<'f> App<'f> {
 
     fn row_buttons(&self, i: usize) -> (Option<Rect>, Option<Rect>) {
         let r = row_rect(i);
-        if r.bottom() > win_h() - BOTTOM_H {
+        if r.bottom() > rows_end() {
             return (None, None);
         }
         let y = r.y + (r.h - size::CONTROL_HEIGHT) / 2;
@@ -558,6 +587,13 @@ impl<'f> App<'f> {
                 }
             }
             Target::Delete(i) => self.delete(i),
+            Target::Api => match self.llm.api(Some(!self.api)) {
+                Ok(on) => {
+                    self.api = on;
+                    println!("models: API for other programs {}", if on { "on" } else { "off" });
+                }
+                Err(e) => println!("models: cannot change the API: error {e}"),
+            },
             Target::Send => {
                 if self.busy == Busy::Idle {
                     self.send();
@@ -743,7 +779,7 @@ impl<'f> App<'f> {
         );
         for i in 0..self.rows.len() {
             let r = row_rect(i);
-            if r.bottom() > win_h() - BOTTOM_H {
+            if r.bottom() > rows_end() {
                 break;
             }
             let row = &self.rows[i];
@@ -831,6 +867,16 @@ impl<'f> App<'f> {
                 );
             }
         }
+        // The API for other programs.
+        let top = rows_end();
+        c.fill_rect(Rect::new(0, top, win_w(), 1), color::separator());
+        f.medium14.draw(c, PAD, top + 25, tr(lang, "models.api"), color::foreground());
+        let old = c.set_clip(Rect::new(0, top, api_rect().x - 16, API_H));
+        let line = fill(tr(lang, "models.api.hint"), &["127.0.0.1:11435"]);
+        f.regular14.draw(c, PAD, top + 45, &line, color::muted());
+        c.set_clip(old);
+        let r = api_rect();
+        ui::toggle(c, r.x, r.y, self.api, self.state(Target::Api, true));
         c.fill_rect(Rect::new(0, win_h() - BOTTOM_H, win_w(), 1), color::separator());
         f.regular14.draw_wrapped(
             c,
@@ -1003,6 +1049,7 @@ fn main() -> i32 {
         rows: Vec::new(),
         selected: None,
         loaded: String::new(),
+        api: false,
         loading: None,
         download: None,
         input: String::new(),

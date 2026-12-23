@@ -63,13 +63,16 @@ All other registers are preserved. Errors are returned as negative numbers.
 | 49 | `power` | `system`, `action` (0 power off, 1 restart) | does not return when it works; `ENOSYS` if the machine cannot be powered off |
 | 50 | `proc_terminate` | `process`, `code` | 0; ends the process behind the process capability (needs `WRITE` on it) with exit code `code` (the low 32 bits, sign-extended), as `proc_kill` does; `EINVAL` for the caller's own process |
 | 51 | `irq_line` | `irq_control`, `line` | new IRQ capability for the legacy INTx line of a PCI device whose Interrupt Line register holds ISA IRQ `line` (devices without MSI, as on VirtualBox's PIIX3 chipset). The line is routed level-triggered, active high unless the MADT overrides it; `EBUSY` for reserved ISA lines (0, 1, 2, 8, 12-15) and lines already claimed. `irq_ack` after each interrupt |
-| 52 | `log_read` | `system`, buffer, `length` (16 to 16384) | number of log bytes copied. The kernel keeps the last 64 KiB written to the serial port (its own lines and every `debug_write`) in a ring; positions count bytes since boot. The buffer's first 8 bytes hold the position to read from on entry and, on exit, the position of the first byte returned (later than asked when older bytes were overwritten); the bytes follow. Needs the system control capability (ADR-0032) |
+| 52 | `log_read` | `system`, buffer, `length` (16 to 16384) | number of log bytes copied. The kernel keeps the last 256 KiB written to the serial port (its own lines and every `debug_write`) in a ring; positions count bytes since boot. The buffer's first 8 bytes hold the position to read from on entry and, on exit, the position of the first byte returned (later than asked when older bytes were overwritten); the bytes follow. Needs the system control capability (ADR-0032) |
 | 53 | `time_set` | `system`, Unix time in ms | 0; sets the wall clock (`time_now`) and writes the same second into the CMOS clock as UTC. `EINVAL` outside 2020-01-01 to 2200-01-01. Used by the time service `timed` (ADR-0045) |
 | 54 | `time_zone` | – | the system's time zone id (0: not set, which programs show as Europe/Rome); the ids are the indices + 1 of `foddi_locale::time::ZONES` |
 | 55 | `time_zone_set` | `system`, zone id | 0; `EINVAL` above 65535. The kernel only keeps the number; `timed` sets it at start and when Settings changes it |
 | 56 | `proc_spawn_image` | `request_ptr` | process handle. Like `proc_spawn`, but the program's ELF image is in a memory object: the request is `proc_spawn`'s 8 words followed by the memory object's handle (needs READ; device memory is refused) and the image's length in bytes; the name only names the process. Used by the shell for bundled apps installed on the boot partition (ADR-0052) |
 | 57 | `power_button` | `system`, notification, bits | 1 if the machine has a power button the kernel armed (ACPI fixed power button), 0 if not; from then on each press sets `bits` on the notification (needs `SEND` on it and the system control capability). Only the last binding is kept (ADR-0071) |
+| 58 | `mem_refs` | `handle` of a memory object | how many references keep the object alive: every capability to it (in any process, or on its way in a message) and every mapping. A server that holds one capability and one mapping of a buffer a client shared with it reads 2 once the client has ended or unmapped it (ADR-0090) |
 | 60 | `sys_perf` | buffer, length, system control handle | 368 (the size of the record); writes up to `length` bytes of the performance record (see "Performance record"). Every program may call it; without a system control capability (any other handle, or `u64::MAX`) the record is coarse (ADR-0072, SEC7) |
+| 61 | `firmware_get` | `system`, `id`, buffer (8 + 4096 bytes) | length of the value; the buffer gets the length (8 bytes), then the value. Reads a boot variable of the UEFI firmware (ADR-0098): `id` 0 to 0xffff is `Boot####`, 0x10000 `BootOrder`, 0x10001 `BootCurrent`. `ENODEV` on a machine started by a BIOS, `ENOSYS` when the firmware's runtime services cannot be used, `ENOENT` when the variable does not exist |
+| 62 | `firmware_set` | `system`, `id`, buffer (length, then the value) | 0; writes a boot variable. A `Boot####` entry changes only if it is new or FoddiOS's own (description "FoddiOS"), an empty value deletes it; `BootOrder` must keep every entry of the old order except FoddiOS's own; otherwise `EPERM` |
 
 | Error | Value | Meaning |
 |-------|-------|---------|
@@ -170,9 +173,13 @@ server reached over IPC.
 
 ## CPU state
 
-Every thread has its own x87/SSE registers (saved with FXSAVE on each
-switch; new threads start with all registers zero, x87 control word 0x037f
-and MXCSR 0x1f80) and its own GS base. Native FoddiOS programs are built
+Every thread has its own x87, SSE and, where the processor has them, AVX
+registers (saved with XSAVE on each switch, or with FXSAVE without AVX; new
+threads start with all registers zero, x87 control word 0x037f and MXCSR
+0x1f80) and its own GS base. A program may use AVX when CPUID reports AVX and
+OSXSAVE and XGETBV shows bits 1 and 2 set. AVX-512 is never enabled. AVX stays
+off on Intel processors open to Gather Data Sampling whose microcode lacks the
+fix; `kernel/src/arch/x86_64/fpu.rs` has the list. Native FoddiOS programs are built
 without SSE; Windows programs run by `winrun` use it.
 
 ## Threads
@@ -244,8 +251,12 @@ Calls 64–69 drive the hypervisor (ADR-0015). All need hardware support
 | 66 | `vm_map` | VM, memory object, guest-physical address \| flags | 0. The address is page-aligned; flag bit 0 maps read-only (needs READ; otherwise READ and WRITE). The whole object is mapped; the VM keeps it alive |
 | 67 | `vcpu_create` | VM | vCPU handle; the vCPU starts in the reset state (real mode, CS base FFFF0000, IP FFF0) |
 | 68 | `vcpu_run` | vCPU, run record pointer, notification or -1 | 0, with the record updated; `EBUSY` (-16) if the vCPU is already running |
-| 69 | `vcpu_state` | vCPU, state record pointer, 0 get / 1 set | 0; `EINVAL` for EFER bits other than SCE, LME, LMA, NXE |
+| 69 | `vcpu_state` | vCPU, state record pointer, 0 get / 1 set | 0; `EINVAL` for EFER bits other than SCE, LME, LMA, NXE and, on Intel, for a state with 32-bit PAE paging already on |
 | 70 | `set_fs_base` | `addr` (a user address) | 0; loads the user data selector into FS and sets the running thread's FS base, both kept across thread switches (the Windows subsystem points it at the TEB of a 32-bit program). `EINVAL` for kernel addresses |
+
+Each vCPU may be run by its own thread. While a VM has several, a vCPU that
+executes PAUSE (it waits for another one) gives its CPU time to other
+ready threads; this is not an exit.
 
 The **run record** is 32 words: RAX, RCX, RDX, RBX, RSP, RBP, RSI, RDI,
 R8–R15 (0–15), RIP (16), RFLAGS (17), exit reason (18), three details
@@ -262,7 +273,7 @@ Exit reasons: 1 port I/O (detail 0: port, size << 16, in << 24, string
 (guest-physical address, fault code with bit 1 = write, instruction byte
 count), 3 HLT, 4 shutdown (triple fault), 5 CPUID, 6 MSR read, 7 MSR
 write (register in RCX), 8 notified (detail 0: the notification bits,
-which are taken), 9 VMMCALL, 10 interrupt window, 254 the processor
+which are taken), 9 VMMCALL (VMCALL on Intel), 10 interrupt window, 254 the processor
 refused the guest state, 255 other (details: raw exit information). The
 monitor advances RIP itself.
 
@@ -270,12 +281,15 @@ The **state record** is 32 words: CR0, CR2, CR3, CR4, EFER, then eight
 segment registers (ES, CS, SS, DS, FS, GS, LDTR, TR) of two words each
 (selector \| attributes << 16 \| limit << 32, then the base; attributes
 in the packed VMCB format: descriptor bits 40–47 in bits 0–7, bits 52–55
-in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT.
+in bits 8–11), GDTR base and limit, IDTR base and limit, DR7, PAT. Intel VT-x is
+stricter about attributes than AMD-V, so there the kernel puts the
+accessed, busy and granularity bits right; reading the state back shows
+them.
 
 ## Program layout
 
 User programs are static ELF64 executables linked at `0x400000`
-(`userland/user.ld`). The kernel maps a 128 KiB stack ending at
+(`userland/user.ld`). The kernel maps a 192 KiB stack ending at
 `0x7fff_ffff_0000` and starts the program at its ELF entry point with all
 general-purpose registers cleared. `libfoddi` provides the `_start` entry
 point (`libfoddi::entry!(main)`), the system call wrappers and

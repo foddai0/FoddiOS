@@ -235,6 +235,9 @@ pub const PROC_TERMINATE: u64 = 50;
 pub const IRQ_LINE: u64 = 51;
 /// Read the kernel log ring (see `system::log_read`).
 pub const LOG_READ: u64 = 52;
+/// Read and write the firmware's boot entries (see `system::firmware_get`).
+pub const FIRMWARE_GET: u64 = 61;
+pub const FIRMWARE_SET: u64 = 62;
 pub const EAGAIN: i64 = -11;
 
 pub const CAP_MINT: u64 = 18;
@@ -250,6 +253,8 @@ pub const ENOSPC: i64 = -28;
 pub const EROFS: i64 = -30;
 pub const ENOTEMPTY: i64 = -39;
 pub const EACCES: i64 = -13;
+/// What was asked for exists, but this server cannot do it.
+pub const ENOTSUP: i64 = -95;
 pub const ENAMETOOLONG: i64 = -36;
 /// A budget or quota is used up.
 pub const EDQUOT: i64 = -122;
@@ -260,6 +265,7 @@ pub const MSI_INFO: u64 = 36;
 pub const MEM_DEVICE: u64 = 37;
 pub const NOTIFY_TIMER: u64 = 38;
 pub const NOTIFY_BIND: u64 = 39;
+pub const MEM_REFS: u64 = 58;
 
 // 44 is unused (`mem_unmap` is call 14).
 pub const SYS_INFO: u64 = 45;

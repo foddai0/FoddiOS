@@ -10,7 +10,9 @@
 //!    drives it through the legacy virtio interface, polling its queues;
 //! 3. asks for an address with DHCP, pings the gateway and those
 //!    addresses (through the gateway when they are off its subnet), prints
-//!    the results, answers pings from others for a few seconds and halts.
+//!    the results and answers pings from others for a few seconds;
+//! 4. if its machine has several processors, tests them (`smp.rs`), and
+//!    halts.
 //!
 //! It is written for this test only, from the virtio 1.2 specification
 //! (legacy interface, section 4.1.4.8) and RFCs 826, 791, 792, 768, 2131.
@@ -89,9 +91,13 @@ impl Write for Serial {
 
 macro_rules! println {
     ($($arg:tt)*) => {{
-        let _ = writeln!(Serial, $($arg)*);
+        use core::fmt::Write;
+        let _ = writeln!(crate::Serial, $($arg)*);
     }};
 }
+
+// After the macro, which it uses.
+mod smp;
 
 struct Ip(u32);
 
@@ -536,7 +542,9 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
         if target == 0 {
             continue;
         }
-        let rounds = if target == peer { 4 } else { 1 };
+        // Routed pings cross netd's NAT, which on a loaded build machine can
+        // stay busy for seconds: they get a few rounds too.
+        let rounds = if target == peer { 4 } else { 3 };
         let mut result = "no ARP reply";
         for r in 0..rounds {
             let Some(mac) = net.next_hop(target) else { continue };
@@ -554,9 +562,13 @@ pub extern "C" fn _start(first: u64, second: u64, fb: u64) -> ! {
     net.wait(5 * SECOND, |_, _| None::<()>);
     if peer != 0 && !net.peer_pinged {
         net.wait(60 * SECOND, |net, _| net.peer_pinged.then_some(()));
-        // Let its last pings be answered too.
-        net.wait(2 * SECOND, |_, _| None::<()>);
     }
+    if peer != 0 {
+        // Keep answering: on a loaded machine the reply to the peer's first
+        // ping can arrive after it gave up on that one, and it tries again.
+        net.wait(20 * SECOND, |_, _| None::<()>);
+    }
+    smp::run();
     println!("guest: done");
     halt()
 }

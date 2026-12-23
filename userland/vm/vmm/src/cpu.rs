@@ -3,8 +3,9 @@
 //! only hold guest state directly, see `kernel/src/hv`).
 //!
 //! The guest sees the host processor's name, family and instruction set
-//! extensions that need no help from the monitor, as one core with no
-//! local APIC (interrupts come from the emulated 8259 PICs), no XSAVE
+//! extensions that need no help from the monitor, as one core (each
+//! processor is a package of its own) with no local APIC unless there are
+//! several (interrupts then come from the emulated 8259 PICs), no XSAVE
 //! (the guest's x87/SSE state is switched with FXSAVE), no MTRRs, no
 //! machine-check architecture and no virtualization of its own. Bit 31 of
 //! leaf 1 ECX tells it that it runs under a hypervisor, and leaf
@@ -45,7 +46,8 @@ const X1_ECX: u32 = 1 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 8;
 const SIGNATURE: &[u8; 12] = b"FoddiOS VMM ";
 
 /// The answer to CPUID leaf `leaf`, subleaf `sub`: EAX, EBX, ECX, EDX.
-pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
+/// `apic` is the local APIC's ID in a machine that has them.
+pub fn cpuid(leaf: u32, sub: u32, apic: Option<u8>) -> [u32; 4] {
     let host = |l: u32| __cpuid_count(l, sub);
     let host_max = host(0).eax;
     let host_ext = host(0x8000_0000).eax;
@@ -56,9 +58,10 @@ pub fn cpuid(leaf: u32, sub: u32) -> [u32; 4] {
         }
         1 if host_max >= 1 => {
             let h = host(1);
-            // One logical processor, APIC ID 0; keep the CLFLUSH line size.
-            let ebx = h.ebx & 0xff00 | 1 << 16;
-            [h.eax, ebx, h.ecx & L1_ECX | HYPERVISOR_BIT, h.edx & L1_EDX]
+            // One logical processor; keep the CLFLUSH line size.
+            let ebx = h.ebx & 0xff00 | 1 << 16 | (apic.unwrap_or(0) as u32) << 24;
+            let edx = h.edx & L1_EDX | (apic.is_some() as u32) << 9;
+            [h.eax, ebx, h.ecx & L1_ECX | HYPERVISOR_BIT, edx]
         }
         0x4000_0000 => {
             let w = |i: usize| u32::from_le_bytes(SIGNATURE[i..i + 4].try_into().unwrap());

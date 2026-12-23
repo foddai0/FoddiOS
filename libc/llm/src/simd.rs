@@ -1,4 +1,5 @@
-//! The inner loops on f32 vectors, with SSE on x86-64.
+//! The inner loops on f32 vectors, with SSE on x86-64 (and AVX2 through
+//! [`crate::kernels::level`] where the processor has it).
 //!
 //! FoddiOS programs are compiled with soft floats (`x86_64-unknown-none`),
 //! where each f32 operation is a function call. These loops carry most of
@@ -10,6 +11,21 @@
 /// The dot product of `a` and `b` (same length).
 pub fn dot(a: &[f32], b: &[f32]) -> f32 {
     assert_eq!(a.len(), b.len());
+    #[cfg(target_arch = "x86_64")]
+    if crate::kernels::level() == crate::kernels::Level::Avx2 {
+        let n16 = a.len() / 16;
+        // SAFETY: the level was checked; both slices hold `n16 * 16` floats.
+        let sum = unsafe { crate::avx2::dot16(a, b, n16) };
+        return if a.len().is_multiple_of(16) {
+            sum
+        } else {
+            sum + dot_sse(&a[n16 * 16..], &b[n16 * 16..])
+        };
+    }
+    dot_sse(a, b)
+}
+
+fn dot_sse(a: &[f32], b: &[f32]) -> f32 {
     let n4 = a.len() / 4;
     let mut sum = dot4(a, b, n4);
     for i in n4 * 4..a.len() {
@@ -71,6 +87,15 @@ fn dot4(a: &[f32], b: &[f32], n4: usize) -> f32 {
 /// `y += a * x` (same length).
 pub fn axpy(y: &mut [f32], a: f32, x: &[f32]) {
     assert_eq!(x.len(), y.len());
+    #[cfg(target_arch = "x86_64")]
+    let (y, x) = if crate::kernels::level() == crate::kernels::Level::Avx2 {
+        let n8 = x.len() / 8;
+        // SAFETY: the level was checked; both slices hold `n8 * 8` floats.
+        unsafe { crate::avx2::axpy8(y, a, x, n8) };
+        (&mut y[n8 * 8..], &x[n8 * 8..])
+    } else {
+        (y, x)
+    };
     let n4 = x.len() / 4;
     axpy4(y, a, x, n4);
     for i in n4 * 4..x.len() {

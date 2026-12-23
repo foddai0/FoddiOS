@@ -1,0 +1,11 @@
+[package]
+name = "foddi-calendar"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS calendars: iCalendar files (RFC 5545), recurrence, time zones, CalDAV (RFC 4791) and Microsoft Graph messages"
+publish = false
+
+[dependencies]
+foddi-locale = { path = "../locale" }
+foddi-json = { path = "../json" }
+foddi-online = { path = "../online" }

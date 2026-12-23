@@ -1,15 +1,16 @@
 //! QR code encoder, written from ISO/IEC 18004: byte mode, error
 //! correction level M (about 15% of the symbol can be damaged), versions
-//! 1 to 10 (up to 213 bytes, enough for a link). No heap.
+//! 1 to 12 (up to 287 bytes, enough for a link). No heap.
 
 #![no_std]
 
-/// Largest symbol: version 10 is 57 modules wide.
-pub const MAX_SIZE: usize = 57;
+const VERSIONS: usize = 12;
+/// Largest symbol: version 12 is 65 modules wide.
+pub const MAX_SIZE: usize = 17 + 4 * VERSIONS;
 
 /// Per version (index 0 = version 1), level M: error correction
 /// codewords per block, then (blocks, data codewords) for the two groups.
-const BLOCKS: [(usize, usize, usize, usize, usize); 10] = [
+const BLOCKS: [(usize, usize, usize, usize, usize); VERSIONS] = [
     (10, 1, 16, 0, 0),
     (16, 1, 28, 0, 0),
     (26, 1, 44, 0, 0),
@@ -20,10 +21,12 @@ const BLOCKS: [(usize, usize, usize, usize, usize); 10] = [
     (22, 2, 38, 2, 39),
     (22, 3, 36, 2, 37),
     (26, 4, 43, 1, 44),
+    (30, 1, 50, 4, 51),
+    (22, 6, 36, 2, 37),
 ];
 
 /// Centres of alignment patterns, per version.
-const ALIGN: [&[usize]; 10] = [
+const ALIGN: [&[usize]; VERSIONS] = [
     &[],
     &[6, 18],
     &[6, 22],
@@ -34,6 +37,8 @@ const ALIGN: [&[usize]; 10] = [
     &[6, 24, 42],
     &[6, 26, 46],
     &[6, 28, 50],
+    &[6, 30, 54],
+    &[6, 32, 58],
 ];
 
 /// A finished symbol: `size` x `size` modules, true = dark.
@@ -106,9 +111,9 @@ impl Bits<'_> {
 }
 
 impl QrCode {
-    /// Encodes `data`; `None` if it does not fit in version 10.
+    /// Encodes `data`; `None` if it does not fit in version 12.
     pub fn encode(data: &[u8]) -> Option<QrCode> {
-        let version = (1..=10).find(|&v| {
+        let version = (1..=VERSIONS).find(|&v| {
             let (_, b1, d1, b2, d2) = BLOCKS[v - 1];
             let capacity = (b1 * d1 + b2 * d2) * 8;
             let count_bits = if v < 10 { 8 } else { 16 };
@@ -118,7 +123,7 @@ impl QrCode {
         let data_len = b1 * d1 + b2 * d2;
 
         // Data codewords: mode, length, bytes, terminator, padding.
-        let mut cw = [0u8; 256];
+        let mut cw = [0u8; 290];
         let mut bits = Bits { buf: &mut cw, len: 0 };
         bits.push(0b0100, 4);
         bits.push(data.len() as u32, if version < 10 { 8 } else { 16 });
@@ -136,9 +141,9 @@ impl QrCode {
         }
 
         // Error correction per block, then interleaving.
-        let mut ec = [[0u8; 32]; 5];
-        let mut starts = [0usize; 5];
-        let mut lens = [0usize; 5];
+        let mut ec = [[0u8; 32]; 8];
+        let mut starts = [0usize; 8];
+        let mut lens = [0usize; 8];
         let mut pos = 0;
         for i in 0..b1 + b2 {
             let len = if i < b1 { d1 } else { d2 };
@@ -147,7 +152,7 @@ impl QrCode {
             reed_solomon(&cw[pos..pos + len], &mut ec[i][..ec_len]);
             pos += len;
         }
-        let mut all = [0u8; 400];
+        let mut all = [0u8; 466];
         let mut n = 0;
         for k in 0..d1.max(d2) {
             for i in 0..b1 + b2 {
@@ -438,7 +443,7 @@ mod tests {
             return;
         }
         let text = "https://console.anthropic.com/settings/keys?from=foddios&padding=";
-        for len in [5, 20, 30, 50, 70, 100, 120, 150, 180, 210] {
+        for len in [5, 20, 30, 50, 70, 100, 120, 150, 180, 210, 250, 287] {
             let mut s = String::from(text);
             while s.len() < len {
                 s.push((b'a' + (s.len() % 26) as u8) as char);
@@ -447,7 +452,7 @@ mod tests {
             let qr = QrCode::encode(s.as_bytes()).expect("fits");
             assert_eq!(decode(&qr).as_deref(), Some(s.as_str()), "length {len}, size {}", qr.size);
         }
-        assert!(QrCode::encode(&[b'x'; 214]).is_none());
+        assert!(QrCode::encode(&[b'x'; 288]).is_none());
     }
 
     #[test]

@@ -29,7 +29,7 @@ done < <(git log --format='%H|%ae|%ce' "${RANGE[@]}")
 
 # 2. Keys and tokens anywhere in the tree (this script and the legal
 #    reviewer's checklist name the patterns, so they are skipped).
-KEYS='-----BEGIN ([A-Z]+ )*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{6,}|sk-(proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}'
+KEYS='-----BEGIN ([A-Z]+ )*PRIVATE KEY-----|sk-ant-[A-Za-z0-9_-]{6,}|sk-(proj-|svcacct-)?[A-Za-z0-9_-]{32,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[0-9A-Z]{16}|xox[abpr]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{35}|GOCSPX-[A-Za-z0-9_-]{20,}|ya29\.[A-Za-z0-9_-]{20,}|1//0[A-Za-z0-9_-]{30,}|[0-9]{6,}-[a-z0-9]{32}\.apps\.googleusercontent\.com|sl\.(u\.)?[A-Za-z0-9_-]{60,}|BACKUP_OAUTH_[A-Z_]+ *[:?]?= *["'\'']?[A-Za-z0-9_-]{8,}'
 rc=0
 git grep -n -I -E -e "$KEYS" -- . ':!tools/check-private.sh' ':!.claude/agents/legal-reviewer.md' >&2 || rc=$?
 if [[ $rc -eq 0 ]]; then
@@ -39,7 +39,7 @@ elif [[ $rc -ne 1 ]]; then
     echo "check-private: git grep failed" >&2
     exit 2
 fi
-if git ls-files | grep -E '\.(key|pem|p12|pfx|jks|keystore)$|(^|/)\.env(\..*)?$|(^|/)id_(rsa|ecdsa|ed25519)$' >&2; then
+if git ls-files | grep -E '\.(key|pem|p12|pfx|jks|keystore)$|(^|/)\.env(\..*)?$|(^|/)id_(rsa|ecdsa|ed25519)$|(^|/)cloud-registrations\.mk$' >&2; then
     echo "check-private: key or environment files are tracked (above)" >&2
     fail=1
 fi

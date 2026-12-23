@@ -58,6 +58,8 @@ const ADMIN_GET_LOG_PAGE: u8 = 0x02;
 /// The SMART / Health Information log page (NVMe Base 5.16.1.3).
 const LOG_HEALTH: u32 = 0x02;
 // NVM commands.
+/// Flush (NVM Command Set 3.2): the volatile write cache to the medium.
+const IO_FLUSH: u8 = 0x00;
 const IO_WRITE: u8 = 0x01;
 const IO_READ: u8 = 0x02;
 /// Dataset Management (NVM Command Set 3.2.3) with the deallocate
@@ -348,6 +350,10 @@ impl Nvme {
         self.submit(false, op, 1, bytes, cdw, None)
     }
 
+    fn flush(&mut self) -> Result<(), i64> {
+        self.submit(false, IO_FLUSH, 1, 0, [0; 6], None)
+    }
+
     /// The SMART / Health Information log (global, namespace FFFFFFFFh):
     /// byte 0 critical warning, 1-2 composite temperature (kelvin), 5
     /// percentage used, 128-143 power-on hours, 160-175 media errors.
@@ -505,6 +511,7 @@ fn main() -> i32 {
                 Ok(reply.data[0])
             }
             (Ok(n), fs::BLK_TRIM) => n.trim(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
+            (Ok(n), fs::BLK_FLUSH) => n.flush().map(|_| 0),
             (Ok(_), fs::BLK_STATS) => {
                 stats.encode(&mut reply);
                 Ok(reply.data[0])

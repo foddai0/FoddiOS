@@ -72,6 +72,11 @@ const ATA_WRITE_DMA_EXT: u8 = 0x35;
 /// DATA SET MANAGEMENT (ACS-3 7.5) with the TRIM bit in the feature: the
 /// data is a list of 8-byte ranges (48-bit LBA, 16-bit count).
 const ATA_DSM: u8 = 0x06;
+/// FLUSH CACHE and FLUSH CACHE EXT: the disk may take 30 seconds or more
+/// (ATA8-ACS 7.14).
+const ATA_FLUSH: u8 = 0xe7;
+const ATA_FLUSH_EXT: u8 = 0xea;
+const FLUSH_TIMEOUT_MS: u64 = 60_000;
 const DSM_TRIM: u8 = 0x01;
 /// Ranges in one 512-byte block of a DATA SET MANAGEMENT list.
 const DSM_RANGES: usize = SECTOR / 8;
@@ -113,6 +118,7 @@ struct Disk {
     model: [u8; 32],
     /// IDENTIFY word 82 bit 0: the disk has S.M.A.R.T.
     smart: bool,
+    flush_ext: bool,
     /// Kind, TRIM support, serial number and firmware (ADR-0048).
     identity: Identity,
 }
@@ -128,10 +134,14 @@ fn set_reg(regs: *mut u8, off: usize, value: u32) {
 }
 
 /// Waits until `done` holds, up to `TIMEOUT_MS`.
-fn wait(mut done: impl FnMut() -> bool) -> Result<(), i64> {
+fn wait(done: impl FnMut() -> bool) -> Result<(), i64> {
+    wait_for(TIMEOUT_MS, done)
+}
+
+fn wait_for(ms: u64, mut done: impl FnMut() -> bool) -> Result<(), i64> {
     let start = syscall::uptime_ms();
     while !done() {
-        if syscall::uptime_ms() - start > TIMEOUT_MS {
+        if syscall::uptime_ms() - start > ms {
             return Err(EIO);
         }
         syscall::yield_now();
@@ -255,7 +265,11 @@ impl Disk {
         fence(Ordering::SeqCst);
         self.set_port_reg(PX_IS, u32::MAX);
         self.set_port_reg(PX_CI, 1);
-        let done = wait(|| self.port_reg(PX_CI) & 1 == 0 || self.port_reg(PX_IS) & IS_TFES != 0);
+        let flush = command == ATA_FLUSH || command == ATA_FLUSH_EXT;
+        let limit = if flush { FLUSH_TIMEOUT_MS } else { TIMEOUT_MS };
+        let done = wait_for(limit, || {
+            self.port_reg(PX_CI) & 1 == 0 || self.port_reg(PX_IS) & IS_TFES != 0
+        });
         fence(Ordering::SeqCst);
         let failed = self.port_reg(PX_IS) & IS_TFES != 0 || self.port_reg(PX_TFD) & TFD_ERR != 0;
         if done.is_err() || failed {
@@ -292,6 +306,8 @@ impl Disk {
             *c = if (0x20..0x7f).contains(&b) { b } else { b' ' };
         }
         self.smart = word(82) & 1 != 0;
+        // Word 83 bit 13: FLUSH CACHE EXT.
+        self.flush_ext = word(83) & 1 << 13 != 0;
         // Words 10-19: serial number; 23-26: firmware revision (two
         // characters per word, high byte first, like the model).
         let id = &mut self.identity;
@@ -344,6 +360,12 @@ impl Disk {
             self.command_with(ATA_DSM, DSM_TRIM, 0, 1, SECTOR, true)?;
         }
         Ok(())
+    }
+
+    /// Writes the disk's cache to the medium.
+    fn flush(&mut self) -> Result<(), i64> {
+        let command = if self.flush_ext { ATA_FLUSH_EXT } else { ATA_FLUSH };
+        self.command_with(command, 0, 0, 0, 0, false)
     }
 
     /// The disk's health from S.M.A.R.T.: RETURN STATUS (the disk puts
@@ -417,6 +439,7 @@ fn setup() -> Result<Disks, i64> {
             sectors: 0,
             model: [b' '; 32],
             smart: false,
+            flush_ext: false,
             identity: Identity::default(),
         };
         if let Err(e) = disk.start().and_then(|_| disk.identify()) {
@@ -479,6 +502,7 @@ fn main() -> i32 {
                     Ok(reply.data[0])
                 }
                 fs::BLK_TRIM => d.trim(msg.data[0], msg.data[1]).map(|_| msg.data[1]),
+                fs::BLK_FLUSH => d.flush().map(|_| 0),
                 fs::BLK_STATS => {
                     stats[current].encode(&mut reply);
                     Ok(reply.data[0])

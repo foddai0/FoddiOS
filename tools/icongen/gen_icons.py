@@ -38,7 +38,7 @@ ICONS = [
     # Settings sections
     "user", "user-round", "users", "bluetooth", "wifi", "wifi-off", "globe", "network",
     "paintbrush", "palette", "clock", "languages", "accessibility", "shield", "shield-check",
-    "refresh-cw", "volume-2", "bell", "battery", "cpu", "memory-stick", "keyboard",
+    "refresh-cw", "volume-1", "volume-2", "volume-x", "mic", "bell", "battery", "cpu", "memory-stick", "keyboard",
     "mouse-pointer-2", "mouse", "sun", "sun-moon", "monitor-smartphone", "bot",
     "brain", "message-circle", "layers", "sliders-horizontal", "calendar",
     "picture-in-picture", "type", "server", "package",
@@ -48,6 +48,9 @@ ICONS = [
     "umbrella", "map-pin", "navigation-2", "gauge", "sunrise", "sunset", "map", "delete",
     # Games
     "gamepad-2",
+    # Mail
+    "mail", "mail-open", "inbox", "send", "reply", "reply-all", "forward", "archive",
+    "paperclip", "calendar-plus",
 ]
 
 UNIT = 64  # fixed-point units per icon unit

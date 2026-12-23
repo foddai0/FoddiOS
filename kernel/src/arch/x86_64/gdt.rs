@@ -13,7 +13,7 @@ pub const KERNEL_CODE: u16 = 0x08;
 pub const KERNEL_DATA: u16 = 0x10;
 pub const USER_DATA: u16 = 0x18 | 3;
 pub const USER_CODE: u16 = 0x20 | 3;
-const TSS_SELECTOR: u16 = 0x28;
+pub const TSS_SELECTOR: u16 = 0x28;
 /// Ring-3 32-bit code (compatibility mode), for 32-bit Windows programs:
 /// user code enters it with a far jump or return and leaves it the same
 /// way back to [`USER_CODE`] (ADR-0081). Its data and stack use
@@ -127,6 +127,11 @@ pub fn init() {
             tmp = out(reg) _,
         );
     }
+}
+
+/// The address of the TSS, which VT-x loads again after each guest.
+pub fn tss_base() -> u64 {
+    &raw const TSS as u64
 }
 
 /// Sets the stack used when an interrupt arrives in ring 3.

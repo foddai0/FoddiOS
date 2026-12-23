@@ -6,4 +6,5 @@ description = "FoddiOS sound server: mixes the playback streams of programs and 
 publish = false
 
 [dependencies]
+foddi-sound = { path = "../../../libc/sound" }
 libfoddi = { path = "../../../libc/libfoddi" }

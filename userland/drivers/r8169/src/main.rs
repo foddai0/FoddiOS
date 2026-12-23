@@ -60,6 +60,8 @@ const TPPOLL_NPQ: u8 = 1 << 6;
 const CR9346_UNLOCK: u8 = 0xc0;
 /// Accept broadcast, multicast and frames for our address.
 const RCR_ACCEPT: u32 = 1 << 3 | 1 << 2 | 1 << 1;
+/// Accept frames for every address.
+const RCR_ALL: u32 = 1 << 0;
 /// No receive FIFO threshold (whole frames) and unlimited DMA bursts.
 const RCR_DMA: u32 = 7 << 13 | 7 << 8;
 /// Standard inter-frame gap and unlimited DMA bursts.
@@ -273,10 +275,12 @@ impl Nic {
         Ok(())
     }
 
-    fn check_link(&mut self) {
+    /// Reads the state of the link; true when it changed.
+    fn check_link(&mut self) -> bool {
         let phy = self.r8(PHY_STATUS);
         let up = phy & PHY_LINK != 0;
-        if up != self.link {
+        let changed = up != self.link;
+        if changed {
             self.link = up;
             let speed = if phy & PHY_1000 != 0 {
                 1000
@@ -291,6 +295,7 @@ impl Nic {
                 println!("r8169: link down");
             }
         }
+        changed
     }
 }
 
@@ -327,7 +332,9 @@ fn main() -> i32 {
         if msg.label == NOTIFICATION {
             let _ = ipc::notify_after(events, POLL, POLL_MS);
             nic.w16(ISR, 0xffff);
-            nic.check_link();
+            if nic.check_link() {
+                let _ = ipc::notify_signal(NETD_EVENTS, net::NIC_LINK_EVENT);
+            }
             if nic.has_frame() {
                 let _ = ipc::notify_signal(NETD_EVENTS, 1);
             }
@@ -354,12 +361,20 @@ fn main() -> i32 {
                 Some(buf) => Ok(nic.take_frame(buf) as u64),
                 None => Err(EINVAL),
             },
+            net::NIC_ALL_FRAMES => {
+                let all = if msg.data[0] != 0 { RCR_ALL } else { 0 };
+                nic.w32(RCR, RCR_DMA | RCR_ACCEPT | all);
+                Ok(0)
+            }
             _ => Err(EINVAL),
         };
         let mut reply = Message::new(0);
         match result {
             Ok(v) => reply.data[0] = v,
             Err(e) => reply.label = e as u64,
+        }
+        if msg.label == net::NIC_INFO {
+            reply.data[1] = net::LINK_KNOWN | if nic.link { net::LINK_UP } else { 0 };
         }
         let _ = ipc::reply(token, &reply);
     }

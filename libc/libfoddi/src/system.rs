@@ -156,6 +156,58 @@ pub fn power_button(control: Handle, notification: Handle, bits: u64) -> Result<
     if r < 0 { Err(r) } else { Ok(r == 1) }
 }
 
+/// Ids of the firmware's boot variables besides `Boot####` (0 to 0xffff).
+pub const FIRMWARE_BOOT_ORDER: u64 = 0x1_0000;
+pub const FIRMWARE_BOOT_CURRENT: u64 = 0x1_0001;
+/// Longest value of a boot variable.
+pub const FIRMWARE_MAX: usize = 4096;
+
+/// A boot variable's value, with room for its length in front, as the
+/// system calls want it.
+#[repr(C)]
+pub struct FirmwareValue {
+    len: u64,
+    bytes: [u8; FIRMWARE_MAX],
+}
+
+impl FirmwareValue {
+    pub const EMPTY: FirmwareValue = FirmwareValue { len: 0, bytes: [0; FIRMWARE_MAX] };
+
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes[..self.len as usize]
+    }
+
+    /// Copies `value` in; false if it is too long.
+    pub fn set(&mut self, value: &[u8]) -> bool {
+        let fits = value.len() <= FIRMWARE_MAX;
+        if fits {
+            self.bytes[..value.len()].copy_from_slice(value);
+            self.len = value.len() as u64;
+        }
+        fits
+    }
+}
+
+/// Reads a boot variable of the UEFI firmware (ADR-0098). `ENODEV` on a
+/// machine started by a BIOS, `ENOSYS` when the firmware's services cannot
+/// be used, `ENOENT` when the variable does not exist.
+pub fn firmware_get(control: Handle, id: u64, value: &mut FirmwareValue) -> Result<(), i64> {
+    let r = syscall3(FIRMWARE_GET, control as u64, id, value as *mut FirmwareValue as u64);
+    if r < 0 {
+        value.len = 0;
+        return Err(r);
+    }
+    Ok(())
+}
+
+/// Writes a boot variable; an empty value deletes a `Boot####` entry. The
+/// kernel only lets FoddiOS's own entries change, and only takes a boot
+/// order that keeps every other system's (`EPERM` otherwise).
+pub fn firmware_set(control: Handle, id: u64, value: &FirmwareValue) -> Result<(), i64> {
+    let r = syscall3(FIRMWARE_SET, control as u64, id, value as *const FirmwareValue as u64);
+    if r < 0 { Err(r) } else { Ok(()) }
+}
+
 /// Size of the kernel's log ring: older bytes are gone.
 pub const LOG_RING_SIZE: u64 = 64 * 1024;
 

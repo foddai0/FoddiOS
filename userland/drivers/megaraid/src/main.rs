@@ -484,6 +484,10 @@ fn main() -> i32 {
                     DiskInfo::new(d.sectors, mega.count, &d.model).encode(&mut reply);
                     Ok(d.sectors)
                 }
+                // The firmware answers for its virtual disks' caches: it
+                // writes through unless the controller's own memory is
+                // backed by a battery.
+                fs::BLK_FLUSH => Ok(0),
                 fs::BLK_STATS => {
                     stats[current].encode(&mut reply);
                     Ok(reply.data[0])

@@ -2,7 +2,10 @@
 """Helper servers for the network boot test, reached by the guest through
 QEMU user networking at 10.0.2.2 (the host's loopback):
 
-- DNS on UDP 127.0.0.1:5353: answers every A query with 10.0.2.2.
+- DNS on UDP 127.0.0.1:5353: answers every A query with 10.0.2.2, and the
+  mDNS question for the pretend camera's name (A5).
+- SSDP on UDP 127.0.0.1:1900: the pretend camera's UPnP answer; its
+  description is /foddicam.xml on 8080.
 - HTTP on TCP 127.0.0.1:8080: serves a short page.
 - Bulk TCP on 127.0.0.1:8098 (backlog NET2): "GET n" sends n bytes of a
   pattern with a period of 1 MiB; "PUT n" reads n bytes, checks them
@@ -48,6 +51,10 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
 - NTP on UDP 127.0.0.1:10123: a stand-in time server (SNTPv4, stratum
   2) whose clock runs 300 seconds ahead of the host's, so the boot test
   sees the time service move the clock by +300 s (ADR-0045).
+- HTTPS on TCP 127.0.0.1:8455: stand-ins for Dropbox, Google Drive and
+  OneDrive (ADR-0058), one path each (/dropbox, /gdrive, /onedrive): the
+  sign-in, the access tokens (random, each good for 40 requests) and the
+  few calls that backupd makes.
 - HTTPS on TCP 127.0.0.1:8453 and 8454: stand-in backup destinations for
   the network boot test (ADR-0058): a WebDAV server (Basic auth) and an
   S3-compatible bucket (path-style, every request's AWS Signature Version
@@ -55,6 +62,11 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   digits that the Makefile makes for each run and also puts on the test
   disk; nothing is kept after the helper stops. Both refuse an upload that
   holds the test files' plain text.
+- IMAP with TLS on TCP 127.0.0.1:8458 and mail submission with STARTTLS on
+  8587: stand-in mail services for the Mail app (tools/mail_standin.py).
+- HTTPS on TCP 127.0.0.1:8457: stand-in calendar services for the Calendar
+  app: CalDAV, a published calendar and Microsoft Graph
+  (tools/calendar_standin.py).
 - Firewall probes: twice a second, a UDP datagram to 127.0.0.1:15077 and
   TCP connection attempts to 127.0.0.1:15022 and 15023. The network boot
   test forwards those ports into the guest (QEMU_HOSTFWD in
@@ -82,6 +94,8 @@ import hashlib
 import hmac
 import urllib.parse
 
+import mail_standin
+
 PAGE = b"Hello from the host!\nCiao dall'host!\n"
 
 
@@ -99,8 +113,25 @@ def dns_server():
             end += query[end] + 1
         question = query[12:end + 5]
         header = query[:2] + struct.pack(">HHHHH", 0x8180, 1, 1, 0, 0)
+        if question[-4:-2] == b"\x00\x0c":
+            # The Security Center asks the pretend camera for its name.
+            name = b"\x08foddicam\x05local\x00"
+            answer = b"\xc0\x0c" + struct.pack(">HHIH", 12, 1, 10, len(name)) + name
+            s.sendto(header + question + answer, addr)
+            continue
         answer = b"\xc0\x0c" + struct.pack(">HHIH", 1, 1, 60, 4) + bytes([10, 0, 2, 2])
         s.sendto(header + question + answer, addr)
+
+
+def ssdp_server():
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    s.bind(("127.0.0.1", 1900))
+    while True:
+        query, addr = s.recvfrom(512)
+        if query.startswith(b"M-SEARCH * HTTP/1.1\r\n") and b"\r\nHOST: 10.0.2.2:1900\r\n" in query:
+            s.sendto(b"HTTP/1.1 200 OK\r\nST: upnp:rootdevice\r\n"
+                     b"LOCATION: http://10.0.2.2:8080/foddicam.xml\r\n\r\n", addr)
 
 
 # Deterministic content for "/big": line N is "line N" padded to 50 bytes.
@@ -202,19 +233,27 @@ def kev_catalog():
 
 def nvd_answer(path):
     """A stand-in for the NVD CVE API 2.0 keyword search (A4, ADR-0035):
-    two records for the pretend camera's maker, none for anything else."""
+    two records for the pretend camera's maker, none for anything else. The
+    camera says its version (1.4): one record covers it."""
     import urllib.parse
     query = urllib.parse.parse_qs(path.partition("?")[2])
     vulns = []
-    if query.get("keywordSearch") == ["FoddiCam"] and query.get("resultsPerPage") == ["20"]:
+
+    def cpe(before):
+        return [{"nodes": [{"operator": "OR", "negate": False, "cpeMatch": [
+            {"vulnerable": True, "criteria": "cpe:2.3:o:foddi:foddicam:*:*:*:*:*:*:*:*",
+             "versionEndExcluding": before}]}]}]
+    if query.get("keywordSearch") == ["FoddiCam"] and query.get("resultsPerPage") == ["200"]:
         vulns = [
             {"cve": {"id": "CVE-2099-0003", "vulnStatus": "Analyzed",
                      "descriptions": [{"lang": "en", "value": "A minor flaw in the FoddiCam web page."}],
-                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 4.3, "baseSeverity": "MEDIUM"}}]}}},
+                     "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 4.3, "baseSeverity": "MEDIUM"}}]},
+                     "configurations": cpe("1.0")}},
             {"cve": {"id": "CVE-2099-0002", "vulnStatus": "Analyzed",
                      "descriptions": [{"lang": "es", "value": "Clave fija."},
                                       {"lang": "en", "value": "FoddiCam firmware before 2.0 ships a fixed Telnet password."}],
                      "metrics": {"cvssMetricV31": [{"cvssData": {"baseScore": 9.8, "baseSeverity": "CRITICAL"}}]},
+                     "configurations": cpe("2.0"),
                      "references": [{"url": "https://example.com/{advisory}"}]}},
         ]
     return json.dumps({"resultsPerPage": len(vulns), "startIndex": 0, "totalResults": len(vulns),
@@ -252,6 +291,10 @@ WEB = {
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
         + b"<p id=fine>Fine.</p>"),
 }
+WEB["/foddicam.xml"] = ("text/xml", b"""<?xml version="1.0"?>
+<root xmlns="urn:schemas-upnp-org:device-1-0"><device>
+<friendlyName>Telecamera &amp; citofono</friendlyName>
+<manufacturer>FoddiCam</manufacturer><modelName>Porta 2</modelName></device></root>""")
 WEB["/feeds/kev.json"] = ("application/json", kev_catalog())
 
 
@@ -560,25 +603,59 @@ def start_usage(request, k):
 
 
 # What FoddiOS must send for each kind of work (ADR-0064): the assistant
-# on Claude Opus 5.5 with the prompt cache, the storage optimization on
-# Claude Sonnet 5.5 at low effort with the cache, a diagnosis on Claude
+# on Claude Opus 5.6 with the prompt cache, the storage optimization on
+# Claude Sonnet 5.6 at low effort with the cache, a diagnosis on Claude
 # Haiku 5.5 at low effort, with a small answer limit, without the cache
 # and without the fallbacks field.
+# How the system prompt of the Mail app's questions starts.
+MAIL_PROMPT = "You read one e-mail for the Mail app"
+
+
 def bad_request(request, tools):
     model, system = request["model"], request.get("system")
     cached = (request.get("cache_control") == {"type": "ephemeral"} and isinstance(system, list)
               and system[-1].get("cache_control") == {"type": "ephemeral"})
     effort = request.get("output_config", {}).get("effort")
-    if "diagnosis service" in str(system):
+    if "diagnosis service" in str(system) or "automatic repairs of FoddiOS" in str(system):
         ok = (model == "claude-haiku-5-5" and effort == "low" and "fallbacks" not in request
               and "cache_control" not in request and isinstance(system, str)
               and request.get("max_tokens", 0) <= 2048)
         return None if ok else "diagnosis: wrong model or settings"
+    if MAIL_PROMPT in str(system):
+        ok = (model == "claude-haiku-5-5" and effort == "low" and "fallbacks" not in request and not tools
+              and "cache_control" not in request and isinstance(system, str)
+              and request.get("max_tokens", 0) <= 2048)
+        return None if ok else "mail: wrong model or settings"
     if "trim_volume" in tools:
-        ok = model == "claude-sonnet-5-5" and effort == "low" and cached and request.get("fallbacks") == "default"
+        ok = model == "claude-sonnet-5-6" and effort == "low" and cached and request.get("fallbacks") == "default"
         return None if ok else "optimization: wrong model or settings"
-    ok = model == "claude-opus-5-5" and cached and request.get("fallbacks") == "default"
+    ok = model == "claude-opus-5-6" and cached and request.get("fallbacks") == "default"
     return None if ok else "chat: wrong model or settings"
+
+
+BATCHES = "/v1/messages/batches"
+batches = {}
+REVIEW_TEXT = "Review (stand-in): the computer looks safe. Il computer sembra al sicuro."
+
+
+def bad_review(request):
+    """What is wrong with the batch of the weekly security review: one
+    request on Claude Sonnet 5.6, neither streamed nor with fallbacks, and
+    without the user's name, whole MAC addresses or the network map."""
+    entries = request.get("requests") or []
+    if len(entries) != 1 or not entries[0].get("custom_id"):
+        return "batch: one request expected"
+    params = entries[0].get("params", {})
+    if (params.get("model") != "claude-sonnet-5-6" or "stream" in params or "fallbacks" in params
+            or "tools" in params or "security reviewer" not in str(params.get("system"))):
+        return "review: wrong model or settings"
+    question = str(params["messages"][0]["content"])
+    if len(params["messages"]) != 1 or "FoddiOS security report" not in question \
+            or "FoddiOS health report" not in question or "Recent warnings and errors" not in question:
+        return "review: incomplete question"
+    if "network map" in question or "Valerio" in question or re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question):
+        return "review: personal data in the question"
+    return None
 
 
 class ClaudeHandler(http.server.BaseHTTPRequestHandler):
@@ -607,7 +684,57 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if not self.authorized():
             return
-        self.reply_json(200, {"data": [{"type": "model", "id": "claude-opus-5-5"}], "has_more": False})
+        if self.path.startswith(BATCHES + "/"):
+            return self.batch_get(self.path[len(BATCHES) + 1:])
+        self.reply_json(200, {"data": [{"type": "model", "id": "claude-opus-5-6"}], "has_more": False})
+
+    def refuse(self, status, message):
+        self.reply_json(status, {"type": "error", "error": {"type": "invalid_request_error", "message": message}})
+
+    # The Message Batches API, for the weekly security review (ADR-0064):
+    # a batch is still in progress the first time it is asked after, then
+    # it has ended; it can be deleted only after that.
+    def batch_create(self, request):
+        why = bad_review(request)
+        if why:
+            return self.refuse(400, why)
+        bid = f"msgbatch_test{len(batches) + 1}"
+        batches[bid] = {"asked": 0}
+        self.reply_json(200, {"id": bid, "type": "message_batch", "processing_status": "in_progress",
+                              "results_url": None})
+
+    def batch_get(self, rest):
+        bid, _, what = rest.partition("/")
+        batch = batches.get(bid)
+        if batch is None:
+            return self.reply_json(404, {"type": "error", "error": {"type": "not_found_error", "message": "no such batch"}})
+        if what == "results":
+            message = {"id": "msg_batch", "type": "message", "role": "assistant", "model": "claude-sonnet-5-6",
+                       "content": [{"type": "thinking", "thinking": "", "signature": "s"},
+                                   {"type": "text", "text": REVIEW_TEXT}],
+                       "stop_reason": "end_turn", "usage": {"input_tokens": 900, "output_tokens": 100}}
+            line = {"custom_id": "foddios", "result": {"type": "succeeded", "message": message}}
+            body = (json.dumps(line) + "\n").encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-jsonl")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+            return
+        batch["asked"] += 1
+        self.reply_json(200, {"id": bid, "type": "message_batch",
+                              "processing_status": "ended" if batch["asked"] > 1 else "in_progress"})
+
+    def do_DELETE(self):
+        if not self.authorized():
+            return
+        bid = self.path[len(BATCHES) + 1:]
+        if self.path.startswith(BATCHES + "/") and batches.get(bid, {}).get("asked", 0) > 1:
+            del batches[bid]
+            return self.reply_json(200, {"id": bid, "type": "message_batch_deleted"})
+        self.refuse(400, "this batch cannot be deleted")
 
     def event(self, obj):
         data = f"event: {obj['type']}\ndata: {json.dumps(obj)}\n\n".encode()
@@ -629,17 +756,49 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return refuse(400, "the Claude key was sent to another service")
         messages = request.get("messages") or []
         if (request.get("model") != "second-model" or request.get("stream") is not True
-                or request.get("stream_options") != {"include_usage": True}
-                or request.get("max_tokens") != 2048 or len(messages) != 2
+                or request.get("stream_options") != {"include_usage": True} or len(messages) < 2
                 or messages[0].get("role") != "system" or messages[1].get("role") != "user"):
             return refuse(400, "bad chat completions request")
-        question = messages[1]["content"]
+        system, calls = messages[0]["content"], None
+        question = [m["content"] for m in messages if m.get("role") == "user"][-1]
+        if "appunti che restano qui" in json.dumps(messages):
+            return refuse(400, "a file for the local model was sent to a service")
+        tools = [t["function"]["name"] for t in request.get("tools", []) if t.get("type") == "function"]
+        if "diagnosis service" not in system:
+            # The assistant or the optimization (ADR-0064), with its tools.
+            # The first round calls one of them, the second one reports
+            # its result.
+            if "Claude" in system or "You are the AI assistant" not in system:
+                return refuse(400, "the prompt is not for another service's assistant")
+            optimize = "trim_volume" in tools
+            if (optimize and "disk" not in question.lower()) or (not optimize and "list_folder" not in tools):
+                return refuse(400, "bad tools")
+            if request.get("max_tokens") != 8192:
+                return refuse(400, "bad token limit")
+            name, args = ("trim_volume", '{"volume":0}') if optimize else ("list_folder", '{"path":""}')
+            if "riassumi" in question:
+                name, args = "ask_local_model", '{"instructions":"Riassumi in una riga.","path":"docs/nota.txt"}'
+            call = {"id": "call_1", "type": "function", "function": {"name": name, "arguments": args}}
+            last = messages[-1]
+            if last["role"] == "tool":
+                sent = messages[-2]
+                if last.get("tool_call_id") != "call_1" or sent.get("tool_calls") != [call] \
+                        or sent.get("content") != "Un momento. ":
+                    return refuse(400, "the tool call was not sent back as it came")
+                answer = "Fatto dal secondo agente: " + str(last["content"])[:200]
+            else:
+                answer, calls = "Un momento. ", call
+        elif request.get("max_tokens") != 2048 or len(messages) != 2 or tools:
+            return refuse(400, "bad chat completions request")
+        else:
+            answer = None
         ok = ("diagnosis service" in messages[0]["content"]
               and "Incident found by the health monitor" in question
               and "FoddiOS health report" in question and "Recent warnings and errors" in question
               and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
-        answer = ("Diagnosis (second stand-in): a leak; ending the program was right."
-                  if ok else "Diagnosis request malformed.")
+        if answer is None:
+            answer = ("Diagnosis (second stand-in): a leak; ending the program was right."
+                      if ok else "Diagnosis request malformed.")
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Transfer-Encoding", "chunked")
@@ -655,7 +814,14 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
         chunk(piece({"role": "assistant", "content": ""}))
         for i in range(0, len(answer), 12):
             chunk(piece({"content": answer[i:i + 12]}))
-        chunk(piece({}, "stop"))
+        if calls:
+            # The call comes in pieces, like the text.
+            f = calls["function"]
+            chunk(piece({"tool_calls": [{"index": 0, "id": calls["id"], "type": "function",
+                                         "function": {"name": f["name"], "arguments": ""}}]}))
+            for i in range(0, len(f["arguments"]), 4):
+                chunk(piece({"tool_calls": [{"index": 0, "function": {"arguments": f["arguments"][i:i + 4]}}]}))
+        chunk(piece({}, "tool_calls" if calls else "stop"))
         chunk({"id": "chatcmpl-test", "object": "chat.completion.chunk", "model": "second-model", "choices": [],
                "usage": {"prompt_tokens": 210, "completion_tokens": 25, "total_tokens": 235,
                          "prompt_tokens_details": {"cached_tokens": 0}}})
@@ -670,6 +836,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return self.chat_completions(request)
         if not self.authorized():
             return
+        if self.path == BATCHES:
+            return self.batch_create(request)
         if not request.get("stream") or not request.get("model") or not request.get("messages"):
             self.reply_json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": "bad request"}})
             return
@@ -716,6 +884,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             index = 2
         answer = (f"Ciao! Questa è la risposta di prova al messaggio {turns}: \"{question}\". "
                   "Le risposte arrivano a pezzi, come dal vero Claude.")
+        if MAIL_PROMPT in str(request.get("system", "")):
+            answer = mail_standin.event_answer(request, question)
         if "diagnosis service" in str(request.get("system", "")):
             # A3 diagnosis (ADR-0034): one question, no tools, with the
             # incident, the health report and the journal's warnings.
@@ -724,6 +894,13 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                   and not re.search(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", question))
             answer = ("Diagnosis (stand-in): the program kept taking memory without giving it back, "
                       "a leak; ending it was right." if ok else "Diagnosis request malformed.")
+        if "automatic repairs of FoddiOS" in str(request.get("system", "")):
+            # ADR-0061 step 5b: the kind of problem and what was done; no
+            # process number, path or file name.
+            ok = (turns == 1 and not tools and question.startswith("Problem: ")
+                  and "What FoddiOS did: " in question and "Write the sentence in English." in question
+                  and not re.search(r"pid|/|\.com|\.exe", question))
+            answer = "Explanation (stand-in): the computer has room again." if ok else "Explanation request malformed."
         self.event({"type": "content_block_start", "index": index, "content_block": {"type": "text", "text": ""}})
         for i in range(0, len(answer), 12):
             self.event({"type": "content_block_delta", "index": index,
@@ -896,10 +1073,15 @@ class FirmwareHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(bytes(data))
 
 
-def https_server(port, kind, handler=Handler):
+def server_context(kind):
     ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
     ctx.minimum_version = ssl.TLSVersion.TLSv1_3
     ctx.load_cert_chain(os.path.join(CERTS, f"chain-{kind}.pem"), os.path.join(CERTS, f"server-{kind}.key"))
+    return ctx
+
+
+def https_server(port, kind, handler=Handler):
+    ctx = server_context(kind)
     server = http.server.ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.socket = ctx.wrap_socket(server.socket, server_side=True)
     server.serve_forever()
@@ -998,7 +1180,7 @@ def old_camera():
         conn, _ = srv.accept()
         try:
             # IAC DO TERMINAL-TYPE, then the login prompt.
-            conn.sendall(b"\xff\xfd\x18FoddiCam login: ")
+            conn.sendall(b"\xff\xfd\x18FoddiCam 1.4 login: ")
             conn.settimeout(3)
             conn.recv(64)
         except OSError:
@@ -1243,8 +1425,224 @@ class S3Handler(http.server.BaseHTTPRequestHandler):
     do_GET = do_PUT = do_DELETE = handle_any
 
 
+class CloudHandler(http.server.BaseHTTPRequestHandler):
+    """Dropbox, Google Drive and OneDrive in memory. Files are kept as
+    provider -> {id or path: (name, folder, data)}."""
+    lock = threading.RLock()
+    files = {"dropbox": {}, "gdrive": {}, "onedrive": {}}
+    folders = {}      # Google Drive: folder name -> id
+    uploads = {}      # Google Drive: session -> (file id or None, name, folder)
+    downloads = {}    # OneDrive: one-time address -> data
+    devices = {}      # device code -> [provider, polls]
+    refresh = {}      # refresh token -> provider
+    access = {}       # access token -> [provider, requests left]
+    slowed = set()    # providers that have answered 429 once
+
+    def log_message(self, *args):
+        pass
+
+    def reply(self, status, body=b"", headers=()):
+        if isinstance(body, dict):
+            body = json.dumps(body).encode()
+        self.send_response(status)
+        for k, v in headers:
+            self.send_header(k, v)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def content(self, data):
+        rng = self.headers.get("Range")
+        if rng:
+            a, b = rng.removeprefix("bytes=").split("-")
+            if int(a) >= len(data):
+                return self.reply(416)
+            return self.reply(206, data[int(a):int(b) + 1])
+        self.reply(200, data)
+
+    def handle_any(self):
+        n = int(self.headers.get("Content-Length", "0") or 0)
+        data = self.rfile.read(n) if n else b""
+        path, _, query = self.path.partition("?")
+        provider, _, path = urllib.parse.unquote(path).lstrip("/").partition("/")
+        query = dict(urllib.parse.parse_qsl(query))
+        if any(m in data for m in PLAIN_MARKERS):
+            return self.reply(400, {"error": "plain text in an upload"})
+        with self.lock:
+            if path in ("start", "token"):
+                form = dict(urllib.parse.parse_qsl(data.decode()))
+                if form.get("client_id") != "stand-in":
+                    return self.reply(401, {"error": "invalid_client"})
+                return self.start(provider) if path == "start" else self.token(provider, form)
+            if path == "revoke" and provider == "gdrive":
+                token = dict(urllib.parse.parse_qsl(data.decode())).get("token")
+                if self.refresh.pop(token, None) != provider:
+                    return self.reply(400, {"error": "invalid_token"})
+                return self.reply(200, {})
+            if path.startswith(("up/", "dl/")):
+                # These addresses stand for the sign-in: no token may come.
+                if "Authorization" in self.headers:
+                    return self.reply(400, {"error": "a token was sent to a one-time address"})
+                if path.startswith("dl/"):
+                    found = self.downloads.pop(path[3:], None)
+                    return self.reply(401) if found is None else self.content(found)
+                return self.google_upload(path[3:], data)
+            grant = self.access.get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+            if grant is None or grant[0] != provider or grant[1] == 0:
+                return self.reply(401, {"error": {"code": "InvalidAuthenticationToken"}})
+            grant[1] -= 1
+            if path == "revoke" and provider == "dropbox":
+                # An access token takes its refresh token with it; the
+                # stand-in has one Dropbox account.
+                del self.access[self.headers["Authorization"].removeprefix("Bearer ")]
+                for t in [t for t, p in self.refresh.items() if p == provider]:
+                    del self.refresh[t]
+                return self.reply(200, {})
+            if provider not in self.slowed and self.command in ("PUT", "POST"):
+                self.slowed.add(provider)
+                return self.reply(429, {}, [("Retry-After", "1")])
+            getattr(self, provider)(path, query, data)
+
+    def start(self, provider):
+        code = secrets.token_urlsafe(32)
+        self.devices[code] = [provider, 0]
+        uri = "verification_url" if provider == "gdrive" else "verification_uri"
+        self.reply(200, {"device_code": code, "user_code": "WXYZ-1234", "expires_in": 900,
+                         "interval": 1, uri: f"https://foddios.test/{provider}/device"})
+
+    def token(self, provider, form):
+        grant = form.get("grant_type")
+        if grant == "refresh_token":
+            if self.refresh.get(form.get("refresh_token")) != provider:
+                return self.reply(400, {"error": "invalid_grant"})
+        elif grant == "authorization_code":
+            # The code is "ok-" and the start of the PKCE challenge, which
+            # the user would get from the page.
+            digest = hashlib.sha256(form.get("code_verifier", "").encode()).digest()
+            challenge = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+            if form.get("code") != "ok-" + challenge[:12]:
+                return self.reply(400, {"error": "invalid_grant"})
+        else:
+            device = self.devices.get(form.get("device_code"))
+            if device is None or device[0] != provider:
+                return self.reply(400, {"error": "expired_token"})
+            device[1] += 1
+            if device[1] < 3:
+                # The user "approves" between the second and the third poll.
+                return self.reply(428 if provider == "gdrive" else 400, {"error": "authorization_pending"})
+        access = secrets.token_urlsafe(1500 if provider == "onedrive" else 60)
+        self.access[access] = [provider, 40]
+        body = {"access_token": access, "token_type": "Bearer", "expires_in": 3600}
+        if grant != "refresh_token" or provider == "onedrive":
+            refresh = secrets.token_urlsafe(48)
+            self.refresh[refresh] = provider
+            body["refresh_token"] = refresh
+        if provider == "gdrive":
+            body["scope"] = "https://www.googleapis.com/auth/drive.file"
+        self.reply(200, body)
+
+    def dropbox(self, path, query, data):
+        files = self.files["dropbox"]
+        missing = {"error_summary": "path/not_found/..", "error": {".tag": "path"}}
+        arg = json.loads(self.headers.get("Dropbox-API-Arg") or data or b"{}")
+        where = arg.get("path", "").lower()
+        if path == "content/files/upload":
+            files[where] = data
+            return self.reply(200, {"path_lower": where})
+        if path == "content/files/download":
+            return self.content(files[where]) if where in files else self.reply(409, missing)
+        if path == "api/files/delete_v2":
+            return self.reply(200, {}) if files.pop(where, None) is not None else self.reply(409, missing)
+        if path in ("api/files/list_folder", "api/files/list_folder/continue"):
+            if path.endswith("continue"):
+                where, _, at = arg["cursor"].rpartition("#")
+            else:
+                at = 0
+            found = sorted(f for f in files if f.startswith(where + "/"))
+            if not found:
+                return self.reply(409, missing)
+            end = int(at) + 5
+            return self.reply(200, {
+                "entries": [{".tag": "folder", "path_lower": where}]
+                + [{".tag": "file", "path_lower": f} for f in found[int(at):end]],
+                "cursor": f"{where}#{end}", "has_more": end < len(found)})
+        self.reply(400, {"error": "unknown call"})
+
+    def gdrive(self, path, query, data):
+        files = self.files["gdrive"]
+        if path == "api/files" and self.command == "GET":
+            m = re.fullmatch(r"name='([^']+)' and mimeType='application/vnd.google-apps.folder' and trashed=false", query["q"])
+            if m:
+                return self.reply(200, {"files": [{"id": i} for n, i in self.folders.items() if n == m.group(1)]})
+            m = re.fullmatch(r"'([^']+)' in parents and trashed=false", query["q"])
+            found = sorted(i for i, f in files.items() if m and f[1] == m.group(1))
+            at = int(query.get("pageToken", "0"))
+            body = {"files": [{"id": i, "name": files[i][0]} for i in found[at:at + 5]]}
+            if at + 5 < len(found):
+                body["nextPageToken"] = str(at + 5)
+            return self.reply(200, body)
+        if path == "api/files" and self.command == "POST":
+            folder = secrets.token_urlsafe(20)
+            self.folders[json.loads(data)["name"]] = folder
+            return self.reply(200, {"id": folder})
+        if path.startswith("content/files") and query.get("uploadType") == "resumable":
+            up, meta = secrets.token_urlsafe(20), json.loads(data)
+            if self.command == "PATCH":
+                self.uploads[up] = (path.rsplit("/", 1)[1], None, None)
+            else:
+                self.uploads[up] = (None, meta["name"], meta["parents"][0])
+            return self.reply(200, b"", [("Location", f"https://foddios.test:8455/gdrive/up/{up}")])
+        file = path.removeprefix("api/files/")
+        if file not in files:
+            return self.reply(404, {"error": {"errors": [{"reason": "notFound"}]}})
+        if self.command == "DELETE":
+            del files[file]
+            return self.reply(204)
+        self.content(files[file][2])
+
+    def google_upload(self, up, data):
+        file, name, folder = self.uploads.pop(up)
+        if file is None:
+            file = secrets.token_urlsafe(20)
+        else:
+            name, folder, _ = self.files["gdrive"][file]
+        self.files["gdrive"][file] = (name, folder, data)
+        self.reply(200, {"id": file})
+
+    def onedrive(self, path, query, data):
+        files = self.files["onedrive"]
+        missing = {"error": {"code": "itemNotFound"}}
+        m = re.fullmatch(r"api:/([^/:]+)(?:/([^/:]+))?(:/children|:/content)?", path)
+        if not m:
+            return self.reply(400, {"error": {"code": "invalidRequest"}})
+        folder, name, what = m.groups()
+        if what == ":/children":
+            found = sorted(n for f, n in files if f == folder)
+            if not found:
+                return self.reply(404, missing)
+            at = int(query.get("$skiptoken", "0"))
+            body = {"value": [{"name": n} for n in found[at:at + 5]]}
+            if at + 5 < len(found):
+                body["@odata.nextLink"] = f"https://foddios.test:8455{self.path.partition('?')[0]}?$skiptoken={at + 5}"
+            return self.reply(200, body)
+        if self.command == "PUT":
+            files[folder, name] = data
+            return self.reply(201, {"name": name})
+        if (folder, name) not in files:
+            return self.reply(404, missing)
+        if self.command == "DELETE":
+            del files[folder, name]
+            return self.reply(204)
+        once = secrets.token_urlsafe(20)
+        self.downloads[once] = files[folder, name]
+        self.reply(302, b"", [("Location", f"https://files.foddios.test:8455/onedrive/dl/{once}")])
+
+    do_GET = do_PUT = do_POST = do_PATCH = do_DELETE = handle_any
+
+
 threading.Thread(target=old_camera, daemon=True).start()
 threading.Thread(target=dns_server, daemon=True).start()
+threading.Thread(target=ssdp_server, daemon=True).start()
 threading.Thread(target=ntp_server, daemon=True).start()
 threading.Thread(target=firewall_probes, daemon=True).start()
 threading.Thread(target=port_scan, daemon=True).start()
@@ -1319,6 +1717,8 @@ threading.Thread(target=bulk_server, daemon=True).start()
 import io
 import secrets
 import tarfile
+
+from calendar_standin import CalendarHandler
 
 REGISTRY_TOKENS = {}
 
@@ -1465,6 +1865,9 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
 
 
 threading.Thread(target=https_server, args=(8456, "ec", RegistryHandler), daemon=True).start()
+threading.Thread(target=https_server, args=(8457, "ec", CalendarHandler), daemon=True).start()
+mail_standin.serve(server_context("ec"))
 threading.Thread(target=https_server, args=(8453, "ec", DavHandler), daemon=True).start()
 threading.Thread(target=https_server, args=(8454, "ec", S3Handler), daemon=True).start()
+threading.Thread(target=https_server, args=(8455, "ec", CloudHandler), daemon=True).start()
 http.server.ThreadingHTTPServer(("127.0.0.1", 8080), Handler).serve_forever()

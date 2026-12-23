@@ -118,6 +118,7 @@ pub fn serve(drivers: usize, readonly: bool) -> i32 {
                 | fs::BLK_HEALTH
                 | fs::BLK_IDENTIFY
                 | fs::BLK_TRIM
+                | fs::BLK_FLUSH
                 | fs::BLK_STATS => {
                     // Clients that did not attach (BLK_INFO only) see the
                     // first disk through the multiplexer's own capability.

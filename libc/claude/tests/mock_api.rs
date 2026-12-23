@@ -1,6 +1,7 @@
 //! Runs the client against the stand-in Claude API of
 //! `tools/nethelper.py` (port 8445) from the host.
 
+use foddi_claude::batch::{self, Outcome};
 use foddi_claude::{Answer, Event, Request, Stop, Turn, Usage, build_request, check_key};
 use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use std::io::{Read, Write};
@@ -169,4 +170,45 @@ fn ask_the_stand_in() {
     let u = answer.usage();
     assert_eq!((u.cache_write, u.cache_read, u.output), (0, 1200, 20));
     assert_eq!(final_text, "Fatto. Ultimo risultato: ok 4");
+
+    // A batch of one request, as the weekly security review sends it.
+    let request = Request {
+        model: foddi_claude::MODEL_BALANCED,
+        system: "You are the security reviewer of FoddiOS.",
+        max_tokens: 6000,
+        effort: Some("medium"),
+        web_search: false,
+        tools: "",
+        cache: false,
+    };
+    let (host, key) = ("foddios.test", "foddios-test-key-not-real");
+    let mut reply = vec![0u8; 8192];
+    let mut id = [0u8; batch::ID_MAX];
+    let mut create = |text: &str, reply: &mut [u8]| {
+        let turn = [Turn { from_user: true, text }];
+        let n = batch::build(&request, &turn, &mut body).unwrap();
+        batch::create(&mut connect(&mut bufs), host, key, &body[..n], &mut id, reply).unwrap()
+    };
+    let (status, n) = create("too little", &mut reply).unwrap_err();
+    assert_eq!((status, &reply[..n]), (400, &b"review: incomplete question"[..]));
+    let question = "FoddiOS security report\nFoddiOS health report\nRecent warnings and errors";
+    let n = create(question, &mut reply).unwrap();
+    let id = std::str::from_utf8(&id[..n]).unwrap();
+    assert!(batch::valid_id(id) && id.starts_with("msgbatch_"), "{id}");
+    for done in [false, true] {
+        let ended = batch::ended(&mut connect(&mut bufs), host, key, id, &mut reply).unwrap();
+        assert_eq!(ended, Ok(done));
+    }
+    let mut text = [0u8; 256];
+    let mut tls = connect(&mut bufs);
+    let outcome = batch::result(&mut tls, host, key, id, &mut reply, &mut text).unwrap().unwrap();
+    let usage = Usage { input: 900, cache_write: 0, cache_read: 0, output: 100 };
+    let Outcome::Answered { text: n, usage: used, whole: true } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(used, usage);
+    assert!(text[..n].starts_with(b"Review (stand-in)"));
+    assert_eq!(batch::delete(&mut connect(&mut bufs), host, key, id, &mut reply).unwrap(), 200);
+    let gone = batch::ended(&mut connect(&mut bufs), host, key, id, &mut reply).unwrap();
+    assert_eq!(gone.unwrap_err().0, 404);
 }

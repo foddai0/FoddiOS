@@ -11,6 +11,8 @@
 #![no_std]
 
 pub mod history;
+pub mod report;
+pub mod signs;
 
 use core::fmt;
 
@@ -121,6 +123,11 @@ pub enum Kind {
     /// A desktop program with no window shown for `hidden_ms` holds
     /// `memory` bytes.
     IdleMemory { memory: u64, hidden_ms: u64 },
+    /// A service was restarted three times in `over_ms`, or init gave up on
+    /// it (see [`signs`]).
+    RestartLoop { over_ms: u64, gave_up: bool },
+    /// No network link, or no address, for `for_ms`.
+    NetworkDown { no_link: bool, for_ms: u64 },
 }
 
 /// An incident starting or ending.
@@ -147,6 +154,8 @@ impl Incident {
             Kind::LowMemory { .. } => "low-memory",
             Kind::LowDisk { .. } => "low-disk",
             Kind::IdleMemory { .. } => "idle-memory",
+            Kind::RestartLoop { .. } => "restart-loop",
+            Kind::NetworkDown { .. } => "network-down",
         }
     }
 }
@@ -202,6 +211,23 @@ impl fmt::Display for Incident {
                 self.pid,
                 memory / MIB,
                 hidden_ms / 1000
+            ),
+            Kind::RestartLoop { over_ms, gave_up } => {
+                write!(f, "{state}: incident {over}restart-loop: {} ", self.name())?;
+                match (self.started, gave_up) {
+                    (false, _) => write!(f, "runs again"),
+                    (_, true) => write!(f, "failed too often and no longer runs"),
+                    _ => write!(f, "was restarted 3 times in {} s", over_ms / 1000),
+                }
+            }
+            Kind::NetworkDown { for_ms, .. } if !self.started => {
+                write!(f, "{state}: incident {over}network-down: back after {} s", for_ms / 1000)
+            }
+            Kind::NetworkDown { no_link, for_ms } => write!(
+                f,
+                "{state}: incident {over}network-down: no network {} for {} s",
+                if no_link { "link" } else { "address" },
+                for_ms / 1000
             ),
         }
     }
@@ -326,7 +352,8 @@ impl Monitor {
                 let rising = t.mem.windows(2).all(|w| w[1].1 >= w[0].1)
                     && t.mem.windows(2).filter(|w| w[1].1 > w[0].1).count() >= 2;
                 let kind = Kind::MemoryGrowth { from: first, to: last, over_ms: t1 - t0 };
-                if !t.growing && rising && last >= first + limits.grow_bytes {
+                let limit = limits.grow_bytes * grow_factor(name_str(&t.name));
+                if !t.growing && rising && last >= first + limit {
                     t.growing = true;
                     report(incident(t, kind, true));
                 } else if t.growing && t.mem[WINDOW - 2].1 > last {
@@ -515,6 +542,23 @@ mod tests {
     }
 
     #[test]
+    fn windows_on_two_screens_are_not_a_leak() {
+        let grow = |name, step| {
+            let mut m = Monitor::new(Limits::DEFAULT);
+            let mut all = Vec::new();
+            for k in 0..60u64 {
+                let mem = 20 * MIB + k * step;
+                all.extend(run(&mut m, k * 2000, 200 * MIB, None, &[Proc::new(2, name, mem, 0)]));
+            }
+            all.len()
+        };
+        let limit = Limits::DEFAULT.grow_bytes / (WINDOW as u64 - 1);
+        assert_eq!(grow("files", 2 * limit), 1);
+        assert_eq!(grow("display", 2 * limit), 0);
+        assert_eq!(grow("display", 5 * limit), 1);
+    }
+
+    #[test]
     fn small_or_uneven_growth_is_fine() {
         let mut m = Monitor::new(Limits::DEFAULT);
         let mut all = Vec::new();
@@ -606,20 +650,54 @@ pub const FAMILIES: [&str; 7] = [
     "exposed-service",
 ];
 
+/// Every family an incident can have: the ones with a repair, then the ones
+/// that are only reported. healthd names a diagnosis' family by its place here.
+pub const INCIDENTS: [&str; FAMILIES.len() + 2] = {
+    let mut all = [""; FAMILIES.len() + 2];
+    let mut i = 0;
+    while i < FAMILIES.len() {
+        all[i] = FAMILIES[i];
+        i += 1;
+    }
+    all[i] = "restart-loop";
+    all[i + 1] = "network-down";
+    all
+};
+
 /// The user's repair rules, one mode per family, and whether Claude is
 /// asked to explain incidents. Saved as lines `family=mode` and
-/// `diagnose=on|off` in `FoddiOS/repair-rules`.
+/// `diagnose=on|off` and `explain-fixes=on|off` in `FoddiOS/repair-rules`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Rules {
     pub modes: [Mode; FAMILIES.len()],
     /// Send each incident to Claude for a diagnosis (ADR-0034). Off by
     /// default: it sends system data to the API and uses the user's key.
     pub diagnose: bool,
+    /// Also send each automatic fix for a one-sentence explanation
+    /// (ADR-0061). The same switch turns it on, but it is saved apart:
+    /// who turned the switch on when it spoke only of incidents did not
+    /// agree to this.
+    pub explain: bool,
 }
 
 impl Rules {
     /// Everything asks first; no diagnosis.
-    pub const DEFAULT: Rules = Rules { modes: [Mode::Ask; FAMILIES.len()], diagnose: false };
+    pub const DEFAULT: Rules =
+        Rules { modes: [Mode::Ask; FAMILIES.len()], diagnose: false, explain: false };
+
+    /// The switch in Settings, as it stands now. Turning it on agrees to
+    /// both; a switch that was on already says nothing new.
+    pub fn switch_diagnosis(&mut self, on: bool) {
+        if on != self.diagnose {
+            self.diagnose = on;
+            self.explain = on;
+        }
+    }
+
+    /// Whether automatic fixes are sent to be explained.
+    pub fn explains(&self) -> bool {
+        self.diagnose && self.explain
+    }
 
     /// Reads the saved rules; unknown lines are ignored, missing families
     /// keep the default.
@@ -627,10 +705,15 @@ impl Rules {
         let mut r = Rules::DEFAULT;
         for line in text.lines() {
             let Some((family, mode)) = line.split_once('=') else { continue };
-            if family.trim() == "diagnose" {
+            let switch = match family.trim() {
+                "diagnose" => Some(&mut r.diagnose),
+                "explain-fixes" => Some(&mut r.explain),
+                _ => None,
+            };
+            if let Some(s) = switch {
                 match mode.trim() {
-                    "on" => r.diagnose = true,
-                    "off" => r.diagnose = false,
+                    "on" => *s = true,
+                    "off" => *s = false,
                     _ => {}
                 }
                 continue;
@@ -653,15 +736,24 @@ impl Rules {
         for (f, m) in FAMILIES.iter().zip(self.modes) {
             writeln!(out, "{f}={}", m.name())?;
         }
-        writeln!(out, "diagnose={}", if self.diagnose { "on" } else { "off" })
+        let on = |s| if s { "on" } else { "off" };
+        writeln!(out, "diagnose={}", on(self.diagnose))?;
+        writeln!(out, "explain-fixes={}", on(self.explain))
     }
+}
+
+/// The display server and the desktop hold the pictures of windows and of
+/// every screen: a few windows opened one after the other, or a second
+/// screen, are not a leak, so their limit for growth is higher.
+fn grow_factor(name: &str) -> u64 {
+    if name == "display" || name == "shell" { 4 } else { 1 }
 }
 
 /// System programs that are never ended automatically, whatever the rules
 /// say: ending them could take the desktop, the disk or the network with
 /// them. A repair for them is only proposed.
 pub fn protected(name: &str) -> bool {
-    const SYSTEM: [&str; 24] = [
+    const SYSTEM: [&str; 26] = [
         "init",
         "display",
         "ps2",
@@ -672,10 +764,12 @@ pub fn protected(name: &str) -> bool {
         "storaged",
         "mirror",
         "netd",
+        "wifid",
         "eventd",
         "healthd",
         "securityd",
         "claude-d",
+        "authd",
         "shell",
         "updated",
         "virtio-blk",
@@ -742,12 +836,21 @@ mod rule_tests {
         r.write(&mut s).unwrap();
         assert_eq!(
             s,
-            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\nsuspicious-file=ask\nexposed-service=ask\ndiagnose=off\n"
+            "memory-growth=auto\ncpu-hog=off\nlow-memory=ask\nlow-disk=ask\nidle-memory=ask\nsuspicious-file=ask\nexposed-service=ask\ndiagnose=off\nexplain-fixes=off\n"
         );
         assert_eq!(Rules::parse(&s), r);
         assert!(!r.diagnose);
         assert!(Rules::parse("diagnose = on\n").diagnose);
         assert!(!Rules::parse("diagnose=maybe\n").diagnose);
+        // Consent given before fixes were sent does not cover them.
+        let mut old = Rules::parse("diagnose=on\n");
+        assert!(old.diagnose && !old.explains());
+        old.switch_diagnosis(true);
+        assert!(!old.explains());
+        old.switch_diagnosis(false);
+        old.switch_diagnosis(true);
+        assert!(old.explains());
+        assert!(!Rules::parse("explain-fixes=on\n").explains());
     }
 
     #[test]

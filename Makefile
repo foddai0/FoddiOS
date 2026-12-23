@@ -8,11 +8,13 @@
 ISO       := build/foddios.iso
 KERNEL    := kernel/target/x86_64-unknown-none/release/kernel
 USER_BIN  := userland/target/x86_64-unknown-none/release
-USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models \
-                 virtio-blk ahci xhci initfs fat vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator remote-check remoted vms-check vmmd vms games
+USER_PROGRAMS := init display ps2 shell srvcon welcome about taskmgr disks settings files installer fault peek-kernel bad-syscall hog threads ipc-server ipc-client spin sys-check devmgr terminal llm-check llmd containersd models llmapi \
+                 virtio-blk ahci xhci initfs fat foddifs vfs fs-check disk-check backup-check virtio-net netd net-check gpu-check virtio-gpu claude-d claude winrun winobj webadmin smbd nfsd storaged optimd mirror vm-check vmm vm-guest updated timed authd backupd eventd healthd securityd leak e1000 hda audiod audio-check r8169 nvme megaraid nvgpu browser weather calculator calendar mail remote-check remoted vms-check vmmd vms games wifid wifi-sim wifi-check ntfs
 INITRD    := build/initrd.tar
 DISK      := build/disk.img
 USB_DISK  := build/usb.img
+NTFS_DISK := build/ntfs.img
+NTFS_STICK := build/ntfs-stick.img
 LIMINE    := build/limine
 OVMF      ?= /usr/share/ovmf/OVMF.fd
 IMAGE     := foddios-build
@@ -27,7 +29,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi libc/efiboot libc/ntfs
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -45,7 +47,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot llm-fixtures test-winapps
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs
 
 all: iso
 
@@ -76,6 +78,19 @@ llm-fixtures: $(LLM_FIXTURES)
 # RELEASE=1 builds the image people download (ADR-0050): init then starts
 # none of the boot checks, which write test files to the disk.
 RELEASE ?=
+
+# The apps' registrations with the cloud drives of Settings > Backup
+# (ADR-0058): public client ids, and the client secret Google gives to
+# installed apps. Never in the repository: set them in the environment or in
+# cloud-registrations.mk (ignored by git). A cloud without one is not
+# offered; forks register their own (docs/CLOUD-REGISTRATION.md).
+-include cloud-registrations.mk
+export BACKUP_OAUTH_DROPBOX_ID BACKUP_OAUTH_GOOGLE_ID BACKUP_OAUTH_GOOGLE_SECRET BACKUP_OAUTH_MICROSOFT_ID
+
+# The ids Calendar and Mail sign in to Microsoft accounts with, one each; they
+# are never committed (docs/MICROSOFT-REGISTRATION.md). An app built without
+# its id does not offer them.
+export CALENDAR_OAUTH_MICROSOFT_ID MAIL_OAUTH_MICROSOFT_ID
 
 userland: $(TEST_KEYS) $(NVGPU_TEST)
 	cd userland && $(if $(RELEASE),FODDIOS_RELEASE=1 ,env -u FODDIOS_RELEASE )cargo build --release
@@ -377,6 +392,7 @@ iso: kernel initrd limine
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/pftest.iso pftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/stacktest.iso stacktest
@@ -387,8 +403,11 @@ test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nettest.iso nettest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/net6test.iso net6test
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/healthtest.iso healthtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/agentstest.iso agentstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/readonlytest.iso readonlydisks
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/audiotest.iso audiotest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/soundtest.iso soundtest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/wifitest.iso wifitest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/winappstest.iso winappstest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/reboottest.iso reboottest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/nopittest.iso "selftest nopit"
@@ -414,6 +433,14 @@ run: iso $(DISK)
 run-uefi: iso $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -bios $(OVMF) -cdrom $(ISO) -boot d -serial stdio $(QEMU_DEVICE_ARGS)
 
+# The first-boot setup (M28, ADR-0096), as most tests go through it: in
+# Italian, with the US keyboard, the name Valerio, no password and Claude left
+# for later. The steps are in tools/qemu-keys.py.
+SETUP_NAME = setup:name
+SETUP_SKIP = setup:skip
+SETUP_KEYS = setup:name setup:live
+SETUP_DISK_KEYS = setup:name setup:skip
+
 # The boot test drives the desktop through the QEMU monitor (tools/qemu-keys.py):
 # pick Italian, type a name, open About from the taskbar, drag it by its title
 # bar, close it with the X at the right of its title bar, minimize the
@@ -422,18 +449,36 @@ run-uefi: iso $(DISK)
 # The Virtual machines app (V5), on the VM manager test's second boot
 # (vmmdtest, with hardware virtualization), opened through the Start
 # menu's search: a new machine, moved to the internal switch, given 128 MiB
-# and set to start with FoddiOS; then the screen of 'Test VM', which
-# started with FoddiOS and printed its progress on it.
-VMS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,184 press release until:vms:_created wait:1 \
-  move:-2000,-2000 move:722,347 press release until:internal_switch,_64 wait:0.5 \
-  move:-2000,-2000 move:740,399 press release until:128_MiB,_autostart_off wait:0.5 \
-  move:-2000,-2000 move:604,452 press release until:autostart_on wait:1 dump:build/screen-vms-$$fw.ppm \
-  move:-2000,-2000 move:300,290 press release wait:1 \
-  move:-2000,-2000 move:791,559 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
+# and set to start with FoddiOS. Then the machine 'Linux': started, its
+# screen opened, a command typed there that writes to the serial port (so
+# to the log), `reboot -f` (the guest's restart, its screen window going
+# on), Shut down (the ACPI power button), renamed with F2 to 'Linux-2',
+# started again and stopped by force through the confirmation. At the end
+# the screen of 'Test VM', which started with FoddiOS and printed its
+# progress on it.
+VMS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
+  until:welcome:_ready wait:2 app:vms until:vms:_ready wait:1 move:-2000,-2000 move:790,132 press release until:vms:_created wait:1 \
+  move:-2000,-2000 move:722,295 press release until:internal_switch,_64 wait:0.5 \
+  move:-2000,-2000 move:726,347 press release until:128_MiB,_1_processor wait:0.5 \
+  move:-2000,-2000 move:726,399 press release until:128_MiB,_2_processor wait:0.5 \
+  move:-2000,-2000 move:590,452 press release until:autostart_on wait:0.5 \
+  move:-2000,-2000 move:610,504 press release until:took_a_snapshot wait:1 dump:build/screen-vms-$$fw.ppm \
+  move:-2000,-2000 move:300,190 press release wait:1 \
+  move:-2000,-2000 move:478,611 press release until600:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:1 \
+  e c h o spc t y p e d spc shift-dot spc slash d e v slash t t y shift-s 0 ret until:typed \
+  r e b o o t spc minus f ret until:guest_asked_for_a_restart until600:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
+  move:-2000,-2000 move:939,81 press release until:vms:_closed_the_screen wait:1 \
+  move:-2000,-2000 move:478,611 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
+  f2 minus 2 ret until:vms:_renamed_to wait:1 \
+  move:-2000,-2000 move:478,611 press release until600:Linux_6.8.1_is_up wait:1 \
+  move:-2000,-2000 move:595,611 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
+  move:-2000,-2000 move:661,434 press release until:vms:_stopped wait:1 \
+  move:-2000,-2000 move:300,286 press release wait:1 \
+  move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
-  move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+  $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
   dump:build/screen-desktop-$$fw.ppm \
   move:-2000,-2000 move:415,117 press move:200,100 release wait:1 dump:build/screen-dragged-$$fw.ppm \
@@ -617,7 +662,7 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
-# in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the five disk
+# in Files is still there, and so is the firewall rule made in Settings. Then a Windows program from Files: go to System (below the six disk
 # folders in the navigation pane), select ask.exe and press Enter
 # (third row, after about and ahci), answer its two questions in its console window and close
 # the window with a key after it ends. Then a Windows GUI program: the file
@@ -642,14 +687,14 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # xnote32.exe ends with its Ctrl+Q shortcut (where it opens
 # depends on how many windows came before it).
 # Files lists the disk's top folders in its sidebar when it opens, so it
-# waits until shell.exe (which makes and removes C:\ShellTest and C:\Users
+# waits until shell.exe (which makes and removes C:\ShellTest
 # during the boot) and installcheck.exe (C:\Program Files, C:\ProgramData)
 # have ended; otherwise the System row moves down.
 PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:640,400 press release \
   until:shell:_sign-in_screen wait:1 dump:build/screen-signin-$$fw.ppm ret \
   until:shell:_desktop_ready wait:2 seen:winrun:_shell.exe_exited seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
   dump:build/screen-persist-$$fw.ppm \
-  move:-2000,-2000 move:150,417 press release until:files:_open_System wait:0.5 \
+  move:-2000,-2000 move:150,449 press release until:files:_open_System wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 ret until:console_window_open wait:1 \
   v a l e r i o ret until:Hello, wait:0.5 r o m a ret until:Press_an_arrow_key wait:0.5 down until:Key:_vk wait:0.5 \
   x until:Got:_x wait:0.5 ctrl-c until:handled_the_interrupt wait:0.5 f i n e ret until:waits_to_be_closed wait:1 \
@@ -714,9 +759,9 @@ MISSING_SCRIPT = wait:1 move:-2000,-2000 move:596,776 press release wait:1 \
 # Without a disk or a network card (VirtualBox's default hardware): the
 # services that wait for them answer "no device", so Claude and Files
 # still open; connecting Claude says there is no network card.
-BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+BARE_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:shell:_desktop_ready wait:2 ctrl-spc until:claude:_ready wait:1 x y z ret until:claude:_key_not_accepted wait:1 \
-  move:-2000,-2000 move:475,764 press release until:files:_ready wait:1 mon:system_powerdown
+  move:-2000,-2000 move:455,764 press release until:files:_ready wait:1 mon:system_powerdown
 
 # Games (ADR-0079): a chess move and the computer's reply, the same in
 # Italian draughts, then the drive: Enter starts it, the Up arrow held for
@@ -724,7 +769,7 @@ BARE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
 # down: the release is its own event), Escape pauses. Under BIOS the
 # keys come from the PS/2 keyboard, under UEFI from a USB one behind a
 # hub. The window's content starts at 140,44.
-GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+GAMES_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:shell:_desktop_ready wait:2 app:games until:games:_ready wait:2 dump:build/screen-games-$$fw.ppm \
   move:-2000,-2000 move:328,598 press release until:games:_chess wait:1 move:-2000,-2000 move:494,534 press release wait:0.5 \
   move:-2000,-2000 move:494,398 press release until:games:_chess_reply wait:1 dump:build/screen-games-chess-$$fw.ppm esc until:games:_home \
@@ -743,13 +788,13 @@ GAMES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # A passphrase made for each run (ten hex digits, typed key by key): the
 # repository it protects is a throwaway test image.
 BACKUP_TEST_KEYS := $(shell od -An -N5 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
-USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+USB_SCRIPT = until:backup-check:_done wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 seen:installcheck.exe_exited move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 \
-  move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
+  move:-2000,-2000 move:118,449 press release until:files:_open_Usb:/ wait:1 dump:build/screen-usb-$$fw.ppm \
   mon:device_del+usbstick until:usb-storage:_disk_removed until:storaged:_USB_disk_removed wait:1 \
-  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,449 press release wait:1 \
   mon:device_add+usb-storage,bus=xhci.0,drive=stick,id=usbstick until:usb-storage:_ready wait:2 \
-  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,417 press release until:files:_open_Usb:/ wait:1 \
+  move:-2000,-2000 move:118,225 press release wait:1 move:-2000,-2000 move:118,449 press release until:files:_open_Usb:/ wait:1 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 dump:build/screen-usb-storage-$$fw.ppm \
   move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1 dump:build/screen-backup-setup-$$fw.ppm \
@@ -775,12 +820,12 @@ USB_SCRIPT = until:backup-check:_done wait:1 move:-2000,-2000 move:620,410 press
 # Performance tab with Tab (processor chart) and go down to the network page
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
-POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:387,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:0.5 dump:build/screen-taskmgr-$$fw.ppm \
+POWER_SCRIPT = wait:1 $(SETUP_KEYS) \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:367,764 press release until:shell:_start_menu_open wait:1 dump:build/screen-startmenu-$$fw.ppm \
+  esc until:shell:_start_menu_closed wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:3 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
-  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:387,764 press release until:shell:_start_menu_open wait:1 \
+  dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:367,764 press release until:shell:_start_menu_open wait:1 \
   move:-2000,-2000 move:713,710 press release until:shell:_shutting_down_the_computer
 
 # Calculator and Weather (M34, ADR-0057), on a disk that sends the weather
@@ -796,14 +841,14 @@ POWER_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_l
 # installed; the Start menu's search opens it (its console window closes
 # with Enter), Settings (at 173,44 after the windows before it) > Apps lists
 # it, and Uninstall, asked twice, removes it.
-APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+APPS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 app:calculator until:calculator:_ready wait:1 \
   1 2 shift-equal 3 0 ret until:calculator:_result_42 wait:0.5 \
   move:-2000,-2000 move:540,110 press release until:calculator:_mode_Scientific wait:0.5 \
   2 shift-6 1 0 minus 9 shift-2 ret until:calculator:_result_1.021 wait:0.5 dump:build/screen-calculator-$$fw.ppm \
   app:weather until:weather:_ready wait:1 \
   move:-2000,-2000 move:186,110 press release wait:0.5 c a g l i a r i ret until:weather:_found_2_places wait:1 \
-  move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:1.5 dump:build/screen-weather-$$fw.ppm \
+  move:-2000,-2000 move:186,164 press release until:weather:_forecast_for_Cagliari wait:4 dump:build/screen-weather-$$fw.ppm \
   move:-2000,-2000 move:500,600 wheel:8 until:weather:_page_scrolled_to wait:1 dump:build/screen-weather-hours-$$fw.ppm \
   move:-2000,-2000 move:433,111 press release until:weather:_place_saved wait:0.5 \
   move:-2000,-2000 move:647,111 press release until:weather:_map_grid wait:2 dump:build/screen-weather-map-$$fw.ppm \
@@ -817,11 +862,64 @@ APPS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_la
   move:-2000,-2000 move:986,242 press release until:uninstall.exe:_Foddi_Notes_removed until:waits_to_be_closed wait:1 \
   ret until:shell:_winrun_exited wait:1 move:-2000,-2000 move:600,400 until:settings:_Windows_programs:_0_installed
 
+# Calendar (A10, ADR-0092), on a disk that sends it to the stand-in services
+# of tools/calendar_standin.py. A reminder that came due while the computer
+# was off shows at the start. Calendar (content at 16,80) imports the .ics
+# file of the disk, connects a CalDAV account, renames an event of it and
+# takes one day out of a weekly one (both saved on the server), connects a
+# Microsoft account with a code and renames an event there, adds a
+# published calendar by its private address and makes a new event. The host
+# then checks what the server got, and that no password or private address
+# is on the disk.
+CALENDAR_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
+  until:shell:_desktop_ready wait:1 dump:build/screen-reminder-$$fw.ppm app:calendar until:calendar:_ready wait:1 \
+  move:-2000,-2000 move:110,491 press release until:calendar_files_found wait:1 \
+  move:-2000,-2000 move:536,437 press release until:calendar:_imported wait:1 \
+  move:-2000,-2000 move:110,489 press release wait:1 move:-2000,-2000 move:500,479 press release wait:1 \
+  type:foddios.test:8457 tab type:anna tab type:$$calpw ret until:calendar:_account_connected,_2 until:synced until:synced wait:1 \
+  move:-2000,-2000 move:580,370 press release wait:1 dump:build/screen-calendar-event-$$fw.ppm ret wait:1 \
+  type:_alle_dieci ret until:calendar:_change_saved_online until:synced wait:1 \
+  move:-2000,-2000 move:687,275 press release wait:1 delete wait:1 ret until:calendar:_change_saved_online until:synced wait:1 \
+  move:-2000,-2000 move:110,585 press release wait:1 move:-2000,-2000 move:500,305 press release until:calendar:_a_sign-in_code wait:1 \
+  dump:build/screen-calendar-code-$$fw.ppm until:calendar:_account_connected,_1 until:synced wait:1 \
+  move:-2000,-2000 move:475,395 press release wait:1 ret wait:1 type:_online ret until:calendar:_change_saved_online until:synced wait:1 \
+  move:-2000,-2000 move:110,651 press release wait:1 move:-2000,-2000 move:500,363 press release wait:1 \
+  type:foddios.test:8457/feed/private/basic.ics wait:0.5 ret until:calendar:_account_connected,_1 until:synced wait:1 \
+  dump:build/screen-calendar-week-$$fw.ppm n wait:1 type:Cena_con_Anna ret until:calendar:_event_saved wait:1 \
+  m until:calendar:_view_Month wait:1 dump:build/screen-calendar-$$fw.ppm
+
+# Mail (A10, ADR-0093), on a disk that sends it to the stand-in services of
+# tools/mail_standin.py. Mail (content at 16,80) connects a mailbox with IMAP
+# and SMTP and a Microsoft one with a code, shows a message that is only
+# HTML, saves an attachment, answers with it and with a hidden receiver, and
+# asks the stand-in for Claude to find the event in a message; Calendar gets
+# it, and the one of an invitation, in its form. Then a search, an answer
+# from the Microsoft account, a message to the trash and a draft. The host
+# checks what the servers got and that no password or token is on the disk.
+MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
+  until:shell:_desktop_ready wait:1 app:mail until:mail:_ready wait:2 dump:build/screen-mail-empty-$$fw.ppm \
+  move:-2000,-2000 move:860,508 press release wait:2 type:Anna_Serra tab type:anna@foddios.test wait:1 ret wait:2 \
+  type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:listed wait:2 \
+  move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 move:541,527 press release until:mail:_a_sign-in_code wait:1 \
+  dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
+  move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \
+  move:-2000,-2000 move:400,304 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:835,263 press release until:mail:_attachment_saved wait:1 \
+  r wait:2 type:Grazie,_bella_foto. wait:1 move:-2000,-2000 move:227,659 press release wait:3 move:-2000,-2000 move:500,294 press release wait:2 \
+  move:-2000,-2000 move:500,260 press release until:mail:_a_file_is_attached wait:1 move:-2000,-2000 move:820,257 press release wait:1 type:marco@foddios.test wait:2 \
+  dump:build/screen-mail-write-$$fw.ppm move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 \
+  move:-2000,-2000 move:400,172 press release until:mail:_message_shown wait:1 dump:build/screen-mail-$$fw.ppm move:-2000,-2000 move:1052,109 press release wait:2 \
+  ret until:calendar:_an_event_from_Mail until:calendar:_ready wait:2 dump:build/screen-mail-event-$$fw.ppm ret until:calendar:_event_saved wait:1 \
+  app:mail wait:1 move:-2000,-2000 move:400,370 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:1015,265 press release until:calendar:_an_event_from_Mail wait:2 \
+  ret until:calendar:_event_saved wait:1 app:mail wait:1 move:-2000,-2000 move:400,109 press release type:pacco ret until:mail:_account_1:_1_messages wait:2 \
+  esc until:account_2:_2_messages wait:2 move:-2000,-2000 move:400,238 press release until:mail:_message_shown wait:1 r wait:2 type:Ricevuto. wait:1 \
+  move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
+  move:-2000,-2000 move:131,109 press release wait:2 type:marco@foddios.test tab tab tab type:Pranzo tab type:Domani. wait:1 esc wait:2 ret until:mail:_draft_kept
+
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
 # would, opens Settings > System > Storage, picks disk 2, prepares it
 # (GPT), makes a partition of half the free space and one of the rest,
-# formats both, then opens Files and both new volumes from its sidebar.
-STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret until:shell:_desktop_ready wait:2 \
+# formats one as FAT32 and the other as FoddiFS, then opens Files and both new volumes from its sidebar.
+STORAGE_SCRIPT = wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready wait:2 \
   move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
   move:-2000,-2000 move:280,246 press release until:settings:_page_system wait:0.5 \
   move:-2000,-2000 move:764,554 press release until:settings:_page_storage wait:1 \
@@ -834,11 +932,11 @@ STORAGE_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
   move:-2000,-2000 move:650,308 press release until:settings:_storage:_item_1 wait:0.5 \
   move:-2000,-2000 move:394,657 press release wait:0.5 dump:build/ui-3.ppm \
   move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_1 wait:0.5 \
-  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 \
-  move:-2000,-2000 move:420,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
+  move:-2000,-2000 move:650,352 press release until:settings:_storage:_item_2 wait:0.5 move:-2000,-2000 move:394,657 press release wait:0.5 dump:build/screen-foddifs-$$fw.ppm \
+  move:-2000,-2000 move:590,657 press release until:settings:_storage:_formatted_partition_2 wait:1 \
   move:-2000,-2000 move:650,500 wait:0.5 dump:build/ui-4.ppm wait:0.5 dump:build/screen-storage-$$fw.ppm \
-  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,405 press release until:files:_open_Vol(0) wait:0.5 \
-  move:-2000,-2000 move:160,437 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
+  move:-2000,-2000 move:596,776 press release until:files:_ready wait:1 move:-2000,-2000 move:160,437 press release until:files:_open_Vol(0) wait:0.5 \
+  move:-2000,-2000 move:160,469 press release until:files:_open_Vol(1) wait:1 dump:build/screen-volumes-$$fw.ppm wait:0.5 \
   $(DISKS_SCRIPT)
 
 # Disk Manager (ADR-0048), after the storage test made two volumes on disk
@@ -858,8 +956,8 @@ DISKS_SCRIPT = app:disks until:disks:_ready wait:1 \
 # The multi-screen test boots with a three-screen virtio GPU (BIOS only):
 # open Settings > Displays, drag screen 3 below screen 1, move the pointer
 # down onto screen 3, then make screen 2 the main one (the taskbar moves).
-SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:519,764 press release until:settings:_ready wait:1 \
+SCREENS_SCRIPT = wait:1 $(SETUP_KEYS) \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:499,764 press release until:settings:_ready wait:1 \
   dump@0:build/screen-settings.ppm \
   move:-2000,-2000 move:421,444 press release until:settings:_page_displays wait:1 \
   move:-2000,-2000 move:810,284 press move:-311,98 release until:settings:_display_3_moved wait:1 dump@0:build/screen-displays.ppm \
@@ -872,6 +970,12 @@ SCREENS_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # the bar is where their coordinates expect it. The tests without it
 # (bare, power, screens, installer, updates) run with the default bar.
 classic-bar = mmd -i $(1) ::/FoddiOS 2>/dev/null; printf 'taskbar_style=docked\nicon_style=colour\n' | mcopy -o -i $(1) - ::/FoddiOS/appearance
+
+$(NTFS_DISK): tools/mkntfs.py
+	python3 tools/mkntfs.py disk $@
+
+$(NTFS_STICK): tools/mkntfs.py
+	python3 tools/mkntfs.py disk $@ Chiavetta
 
 $(DISK): tools/mkdisk.sh $(wildcard tools/disk/*) VISION.md
 	tools/mkdisk.sh $(DISK)
@@ -891,7 +995,7 @@ disk: $(DISK)
 # (cached in ~/.cache/foddios), on the disk of the Linux VM test.
 LINUX_GUEST := build/linux-guest/bzImage
 LINUX_DISK := build/test/linux-disk.img
-$(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/linux-guest/init tools/linux-guest/udhcpc.script
+$(LINUX_GUEST): tools/mklinux-guest.sh tools/linux-guest/kernel.config tools/linux-guest/init tools/linux-guest/power-button tools/linux-guest/udhcpc.script
 	tools/mklinux-guest.sh build/linux-guest
 $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.txt
 	tools/mklinux-disk.sh $(LINUX_DISK) build/linux-guest
@@ -902,17 +1006,31 @@ $(LINUX_DISK): $(LINUX_GUEST) tools/mklinux-disk.sh tools/linux-guest/console.tx
 # in its own container (its own copy of build/ and its own network ports).
 test: test-deps
 	@$(MAKE) --no-print-directory test-host
-	@$(MAKE) --no-print-directory test-boot
+	@$(MAKE) --no-print-directory test-boot-desktop
+	@$(MAKE) --no-print-directory test-boot-devices
+	@$(MAKE) --no-print-directory test-boot-online
+	@$(MAKE) --no-print-directory test-boot-health
+	@$(MAKE) --no-print-directory test-boot-vms
+	@$(MAKE) --no-print-directory test-agents
+	@$(MAKE) --no-print-directory test-quick
 	@$(MAKE) --no-print-directory test-install
 	@$(MAKE) --no-print-directory test-install-disks
+	@$(MAKE) --no-print-directory test-accounts
+	@$(MAKE) --no-print-directory test-install-alongside
 	@$(MAKE) --no-print-directory test-nics
+	@$(MAKE) --no-print-directory test-wifi
 	@$(MAKE) --no-print-directory test-r710
 	@$(MAKE) --no-print-directory test-readonly
+	@$(MAKE) --no-print-directory test-foddifs
+	@$(MAKE) --no-print-directory test-ntfs
 	@$(MAKE) --no-print-directory test-audio
+	@$(MAKE) --no-print-directory test-sound
 	@$(MAKE) --no-print-directory test-winapps
+	@$(MAKE) --no-print-directory test-vmx
+	@$(MAKE) --no-print-directory test-backup-cloud
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
+test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
 
 # The remote desktop client without a window, which the server boot test
 # runs on the host (clients/headless).
@@ -951,9 +1069,18 @@ CONTAINER_TEST_LINES := "containersd: ready, 0 images in FoddiOS/containers" \
 	"containersd: refused registry.foddios.test:8456/test/bad:1: a blob differs from its digest" \
 	"containersd: refused registry.foddios.test:8456/test/escape:1: a layer would write outside its tree"
 
+# The boot tests, in parts so that no recipe nears the shell's limit of
+# 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
+# part they belong to; tools/docker-gate.sh runs each part on its own,
+# once for each firmware.
+TEST_BOOT_PARTS := test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms
+
 test-boot: test-deps
-	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
-	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	@for t in $(TEST_BOOT_PARTS); do $(MAKE) --no-print-directory -j1 $$t || exit 1; done
+
+# The desktop: first boot, apps, Claude, files, settings.
+test-boot-desktop: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-$$fw.img; \
 	  echo stand-in | mcopy -i build/disk-$$fw.img - ::/claude-test-server; \
@@ -967,7 +1094,7 @@ test-boot: test-deps
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
 	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
 	  QEMU_IDLE_TIMEOUT=720 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(DESKTOP_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "PCI devices found" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "FoddiOS M17: kernel boot complete" "Real-time clock: day" "Random numbers seeded from" "init: all services running" "Registers for programs: x87 and SSE" "llm-check: kernels for SSE2" "PCI devices found" \
 	      "eventd: ready" "eventd: no earlier boot in the journal" "eventd: journal on the disk in FoddiOS/journal" \
 	      "Processor: " "ACPI power: power off through S5, restart through the reset register" \
 	      "sys-check: performance record ok" "sys-check: performance record coarse without system control" "sys-check: 200 MiB mapped and unmapped" "sys-check: ended a computing process" "sys-check: ended a waiting process" "sys-check: done" \
@@ -998,9 +1125,9 @@ test-boot: test-deps
 	      "claude-d: the user refused the action" "claude-d: answer finished (0, 5 tool rounds)" "settings: page agents" "optimd: ready, on at 03:00 every 1 day(s), suggestions only" \
 	      "optimd: rules changed: on, suggestions only, every 1 day(s), TRIM true, defragmentation true, Claude true" \
 	      "settings: page optimization" "claude-d: optimization session (" "claude-d: optimization tool trim_volume" \
-	      "claude-d: budget of the system's AI work: " "claude-d: usage chat claude-opus-5-5: 1310 input (0 cached, 1200 written to the cache), 30 output" \
-	      "claude-d: usage optimization claude-sonnet-5-5: 1310 input (0 cached, 1200 written to the cache), 20 output" \
-	      "claude-d: usage optimization claude-sonnet-5-5: 1330 input (1200 cached, 0 written to the cache), 20 output" \
+	      "claude-d: budget of the system's AI work: " "claude-d: usage chat claude-opus-5-6: 1310 input (0 cached, 1200 written to the cache), 30 output" \
+	      "claude-d: usage optimization claude-sonnet-5-6: 1310 input (0 cached, 1200 written to the cache), 20 output" \
+	      "claude-d: usage optimization claude-sonnet-5-6: 1330 input (1200 cached, 0 written to the cache), 20 output" \
 	      "settings: page usage" "settings: usage this month: system " "claude-d: budget set to 50 cent(s) a day, 300 a month" "settings: AI budget 50 cent(s) a day, 300 a month" \
 	      "fat: trimmed " "optimd: proposal: defragment_volume 0 (this volume is on flash or a disk that gets TRIM instead)" \
 	      "optimd: run finished (with Claude): 1 action(s), 1 proposal(s), 1 finding(s)" "settings: optimization finished: 1 action(s), 1 proposal(s)" \
@@ -1076,7 +1203,7 @@ test-boot: test-deps
 	      "cxxthreads.exe: All C++ thread checks passed" "winrun: cxxthreads.exe exited with code 31" \
 	      "procs.exe: child returned 42" "procs.exe: children returned 10 and 16" \
 	      "procs.exe: pipe from the child: HELLO PIPE|SECOND LINE|via WriteFile|" \
-	      "procs.exe: terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
+	      "terminated child returned 99" "procs.exe: All process checks passed" "winrun: procs.exe exited with code 35" \
 	      "dlls.exe: mathlib: add 5, power 2^40, callback sum 30" "dlls.exe: exception from the DLL caught" \
 	      "dlls.exe: plugin loaded from Z:\\boot\\plugin.dll" "dlls.exe: plugin answered 42" \
 	      "dlls.exe: All DLL checks passed" "winrun: dlls.exe exited with code 39" \
@@ -1313,8 +1440,8 @@ test-boot: test-deps
 	  python3 tools/check-screen.py build/screen-claude-confirm-$$fw.ppm has=6366f1 has=6383c6 || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (not allowed by the user)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/claude-activity.log | grep -q "delete Claude (done)" || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat anthropic claude-opus-5-5 [0-9]* " || { echo "FAIL: the chats are not in the usage ledger"; exit 1; }; \
-	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* optimization anthropic claude-sonnet-5-5 [0-9]* " || { echo "FAIL: the optimization is not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat anthropic claude-opus-5-6 [0-9]* " || { echo "FAIL: the chats are not in the usage ledger"; exit 1; }; \
+	  mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* optimization anthropic claude-sonnet-5-6 [0-9]* " || { echo "FAIL: the optimization is not in the usage ledger"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/agents.conf | grep -qx "budget daily=500000000 monthly=3000000000" || { echo "FAIL: the AI budget was not saved"; exit 1; }; \
 	  ! { mtype -i build/disk-$$fw.img ::/FoddiOS/ai-usage.txt; mtype -i build/disk-$$fw.img ::/FoddiOS/agents.conf; } | grep -q "foddios-test-key" || { echo "FAIL: a key in the usage files"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-settings-usage-$$fw.ppm 900,300=27262b 700,405=27262b has=f2f1f4 || exit 1; \
@@ -1330,9 +1457,9 @@ test-boot: test-deps
 	  mdir -i build/disk-$$fw.img ::/Progetti/nota.txt >/dev/null || exit 1; \
 	  mdir -i build/disk-$$fw.img "::/nota (2).txt" >/dev/null || exit 1; \
 	  ! mdir -i build/disk-$$fw.img "::/Progetti/nota (2).txt" >/dev/null 2>&1 || exit 1; \
-	  QEMU_IDLE_TIMEOUT=260 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
+	  QEMU_IDLE_TIMEOUT=330 QEMU_NET=1 QEMU_DISK=build/disk-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(PERSIST_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "netd: firewall: loaded 6 rule(s), ping answered for Local" "netd: ready, firewall on (inbound closed), IPv4 address set by hand" "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "shell: appearance maestrale dark" "shell: locked" "shell: sign-in screen" "shell: signed in as 'Valerio'" "eventd: previous boot recorded" "fs-check: /disk/Progetti (dir" "claude-d: ready, API at foddios.test:8445, key saved, full control" "files: ready" \
-	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with Claude" \
+	      "optimd: ready, on at 03:00 every 1 day(s), suggestions only, with an AI agent" \
 	      "files: running 'ask.exe'" "winrun: console window open (80x25)" "ask.exe: Hello, valerio!" \
 	      "ask.exe: You typed: roma (4 characters)" "ask.exe: Key: vk 0x28 scan 0x50" "ask.exe: Got: x" "ask.exe: The program handled the interrupt" "ask.exe: Last word: fine" "winrun: console window closed" "shell: winrun exited with code 5" \
 	      "files: running 'xnote.exe'" "xnote.exe: ready" "' pointer text" "xnote.exe: saved 17 bytes" \
@@ -1376,14 +1503,20 @@ test-boot: test-deps
 	      "claude-d: ready, API at api.anthropic.com:443, no key yet" "claude: ready, not connected yet" \
 	      "claude: key not accepted (-19)" "files: ready" "shell: the power button shuts down the computer" \
 	      "[kernel] power button pressed" "shell: power button pressed" "[kernel] powering off (ACPI S5)" || exit 1; \
-	  QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
-	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
+	  QEMU_NET=1 QEMU_CPU=$(PROTECTED_CPU) QEMU_TIMEOUT=240 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(POWER_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw off "Kernel protections: SMEP, SMAP, UMIP" "taskmgr: ready (" "taskmgr: network access is look-only" "netd: refused request 2 from a look-only client" "taskmgr: ended 'welcome'" "(welcome) ended on request" \
 	      "taskmgr: showing performance" "taskmgr: performance page Network" \
 	      "shell: welcome exited with code -1" "shell: shutting down the computer" "[kernel] powering off (ACPI S5)" || exit 1; \
 	  python3 tools/check-screen.py build/screen-startmenu-$$fw.ppm has=8b5cf6 has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
+	done
+
+# Windows programs, SATA and remote desktop, USB and backup.
+test-boot-devices: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-apps-$$fw.img; $(call classic-bar,build/disk-apps-$$fw.img); \
 	  echo stand-in | mcopy -i build/disk-apps-$$fw.img - ::/weather-test-server; \
 	  echo keep | mcopy -i build/disk-apps-$$fw.img - ::/fnotes-keep.txt; \
@@ -1485,7 +1618,7 @@ test-boot: test-deps
 	  cp $(DISK) build/disk-usb-$$fw.img; $(call classic-bar,build/disk-usb-$$fw.img); cp $(USB_DISK) build/usb-$$fw.img; \
 	  hub=""; kbdport=""; hubline="usb: port 5: keyboard 0627:0001"; \
 	  if [ $$fw = uefi ]; then hub=1; kbdport=",port=1.1"; hubline="usb: hub with 8 ports"; fi; \
-	  QEMU_IDLE_TIMEOUT=240 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
+	  QEMU_IDLE_TIMEOUT=480 QEMU_USB=1 QEMU_USB_HUB=$$hub QEMU_USB_DISK=build/usb-$$fw.img QEMU_DISK_RW=1 QEMU_DISK=build/disk-usb-$$fw.img \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(USB_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "devmgr: started xhci" "xhci: controller 0 ready, 8 ports (4 USB 3)" \
 	      "$$hubline" "keyboard 0627:0001" "mouse 0627:0001" "storage 46f4:0001 (SuperSpeed)" \
@@ -1510,15 +1643,15 @@ test-boot: test-deps
 	  ! mdir -i build/disk-usb-$$fw.img ::/BackupRestore >/dev/null 2>&1 || exit 1; \
 	  fsck.fat -n build/disk-usb-$$fw.img || exit 1; \
 	  fsck.fat -n build/usb-$$fw.img || exit 1; \
-	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,417=232a3b has=f5bd52 || exit 1; \
+	  python3 tools/check-screen.py build/screen-usb-$$fw.ppm 200,449=232a3b has=f5bd52 || exit 1; \
 	  if [ $$fw = bios ]; then \
 	    QEMU_IDLE_TIMEOUT=90 QEMU_GPU=3 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(SCREENS_SCRIPT)" \
 	      tools/qemu-test.sh $(ISO) $$fw timeout "virtio-gpu: ready, 3 output(s)" "display: output 2 at 2560,0 size 1024x768" \
 	        "settings: ready, 3 display(s)" "settings: page displays" "settings: display 3 moved to 0,800" \
 	        "shell: 3 screen(s), primary at 0,0 size 1280x800" "settings: main display 2" \
-	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1647,744" || exit 1; \
+	        "shell: 3 screen(s), primary at 1280,0 size 1280x800" "shell: taskbar bottom floating, buttons at 1627,744" || exit 1; \
 	    python3 tools/check-screen.py build/screen-pointer.ppm 102,205=ffffff 100,200=0f1115 || exit 1; \
-	    python3 tools/check-screen.py build/screen-main.ppm 382,752=6383c6 || exit 1; \
+	    python3 tools/check-screen.py build/screen-main.ppm 362,752=6383c6 || exit 1; \
 	    cp $(DISK) build/disk-storage.img; $(call classic-bar,build/disk-storage.img); rm -f build/scratch-ui.img build/failing-ui.img; \
 	    truncate -s 256M build/scratch-ui.img; truncate -s 64M build/failing-ui.img; \
 	    QEMU_IDLE_TIMEOUT=180 QEMU_SATA=1 QEMU_DISK=build/disk-storage.img QEMU_DISK_RW=1 \
@@ -1527,7 +1660,7 @@ test-boot: test-deps
 	      tools/qemu-test.sh $(ISO) $$fw timeout "settings: page storage" "settings: storage: disk 2" \
 	        "storaged: new GPT on disk 2 (524288 sectors)" "storaged: created partition 1 'Dati' on disk 2: sectors 2048..264157" \
 	        "storaged: created partition 2 'Dati' on disk 2: sectors 264192..524254" \
-	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FAT32 'DATI 2'" \
+	        "storaged: formatted partition 1 on disk 2 as FAT32 'DATI 1'" "storaged: formatted partition 2 on disk 2 as FoddiFS 'DATI 2'" \
 	        "settings: storage: formatted partition 2 on disk 2, mounted as /vol2" \
 	        "files: volume /vol1 'DATI 1'" "files: volume /vol2 'DATI 2'" "files: open Vol(0):/ (0 items)" "files: open Vol(1):/ (0 items)" \
 	        "disk-check: disk 3 reported as failing" "storaged: alert: disk 3 failing" "shell: notification: disk 3 is failing" \
@@ -1538,11 +1671,54 @@ test-boot: test-deps
 	    sgdisk -v build/scratch-ui.img | grep -q "No problems found" || exit 1; \
 	    [ "$$(sgdisk -p build/scratch-ui.img | grep -c ' Dati$$')" = 2 ] || exit 1; \
 	    dd if=build/scratch-ui.img of=build/scratch-ui-1.img bs=512 skip=2048 count=262110 status=none; \
-	    dd if=build/scratch-ui.img of=build/scratch-ui-2.img bs=512 skip=264192 count=260063 status=none; \
-	    fsck.fat -n build/scratch-ui-1.img && fsck.fat -n build/scratch-ui-2.img || exit 1; \
+	    fsck.fat -n build/scratch-ui-1.img || exit 1; \
 	    python3 tools/check-screen.py build/screen-storage-$$fw.ppm 500,253=6383c6 800,253=6383c6 906,630=f0656a || exit 1; \
-	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,437=232a3b || exit 1; \
+	    python3 tools/check-screen.py build/screen-volumes-$$fw.ppm 250,469=232a3b || exit 1; \
 	  fi; \
+	done
+
+# Calendar and Mail with their stand-in services.
+test-boot-online: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-calendar-$$fw.img; mmd -i build/disk-calendar-$$fw.img ::/FoddiOS ::/FoddiOS/calendar; \
+	  calpw="$$(python3 -c 'import secrets; print("".join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(12)))')"; \
+	  printf '%s' "$$calpw" > build/calendar-test-password; \
+	  : > build/calendar-test-server.log; \
+	  python3 tools/calendar_standin.py build/orario.ics build/calendar-reminders || exit 1; \
+	  mcopy -i build/disk-calendar-$$fw.img build/orario.ics ::/orario.ics; \
+	  mcopy -i build/disk-calendar-$$fw.img build/calendar-reminders ::/FoddiOS/calendar/reminders; \
+	  printf 'auto=0\nzone=Europe/Rome\n' | mcopy -i build/disk-calendar-$$fw.img - ::/FoddiOS/time.conf; \
+	  echo stand-in | mcopy -i build/disk-calendar-$$fw.img - ::/calendar-test-server; \
+	  QEMU_IDLE_TIMEOUT=600 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-calendar-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CALENDAR_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: notification: a calendar reminder" "calendar: ready (1 calendars, 0 accounts, test servers)" \
+	      "calendar: imported 5 events, replaced 0, skipped 0" "calendar: account connected, 2 calendars" "calendar: calendar 4 synced, 2 events" \
+	      "calendar: calendar 5 synced, 1 events" "calendar: change saved online in calendar 4" "calendar: a sign-in code is shown" \
+	      "calendar: calendar 7 synced, 1 events" "calendar: change saved online in calendar 7" "calendar: calendar 9 synced, 1 events" \
+	      "calendar: event saved" "calendar: view Month" || exit 1; \
+	  tools/check-calendar.sh build/disk-calendar-$$fw.img build/calendar-test-server.log "$$calpw" || exit 1; \
+	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 has=16a34a has=0ea5e9 || exit 1; \
+	  cp $(DISK) build/disk-mail-$$fw.img; mmd -i build/disk-mail-$$fw.img ::/FoddiOS; \
+	  mailpw="$$(python3 -c 'import secrets; print("".join(secrets.choice("abcdefghijklmnopqrstuvwxyz") for _ in range(12)))')"; \
+	  printf '%s' "$$mailpw" > build/mail-test-password; \
+	  : > build/mail-test-server.log; \
+	  printf 'auto=0\nzone=Europe/Rome\n' | mcopy -i build/disk-mail-$$fw.img - ::/FoddiOS/time.conf; \
+	  printf 'foddios-test-key-not-real' | mcopy -i build/disk-mail-$$fw.img - ::/FoddiOS/claude-key; \
+	  for m in mail calendar claude; do echo stand-in | mcopy -i build/disk-mail-$$fw.img - ::/$$m-test-server; done; \
+	  QEMU_IDLE_TIMEOUT=900 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-mail-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(MAIL_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (0 accounts, test servers)" "mail: account 1 connected, 7 folders" "mail: a sign-in code is shown" \
+	      "mail: account 2 connected, 6 folders" "mail: attachment saved, 228 bytes" "mail: a file is attached" "mail: message sent" \
+	      "mail: asking Claude for an event" "claude-d: usage chat claude-haiku-5-5" "mail: event handed to Calendar" "calendar: an event from Mail" \
+	      "calendar: event saved" "mail: account 1: 1 messages of 1 listed" "mail: draft kept" || exit 1; \
+	  tools/check-mail.sh build/disk-mail-$$fw.img build/mail-test-server.log "$$mailpw" || exit 1; \
+	  python3 tools/check-screen.py build/screen-mail-$$fw.ppm has=6383c6 || exit 1; \
+	done
+
+# Network, crash recovery and health.
+test-boot-health: test-deps
+	@export FODDIOS_BACKUP_TEST=$$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n'); \
+	python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-net-$$fw.img; echo $$FODDIOS_BACKUP_TEST | mcopy -i build/disk-net-$$fw.img - ::/backup-net-test; \
 	  mmd -i build/disk-net-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-net-$$fw.img - ::/FoddiOS/sharing; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17017-:7007,tcp:127.0.0.1:17009-:9,udp:127.0.0.1:15077-:7777,tcp:127.0.0.1:15022-:22,tcp:127.0.0.1:15023-:23,tcp:127.0.0.1:15101-:2001,tcp:127.0.0.1:15102-:2002,tcp:127.0.0.1:15103-:2003,tcp:127.0.0.1:15104-:2004,tcp:127.0.0.1:15105-:2005,tcp:127.0.0.1:15106-:2006,tcp:127.0.0.1:15107-:2007,tcp:127.0.0.1:15108-:2008,tcp:127.0.0.1:15109-:2009,tcp:127.0.0.1:15110-:2010,tcp:127.0.0.1:15111-:2011,tcp:127.0.0.1:15112-:2012" \
@@ -1572,26 +1748,35 @@ test-boot: test-deps
 	      "gpu-check: corrupted firmware file refused" "nvgpu: firmware 570.144 downloaded and verified (315096 bytes in 4 files)" "gpu-check: done" \
 	      "wsserver.exe: adapter 'Ethernet' ({F0DD1050-0000-4000-8000-000000000001}), MAC 52-54-00-12-34-56, IPv4 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "wsserver.exe: adapter info: 10.0.2.15 mask 255.255.255.0 gateway 10.0.2.2" "wsserver.exe: interface 1 'Ethernet', connected, traffic in both directions 1" \
-	      "wsserver.exe: adapter checks passed" "wsserver.exe: echo server listening on port 7007" \
+	      "wsserver.exe: adapter checks passed" "wsserver.exe: 40000 bytes over 127.0.0.1" "wsserver.exe: echo server listening on port 7007" \
 	      "wsserver.exe: served 3 connections, 120000 bytes echoed, 3 IPv4-mapped" "wsserver.exe: WSAPoll checks done" \
 	      "wsserver.exe: All server checks passed" "winrun: wsserver.exe exited with code 69" \
 	      "backupd: new backup made in https://foddios.test:8453/dav/My%20Backups/" "backup-check: WebDAV and S3 set up, recovery code of 30 characters" \
 	      "backup-check: network run: 2 files, 300013 bytes, WebDAV 1, S3 2" "backupd: joined the backup in https://foddios.test:8454/foddios-test/pc-" \
 	      "backup-check: 2 snapshots on the S3 replica" "backup-check: first snapshot restored from S3, files match" \
 	      "smbd: 'backup' signed in (SMB 3.1.1, encrypted with AES-GCM)" "backup-check: SMB set up, recovery code of 30 characters" \
-	      "backup-check: SMB run: 2 files, 300014 bytes, SMB 1" "backup-check: restored from SMB, files match" "backup-check: done" || exit 1; \
+	      "backup-check: SMB run: 2 files, 300014 bytes, SMB 1" "backup-check: restored from SMB, files match" \
+	      "backupd: destination 1: no account signed in" "backup-check: signed in to dropbox after 1 poll(s)" "backup-check: signed in to gdrive after 3 poll(s)" \
+	      "backup-check: signed in to onedrive after 3 poll(s)" "backup-check: cloud run: 2 files, Dropbox 1, Google Drive 2, OneDrive 2" \
+	      "backup-check: restored from OneDrive alone, files match" \
+	      "backupd: access to dropbox closed" "backupd: access to gdrive closed" "backupd: the access to onedrive is the user's to close" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
-	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=10 QEMU_IDLE_TIMEOUT=$$(( $${QEMU_IDLE_TIMEOUT:-0} > 360 ? $${QEMU_IDLE_TIMEOUT:-0} : 360 )) QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
-	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_SETTLE=5 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
-	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
-	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
-	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
-	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
+	      "eventd: recorded error from init: ps2 (pid" "eventd: saved the error from init" "shell: name 'hi' language en" \
+	      || { echo "FAIL: crash test boot $$fw"; exit 1; }; \
+	  QEMU_SETTLE=10 QEMU_IDLE_TIMEOUT=$$(( $${QEMU_IDLE_TIMEOUT:-0} > 360 ? $${QEMU_IDLE_TIMEOUT:-0} : 360 )) QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" "eventd: saved the error from init" \
+	      || { echo "FAIL: crash test second boot $$fw"; exit 1; }; \
+	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 \
+	    || { echo "FAIL: the crash journal does not have both boots ($$fw)"; exit 1; }; \
+	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" \
+	    || { echo "FAIL: the crash journal lacks init's ps2 error ($$fw)"; exit 1; }; \
+	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " \
+	    || { echo "FAIL: the crash journal lacks the kernel's ps2 error ($$fw)"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
-	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
+	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\nexplain-fixes=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
@@ -1603,18 +1788,22 @@ test-boot: test-deps
 	    "2026-12-17 21:05:00 sign-in smbd: wrong password for 'admin'" "2026-12-17 21:05:03 sign-in smbd: wrong password for 'admin'" \
 	    "2026-12-17 21:06:41 sign-in webadmin: wrong user name or password" "2026-12-17 22:30:00 update updated: manifest refused: Signature" \
 	    "2026-12-17 22:30:05 update updated: package refused: 100 bytes, checksum wrong" | mcopy -i build/disk-health-$$fw.img - ::/FoddiOS/security.log; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
-	    QEMU_KEYS="until:shell:_ready h i ret until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
+	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=200 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret $(SETUP_SKIP) until:securityd:_lan:_probing until:securityd:_lan:_probe_done until:CISA_KEV_catalog_read until:vulnerabilities_for_BaseHTTP wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:600,700 wait:1 dump:build/screen-security-$$fw.ppm \
 	      move:-2000,-2000 move:863,192 press release until:settings:_page_security_log wait:1 move:600,700 wait:1 dump:build/screen-security-log-$$fw.ppm \
-	      move:-2000,-2000 move:640,776 press release until:out_of_sight" \
+	      move:-2000,-2000 move:146,622 press release until:settings:_page_security wait:1 move:-2000,-2000 move:738,192 press release until:settings:_page_history wait:0.5 \
+	      move:-2000,-2000 move:640,776 press release until:out_of_sight until:fixed_by_FoddiOS:_settings wait:1 dump:build/screen-fix-notice-$$fw.ppm move:-2000,-2000 move:1080,640 press release until:settings:_history:_3 wait:1 \
+	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:0.5 \
+	      move:-2000,-2000 move:890,233 press release until:settings:_page_events wait:1 dump:build/screen-events-$$fw.ppm \
+	      move:-2000,-2000 move:535,175 press release until:report_entries wait:1 dump:build/screen-reports-$$fw.ppm move:-2000,-2000 move:146,433 press release until:settings:_page_time" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "healthd: ready, " \
-	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on" \
+	    "healthd: test limits (idle programs after 20 s)" "healthd: repair rules: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=auto suspicious-file=ask exposed-service=ask diagnose=on explain-fixes=on" \
 	    "claude-d: ready for incident diagnoses" \
 	    "init: started leak (pid" "leak: taking 1 MiB every second" "healthd: warning: incident memory-growth: leak (pid" \
 	    "healthd: repair: ended leak (pid" "after the memory-growth incident (rule memory-growth=auto)" \
 	    "healthd: history: memory-growth action saved in FoddiOS/actions.log" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: asking for a diagnosis (" \
+	    "healthd: the memory-growth incident waits for a diagnosis" "claude-d: asking for a diagnosis (" \
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
 	    "claude-d: usage diagnosis claude-haiku-5-5: 110 input (0 cached, 0 written to the cache), 30 output" \
 	    "healthd: notice: incident over: memory-growth: leak" \
@@ -1623,22 +1812,32 @@ test-boot: test-deps
 	    "securityd: disk scanned in " \
 	    "netd: lan: network discovery allowed by the user" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" \
 	    "netd: lan: found 10.0.2.2 (52:55:0a:00:02:02, QEMU user network)" "netd: lan: found 10.0.2.3 (52:55:0a:00:02:03, QEMU user network)" "netd: lan: sweep done, 2 device(s) answered" \
-	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): [FoddiCam login:]" \
+	    "securityd: lan: probing " "securityd: lan: 10.0.2.2 port 2323 open (telnet): [FoddiCam 1.4 login:]" \
 	    "securityd: warning: high risk on 10.0.2.2 port 2323 (telnet): Telnet is open" "securityd: lan: 10.0.2.2 port 8080 open (http): [BaseHTTP/" \
 	    "securityd: lan: probe done, " "risk(s), map in FoddiOS/network-map" \
 	    "securityd: advisories: CISA KEV catalog read, 202 entries, 1 about this network" \
 	    "securityd: warning: known exploited vulnerability CVE-2099-0001 (FoddiCam FoddiCam Firmware: FoddiCam Telnet Default Password) may affect 10.0.2.2 [FoddiCam], used in ransomware campaigns" \
-	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam (10.0.2.2), the most severe CVE-2099-0002 CRITICAL 9.8" \
+	    "securityd: warning: NVD lists 2 vulnerabilities for FoddiCam; by FoddiOS's own comparison, 1 of those read cover version 1.4 (10.0.2.2)" \
+	    "securityd: lan: 10.0.2.2 gave its name (UPnP)" \
 	    "securityd: advisories: NVD lists 0 vulnerabilities for BaseHTTP (10.0.2.2)" \
-	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable" \
+	    "settings: page security" "settings: security: score 40, 5 finding(s), 5 port(s) listening, 5 reachable"  "settings: security: last fix " " quarantine" "settings: page history" \
 	    "settings: page security log" "settings: security log: " " sign-in, 0 denied, 2 update" \
 	    "healthd: warning: incident idle-memory: settings (pid" "healthd: repair: ended settings (pid" "after the idle-memory incident (rule idle-memory=auto)" \
-	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" || exit 1; \
-	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 900,620=27262b 290,621=232a3b || exit 1; \
+	    "healthd: history: idle-memory action saved in FoddiOS/actions.log" \
+	    "claude-d: asking for an explanation (" "healthd: history: fix 2 explained" "claude-d: fix 2 explained by Claude" \
+	    "healthd: notice: fix 1: quarantine a file" "shell: notification: fixed by FoddiOS: leak" "healthd: notice: fix 3: end settings" \
+	    "shell: notification opens the History" "settings: history: 3 action(s)" \
+	    "settings: page events" " in the journal" " report entries on the last day" "settings: page time" || exit 1; \
+	  python3 tools/check-screen.py build/screen-fix-notice-$$fw.ppm 907,630=6383c6 || exit 1; \
+	  python3 tools/check-screen.py build/screen-security-$$fw.ppm 880,620=27262b 290,621=232a3b || exit 1; \
 	  python3 tools/check-screen.py build/screen-security-log-$$fw.ppm has=f0656a 290,621=232a3b || exit 1; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  open: port 2323 telnet \[FoddiCam 1.4 login:\]" || { echo "FAIL: no telnet port in the network map"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  risk high: port 2323 (telnet): " || { echo "FAIL: no risk in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  calls itself: 'Telecamera & citofono' (UPnP)" || { echo "FAIL: the device's own name is not in the network map"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-map | grep -q "^  model: FoddiCam Porta 2" || { echo "FAIL: no model in the network map"; exit 1; }; \
+	  ! grep -q "citofono" build/test/healthtest-$$fw.log || { echo "FAIL: a device's name is in the log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	end	leak	pid " || { echo "FAIL: no automatic repair in the history"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	explain	leak	Explanation (stand-in): the computer has room again." || { echo "FAIL: no explanation in the history, or its request was malformed"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	idle-memory	auto	-	end	settings	pid " || { echo "FAIL: no idle program in the history"; exit 1; }; \
 	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
@@ -1651,26 +1850,30 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis anthropic claude-haiku-5-5 2 220 0 0 60 52000 0$$" || { echo "FAIL: the two diagnoses (leak, idle program) are not in the usage ledger"; exit 1; }; \
 	  printf 'budget daily=0 monthly=1000\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
 	  python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
-	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=150 QEMU_KEYS_AFTER="init: all services running" \
-	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent wait:1 app:settings until:settings:_ready wait:1 \
+	  QEMU_SETTLE=4 QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=300 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_locked h i ret until:is_not_sent until:AI_budget_used_up wait:1 dump:build/screen-budget-stop-$$fw.ppm \
+	      move:-2000,-2000 move:1241,604 press release wait:1 app:settings until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,471 press release until:settings:_page_agents wait:1 \
 	      move:-2000,-2000 move:500,452 press release until:settings:_page_providers wait:1 \
-	      move:-2000,-2000 move:760,383 press release until:form_for_a_new_agent_(custom) wait:1 \
+	      move:-2000,-2000 move:760,363 press release until:form_for_a_new_agent_(custom) wait:1 \
 	      shift-s e c o n d o tab s e c o n d minus m o d e l tab s e c o n d dot t e s t tab tab $$(sed 's/./& /g' build/test-keys/second-agent-key) wait:1 dump:build/screen-agent-form-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:added_with_its_key wait:1 \
-	      move:-2000,-2000 move:580,491 press release until:diagnosis_asks_0_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:with_a_key,_diagnosis_asks_1 wait:1 \
-	      move:-2000,-2000 move:438,491 press release until:diagnosis_asks_1_0 wait:1 \
-	      move:-2000,-2000 move:895,383 press release until:form_for_a_new_agent_(local) wait:1 \
+	      move:-2000,-2000 move:681,482 press release until:diagnosis_asks_0_1 wait:1 \
+	      move:-2000,-2000 move:578,482 press release until:agents:_diagnosis_asks_1 wait:1 \
+	      move:-2000,-2000 move:578,482 press release until:diagnosis_asks_1_0 wait:1 \
+	      move:-2000,-2000 move:895,363 press release until:form_for_a_new_agent_(local) wait:1 \
 	      l o c a l e tab t i n y minus l o n g dot g g u f wait:1 dump:build/screen-agent-local-$$fw.ppm \
 	      move:-2000,-2000 move:848,679 press release until:agent_2_(local)_added wait:1 \
-	      move:-2000,-2000 move:722,491 press release until:diagnosis_asks_1_0_2 wait:1" \
-	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "1 row(s) of usage loaded" \
-	    "healthd: the memory-growth incident waits for Claude's diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" \
-	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, diagnosis asks 0" "settings: agents: form for a new agent (custom)" \
+	      move:-2000,-2000 move:784,482 press release until:diagnosis_asks_1_0_2 wait:1 \
+	      move:-2000,-2000 move:920,612 press release until:security_review_on wait:1 dump:build/screen-agents-$$fw.ppm \
+	      move:-2000,-2000 move:797,247 press release until:details_of_agent_1 wait:1 dump:build/screen-agent-details-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: budget of the system's AI work: no limit a day, " "2 row(s) of usage loaded" \
+	    "healthd: the memory-growth incident waits for a diagnosis" "claude-d: the AI budget for this month is used up: the incident is not sent" "claude-d: the AI budget for this month is used up: the fix is not sent" \
+	    "settings: page providers" "settings: agents: 1 agent(s), 1 with a key, security review off" "settings: agents: diagnosis asks 0" "settings: agents: optimization asks 0" "settings: agents: form for a new agent (custom)" \
 	    "claude-d: key of agent 1 saved" "settings: agents: agent 1 (custom) added with its key" \
-	    "settings: agents: 2 agent(s), 2 with a key, diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
-	    "settings: agents: 3 agent(s), 2 with a key, diagnosis asks 1 0 2" || exit 1; \
+	    "settings: agents: 2 agent(s), 2 with a key, security review off" "settings: agents: diagnosis asks 1 0" "settings: agents: agent 2 (local) added" \
+	    "settings: agents: 3 agent(s), 2 with a key, security review on" "settings: agents: diagnosis asks 1 0 2" \
+	    "claude-d: the AI budget for this month is used up: the security review is not sent" "shell: notification: AI budget used up" "settings: agents: details of agent 1" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
@@ -1694,7 +1897,7 @@ test-boot: test-deps
 	  mmd -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys; mcopy -o -i build/disk-health-$$fw.img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
 	  QEMU_NET=1 QEMU_MEM=256M QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_KEYS_AFTER="init: all services running" QEMU_KEYS="until:shell:_locked h i ret" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
-	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not diagnose the incident: error -5" \
+	    "claude-d: Secondo answered 400: bad chat completions request" "claude-d: Secondo did not give a diagnosis: error -5" \
 	    "claude-d: asking for a diagnosis (" "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" || exit 1; \
 	  ! mtype -i build/disk-health-$$fw.img ::/FoddiOS/agent-keys/1 >/dev/null 2>&1 || { echo "FAIL: the second agent's key is still on the disk as text"; exit 1; }; \
 	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute analysis 2 0\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/agents.conf; \
@@ -1706,21 +1909,32 @@ test-boot: test-deps
 	  ! grep -q "claude-d: asking for a diagnosis\|claude-d: asking Secondo" build/test/healthtest-$$fw.log || { echo "FAIL: the diagnosis left the computer although a local model has the task"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* diagnosis local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local model's diagnosis is not in the usage ledger at no cost"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img "$$report" | grep -q "^locale's diagnosis:" || { echo "FAIL: the report does not name the local model"; exit 1; }; \
+	done
+
+# Security, virtual machines and IPC.
+test-boot-vms: test-deps
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS ::/Downloads; \
 	  printf 'suspicious-file=auto\nexposed-service=auto\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
-	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=140 QEMU_KEYS_AFTER="init: all services running" \
-	    QEMU_KEYS="until:shell:_ready h i ret until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
+	  echo 'an old map' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-map; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-health-$$fw.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=180 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret $(SETUP_SKIP) until:shell:_health_card:_end_leak wait:1 dump:build/screen-health-card-$$fw.ppm move:-2000,-2000 move:1088,536 press release \
 	      until:at_the_user's_request wait:1 move:-2000,-2000 move:640,776 press release until:settings:_ready wait:1 \
 	      move:-2000,-2000 move:146,243 press release until:settings:_page_system wait:0.5 \
 	      move:-2000,-2000 move:716,472 press release until:settings:_page_health wait:1 \
 	      move:-2000,-2000 move:892,334 press release until:health_rule_memory-growth=auto wait:0.5 \
+	      until:closed_its_2 until:put_away:_fixed_by_FoddiOS:_NFS \
 	      move:-2000,-2000 move:918,668 press release until:settings:_health_diagnosis_on wait:1 dump:build/screen-health-page-$$fw.ppm \
-	      until:closed_its_2 move:-2000,-2000 move:890,212 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
-	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,386 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
+	      move:-2000,-2000 move:890,191 press release until:settings:_page_history wait:1 dump:build/screen-history-$$fw.ppm \
+	      move:-2000,-2000 move:905,230 press release until:NFS_ports_again wait:1 move:-2000,-2000 move:905,434 press release until:put_back wait:1 dump:build/screen-history-undone-$$fw.ppm \
 	      move:-2000,-2000 move:146,320 press release until:settings:_page_network wait:0.5 \
 	      move:-2000,-2000 move:654,528 press release until:settings:_page_devices wait:1 \
-	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm" \
+	      move:-2000,-2000 move:918,232 press release until:settings:_network_discovery_on move:-2000,-2000 until:netd:_lan:_sweep_done wait:1 move:600,420 wait:1 dump:build/screen-devices-$$fw.ppm \
+	      move:-2000,-2000 move:894,342 press release until:devices_as_a_map wait:1 move:-2000,-2000 move:650,382 press release until:settings:_page_device wait:1 \
+	      s a l o t t o tab c a s a wait:0.5 ret until:0a:00:02:02_saved wait:1 dump:build/screen-device-$$fw.ppm \
+	      move:-2000,-2000 move:366,120 press release until:settings:_page_devices wait:1 dump:build/screen-map-$$fw.ppm move:-2000,-2000 move:146,433 press release until:settings:_page_time" \
 	    tools/qemu-test.sh build/test/healthtest.iso $$fw timeout "shell: health card ready, End at 1088,536" \
 	      "healthd: notice: proposal: end leak (pid" "(rule memory-growth=ask)" "shell: health card: end leak (pid" \
 	      "shell: health card: end chosen" "healthd: repair: ended leak (pid" "at the user's request" \
@@ -1729,9 +1943,12 @@ test-boot: test-deps
 	      "settings: health diagnosis on" "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe' (a program or script with a document's extension" "moved to the quarantine as '" \
 	      "securityd: history: suspicious-file action logged" "securityd: warning: NFS allows no network: closed its 2 firewall port(s)" "securityd: history: exposed-service action logged" "settings: history: 3 action(s)" \
 	      "securityd: opened the NFS ports again at the user's request" "settings: history: 4 action(s)" \
-	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo " ": put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on" \
+	      "securityd: restored 'Downloads/fattura.pdf.exe' from the quarantine at the user's request" "settings: history: undo: put back" "settings: history: 5 action(s)" "settings: page history" "healthd: repair rules set: memory-growth=auto cpu-hog=ask low-memory=ask low-disk=ask idle-memory=ask suspicious-file=auto exposed-service=auto diagnose=on explain-fixes=on" \
+	      "securityd: lan: network discovery is off, the network map is deleted" \
 	      "settings: page devices" "settings: devices: discovery off, 0 device(s)" "netd: lan: network discovery allowed by the user in Settings" \
-	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" || exit 1; \
+	      "settings: network discovery on" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" "netd: lan: sweep done, 2 device(s) answered, 2 known" \
+	      "settings: devices as a map" "settings: page device" "settings: device 52:55:0a:00:02:02 saved" "settings: page time" \
+	      "shell: notification: fixed by FoddiOS: a file" "shell: notification: fixed by FoddiOS: NFS" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/network-discovery | grep -qx "on" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	asked	-	end	leak	pid " || { echo "FAIL: no accepted repair in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	suspicious-file	auto	restore:[0-9-]*fattura.pdf.exe	quarantine	Downloads/fattura.pdf.exe	" || { echo "FAIL: no quarantine in the history"; exit 1; }; \
@@ -1739,6 +1956,9 @@ test-boot: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	exposed-service	auto	allow:6/111/1/@nfs_map,6/2049/1/@nfs	close	NFS	" || { echo "FAIL: no closed NFS ports in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	exposed-service	asked	-	allow	NFS	allow:6/111/1/@nfs_map,6/2049/1/@nfs" || { echo "FAIL: the NFS ports were not opened again"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || { echo "FAIL: the file was not put back"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/device-names | grep -qx "52:55:0a:00:02:02 salotto" || { echo "FAIL: the device's name was not saved"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/device-groups | grep -qx "52:55:0a:00:02:02 casa" || { echo "FAIL: the device's group was not saved"; exit 1; }; \
+	  ! grep -q "salotto" build/test/healthtest-$$fw.log || { echo "FAIL: a device's name is in the log"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-devices-$$fw.ppm 600,600=27262b || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "memory-growth=auto" || exit 1; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/repair-rules | grep -qx "diagnose=on" || exit 1; \
@@ -1757,6 +1977,9 @@ test-boot: test-deps
 	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
+	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
+	    "[kernel] critical: the last session ended in a kernel panic: panic record test at src/main.rs:" \
+	    "[kernel] before the panic: " "panic record test: found" || exit 1; \
 	  tools/qemu-test.sh build/test/divtest.iso $$fw fail "CPU exception: Divide error" "RIP 0xffffffff8" || exit 1; \
 	  tools/qemu-test.sh build/test/pftest.iso $$fw fail "Page fault at 0xffffe000dead0000 (page not present, read, kernel mode)" || exit 1; \
 	  tools/qemu-test.sh build/test/stacktest.iso $$fw fail "Kernel stack overflow (page fault at 0xffffe8" || exit 1; \
@@ -1767,7 +1990,7 @@ test-boot: test-deps
 	  tools/qemu-test.sh build/test/usertest.iso $$fw pass "(fault) killed: Page fault at address 0x0" "(peek-kernel) killed: Page fault at address 0xffffffff80000000" "rejected as expected" "refused as expected" "threads: all checks passed" "user tests done, kernel still alive" || exit 1; \
 	  QEMU_CPU=qemu64,+svm,+npt QEMU_TIMEOUT=120 tools/qemu-test.sh build/test/vmtest.iso $$fw pass \
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
-	    "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
+	    "vm-check: ok: a debug exception goes to the guest's handler" "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
 	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
 	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
@@ -1794,7 +2017,7 @@ test-boot: test-deps
 	    "vm1: FoddiOS test guest: Linux 6.8.1 is up" "vm1: linux# uname -sr" "vm1: FoddiOS virtual disk." \
 	    "netd: NAT switch port for 02:fd:00:00:00:01" "netd: NAT switch: 192.168.137.101 for 02:fd:00:00:00:01" \
 	    "vm1: udhcpc: eth0 has 192.168.137.101" "vm1: 64 bytes from 10.0.2.2" \
-	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest halted" \
+	    "vm1: FoddiOS NAT test: TCP through NAT" "vm1: Address: 192.0.2.77" "vm1: guest powered off" \
 	    "vm1: disk: " "pixels lit, saved in vms/linux/screen.ppm" ) || exit 1; \
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/disk.img build/test/linux-vda-$$fw.img; \
 	  dd if=build/test/linux-vda-$$fw.img bs=512 skip=1 count=1 status=none | grep -q "Linux wrote this" \
@@ -1802,24 +2025,39 @@ test-boot: test-deps
 	  mcopy -o -i build/test/linux-disk-$$fw.img ::/vms/linux/screen.ppm build/screen-linux-vm-$$fw.ppm; \
 	  grep -h "vm1: Linux version\|vm1: 64 bytes\|vm1: FoddiOS NAT\|pixels lit" build/test/vmlinuxtest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/test/disk-vmmd-$$fw.img; $(call classic-bar,build/test/disk-vmmd-$$fw.img); \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=600 \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, starts with FoddiOS)" \
+	    "vmmd: ready, 0 machine(s)" "vmmd: created 'Test VM' (test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS)" \
 	    "vms-check: bad names, sizes and duplicates refused as expected" "vmmd: started 'Test VM' as vm32" \
-	    "vm32: guest: ping 192.168.137.1: reply" "vmmd: 'Test VM' ended (exit code 0)" "vms-check: all checks passed" || exit 1; \
-	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=300 \
+	    "vm32: guest: ping 192.168.137.1: reply" "vm32: processor 1 started" \
+	    "vm32: guest: 2 processors, this one is number 0" "vm32: guest: counted to 40000 together: right" \
+	    "vm32: guest: 1 processor(s) answered an interrupt" "vm32: guest: 10 timer interrupts" "vmmd: 'Test VM' ended (exit code 0)" "vmmd: took a snapshot of 'Test VM'" "vmmd: 'Test VM' is back at its snapshot" \
+	    "vms-check: 'Test VM' went back to its snapshot, disk and settings" "vms-check: all checks passed" || exit 1; \
+	  tools/mkvm-machine.sh build/test/disk-vmmd-$$fw.img build/linux-guest Linux || exit 1; \
+	  : "Two snapshot copies FoddiOS did not finish: a partial one, and a complete one not in its place yet."; \
+	  head -c 1000 /dev/zero | mcopy -i build/test/disk-vmmd-$$fw.img - ::/FoddiOS/vms/Linux/snapshot.new; \
+	  printf 'memory=32\ncpus=2\n' | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/snapshot.cfg"; \
+	  for f in snapshot.img disk.new; do echo copied | mcopy -i build/test/disk-vmmd-$$fw.img - "::/FoddiOS/vms/Test VM/$$f"; done; \
+	  QEMU_NET=1 QEMU_DISK=build/test/disk-vmmd-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=1200 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VMS_SCRIPT)" \
 	    tools/qemu-test.sh build/test/vmmdtest.iso $$fw timeout \
-	    "vmmd: ready, 1 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, starts with FoddiOS" \
+	    "vmmd: 'Linux': an interrupted copy was dropped (done)" "vmmd: 'Test VM': an interrupted copy was finished (done)" \
+	    "vmmd: ready, 2 machine(s)" "vmmd: machine 'Test VM': test guest, NAT switch, 32 MiB, 2 processor(s), starts with FoddiOS" \
 	    "vmmd: started 'Test VM' as vm32" "vms-check: 'Test VM' survived the restart" "vm32: guest halted" \
 	    "vmmd: settings of 'Test VM' saved" "vms-check: all checks passed" \
-	    "vms: ready, 1 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB)" \
-	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, autostart on" \
-	    "vms: showing the screen of 'Test VM'" || exit 1; \
+	    "vms: ready, 2 machine(s)" "vmmd: created 'Macchina 1' (test guest, NAT switch, 64 MiB, 1 processor(s))" \
+	    "vms: 'Macchina 1' now test guest, internal switch, 128 MiB, 2 processor(s), autostart on" \
+	    "vms: started 'Linux'" "vm32: linux# typed" "vm32: guest asked for a restart" "vm32: power button" \
+	    "vm32: guest powered off" "vmmd: 'Linux' ended (exit code 0)" "vmmd: 'Linux' is now 'Linux-2'" \
+	    "vmmd: took a snapshot of 'Macchina 1'" "vms: stopped 'Linux-2'" "vms: showing the screen of 'Test VM'" || exit 1; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Linux-2/vm.cfg" | grep -q "^guest=linux$$" \
+	    || { echo "FAIL: the machine's folder was not renamed"; exit 1; }; \
+	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/disk.img" | grep -q "^copied$$" \
+	    || { echo "FAIL: an interrupted snapshot copy was not put in place"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Test VM/vm.cfg" | grep -q "^memory=48$$" \
 	    || { echo "FAIL: vmmd did not save the new settings"; exit 1; }; \
 	  mtype -i build/test/disk-vmmd-$$fw.img "::/FoddiOS/vms/Macchina 1/vm.cfg" | tr '\n' ' ' \
-	    | grep -q "guest=test switch=internal memory=128 autostart=1" \
+	    | grep -q "guest=test switch=internal memory=128 cpus=2 autostart=1" \
 	    || { echo "FAIL: the app's machine was not saved"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-vm-$$fw.ppm has=f97316 has=0f172a has=e2e8f0 || exit 1; \
 	  QEMU_TIMEOUT=300 tools/qemu-test.sh build/test/ipctest.iso $$fw pass "ipc-client: all IPC checks passed" "ipc-server: stopping" "ipc test done" || exit 1; \
@@ -1849,6 +2087,95 @@ test-readonly: $(DISK)
 	  fi; \
 	done
 
+# FoddiFS (ADR-0091): disk-check makes volumes on empty disks, checks them
+# and writes a file until QEMU is killed in the middle of it; the next
+# boot must find everything that was synced, whole. A third boot shares a
+# folder of the volume and checks from the host that the permissions of the
+# folders in it hold over the web panel, SMB and NFS.
+FODDIFS_DISKS = QEMU_DISK_RW=1 QEMU_DISK2=build/journal-$$fw.img QEMU_DISK2_MODEL="FoddiOS journal" \
+	QEMU_DISK3=build/journal2-$$fw.img QEMU_DISK3_MODEL="FoddiOS second journal" QEMU_IDLE_TIMEOUT=180
+test-foddifs:
+	@cp $(ISO) build/test/foddifs.iso
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  : > build/journal-$$fw.img; truncate -s 256M build/journal-$$fw.img; \
+	  : > build/journal2-$$fw.img; truncate -s 160M build/journal2-$$fw.img; \
+	  $(FODDIFS_DISKS) QEMU_CUT=1 tools/qemu-test.sh build/test/foddifs.iso $$fw timeout \
+	    "storaged: formatted partition 1 on disk 1 as FoddiFS 'Archivio'" "foddifs: volume on disk 1 at sector 2048 mounted, " \
+	    "disk-check: journal: files and folders ok, 5 GiB file ok" "disk-check: journal: permissions ok" \
+	    "disk-check: journal: snapshots ok" "disk-check: journal: change of filesystem ok" "disk-check: journal: mirror ok" \
+	    "disk-check: journal: before the cut: 0 problem(s), 0 block(s) lost" "disk-check: journal: synced 64" || exit 1; \
+	  cut=$$(sed -n 's/.*journal: synced \([0-9]*\).*/\1/p' build/test/foddifs-$$fw.log | tail -1); \
+	  $(FODDIFS_DISKS) tools/qemu-test.sh build/test/foddifs.iso $$fw timeout \
+	    "disk-check: journal: after the cut: 0 problem(s), 0 block(s) lost" "disk-check: journal: done" || exit 1; \
+	  found=$$(sed -n 's/.*journal: found \([0-9]*\) whole.*/\1/p' build/test/foddifs-$$fw.log | tail -1); \
+	  [ "$$found" -ge "$$cut" ] || { echo "FAIL: $$cut chunks were synced, $$found found after the cut"; exit 1; }; \
+	  echo "    $$fw: power cut after $$cut synced chunks, $$found found whole"; \
+	  cp $(DISK) build/disk-permissions-$$fw.img; mmd -i build/disk-permissions-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  echo on | mcopy -i build/disk-permissions-$$fw.img - ::/FoddiOS/sharing || exit 1; \
+	  $(FODDIFS_DISKS) QEMU_SATA=1 QEMU_DISK=build/disk-permissions-$$fw.img QEMU_NET=1 \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/permissions-check.py "$$SERIAL_LOG" 18080 18445 18111 12049' \
+	    tools/qemu-test.sh build/test/foddifs.iso $$fw timeout "disk-check: journal: done" \
+	    "webadmin: sharing 'Casa' on Archivio as 'Casa'" "webadmin: a folder of share 'Casa' has its own permissions" \
+	    "webadmin: a folder of share 'Casa' follows the folder above" || exit 1; \
+	done
+
+# The same with one file of 5 GiB, cut at about 3.2 GiB, finished on the
+# next boot and read back in full. Not part of `make test`: it takes some
+# minutes and leaves an image of 5 GB in build/.
+test-foddifs-5g:
+	@cp $(ISO) build/test/foddifs-5g.iso; : > build/journal-5g.img; truncate -s 7G build/journal-5g.img
+	QEMU_CUT=1 QEMU_DISK_RW=1 QEMU_DISK2=build/journal-5g.img QEMU_DISK2_MODEL="FoddiOS journal 5G" QEMU_IDLE_TIMEOUT=2400 \
+	  tools/qemu-test.sh build/test/foddifs-5g.iso bios timeout "disk-check: journal: synced 53248"
+	QEMU_DISK_RW=1 QEMU_DISK2=build/journal-5g.img QEMU_DISK2_MODEL="FoddiOS journal 5G" QEMU_IDLE_TIMEOUT=3000 \
+	  tools/qemu-test.sh build/test/foddifs-5g.iso bios timeout "disk-check: journal: after the cut: 0 problem(s), 0 block(s) lost" \
+	    "disk-check: journal: after the end of the file: 0 problem(s), 0 block(s) lost" \
+	    "disk-check: journal: 5 GiB file complete and intact" "disk-check: journal: done"
+
+# A Windows disk (ADR-0108), on SATA and as a USB stick: Files opens both,
+# shows them read-only, refuses an encrypted file with its reason, and
+# copies the folder "Documenti" of each to the disk. The copies must be the
+# files tools/mkntfs.py wrote, byte for byte, and the images must not have
+# changed by one byte. Pulling the stick out unmounts its volume. Meanwhile
+# tools/ntfs-nfs-check.py tries to reach both disks over NFS: only the folder
+# shared on purpose answers, until the stick goes.
+# The rows of the sidebar: the disk (225), its folders, the two volumes
+# (417 and 449; "Users", which the setup makes, is one of the folders).
+# The first row of a folder is at 222, then every 28.
+NTFS_SCRIPT = seen:installcheck.exe_exited wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready wait:2 \
+  app:files until:files:_ready wait:1 move:-2000,-2000 move:135,417 press release until:files:_open_Vol(0):/ wait:1 dump:build/screen-ntfs-$$fw.ppm \
+  move:-2000,-2000 move:330,362 dclick until:files:_file_not_shown_(-13) wait:1 dump:build/screen-ntfs-refused-$$fw.ppm \
+  move:-2000,-2000 move:330,222 press release wait:0.5 ctrl-c until:files:_copied_'...' \
+  move:-2000,-2000 move:135,225 press release until:files:_open_Disk:/ wait:0.5 ctrl-v until:files:_pasted_'...' wait:1 \
+  move:-2000,-2000 move:135,481 press release until:files:_open_Vol(1):/ wait:1 \
+  move:-2000,-2000 move:330,222 press release wait:0.5 ctrl-c until:files:_copied_'...' \
+  move:-2000,-2000 move:135,225 press release until:files:_open_Disk:/ wait:0.5 ctrl-v until:files:_pasted_'...' wait:1 \
+  mon:device_del+usbstick until:storaged:_/vol2_unmounted wait:1
+
+test-ntfs: $(DISK) $(NTFS_DISK) $(NTFS_STICK) $(ISO)
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-ntfs-$$fw.img; cp $(NTFS_DISK) build/ntfs-sata-$$fw.img; cp $(NTFS_STICK) build/ntfs-usb-$$fw.img; \
+	  mmd -i build/disk-ntfs-$$fw.img ::/FoddiOS; echo on | mcopy -i build/disk-ntfs-$$fw.img - ::/FoddiOS/sharing; \
+	  echo allow=10.0.2.0/24 | mcopy -i build/disk-ntfs-$$fw.img - ::/FoddiOS/nfs; \
+	  printf 'foddios-accounts 1\nshare DaWindows on=Chiavetta nfs=1 path=Documenti\nend\n' | mcopy -i build/disk-ntfs-$$fw.img - ::/FoddiOS/accounts; \
+	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:12050-:2049" QEMU_HOST_CHECK='python3 tools/ntfs-nfs-check.py "$$SERIAL_LOG" 12050' \
+	  QEMU_IDLE_TIMEOUT=200 QEMU_SATA=1 QEMU_DISK=build/disk-ntfs-$$fw.img QEMU_DISK_RW=1 QEMU_DISK2=build/ntfs-sata-$$fw.img \
+	  QEMU_USB=1 QEMU_USB_DISK=build/ntfs-usb-$$fw.img QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(NTFS_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "ntfs: volume at sector 2048 mounted read-only, 16 MiB" \
+	      "storaged: volume at sector 2048 of disk 2 mounted as /vol1" "storaged: volume at sector 2048 of disk 3 mounted as /vol2" \
+	      "files: volume /vol1 'Disco Windows' (read-only)" "files: volume /vol2 'Chiavetta' (read-only)" \
+	      "files: open Vol(0):/ (7 items)" "files: file not shown (-13)" \
+	      "files: pasted '...' as 'Documenti'" "files: pasted '...' as 'Documenti (2)'" "storaged: /vol2 unmounted" || exit 1; \
+	  cmp $(NTFS_DISK) build/ntfs-sata-$$fw.img && cmp $(NTFS_STICK) build/ntfs-usb-$$fw.img || { echo "FAIL: a Windows disk was changed"; exit 1; }; \
+	  rm -rf build/ntfs-tree build/ntfs-copy-$$fw; mkdir -p build/ntfs-copy-$$fw; python3 tools/mkntfs.py tree build/ntfs-tree || exit 1; \
+	  LC_ALL=C.UTF-8 mcopy -s -i build/disk-ntfs-$$fw.img ::/Documenti "::/Documenti (2)" build/ntfs-copy-$$fw/ || exit 1; \
+	  for copy in "Documenti" "Documenti (2)"; do \
+	    diff -r build/ntfs-tree/Documenti "build/ntfs-copy-$$fw/$$copy" || { echo "FAIL: '$$copy' differs from the Windows disk"; exit 1; }; \
+	  done; \
+	  python3 tools/check-screen.py build/screen-ntfs-$$fw.ppm has=232a3b || exit 1; \
+	  echo "    $$fw: the copied files are the originals, the Windows disks are unchanged"; \
+	done
+
 # Sound (ADR-0083): the HD Audio driver and audiod on QEMU's ICH6 (BIOS)
 # and ICH9 (UEFI) controllers. audio-check plays 440 Hz and 1000 Hz as two
 # streams that audiod mixes; QEMU records the line out into a WAV file in
@@ -1858,7 +2185,7 @@ test-readonly: $(DISK)
 # PlaySound and 880 Hz through WASAPI, each alone, and records through
 # waveIn and WASAPI capture.
 test-audio:
-	@for fw in bios uefi; do \
+	@for fw in $(or $(TEST_FW),bios uefi); do \
 	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
 	  QEMU_AUDIO=build/test/audio-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=120 \
 	    tools/qemu-test.sh build/test/audiotest.iso $$fw timeout \
@@ -1866,7 +2193,9 @@ test-audio:
 	    "hda: codec 1: input path pin 5 -> converter 4" "hda: ready, playback yes, capture yes" \
 	    "audiod: ready, 48000 Hz, 2 channels, playback yes, capture yes" "audiod: mixing 2 stream(s)" \
 	    "audio-check: played 440 Hz and 1000 Hz together, 96000 and 96000 frames" \
-	    "audio-check: captured" "audio-check: done" "hda: playback stopped" \
+	    "audio-check: captured" "audio-check: recording without permission: denied" "audiod: a program ended, 1 stream(s) freed" \
+	    "audio-check: a program ended while it played, all 8 streams are free again" "audio-check: done" \
+	    "devmgr: started hda" "hda: interrupts arrive" "hda: playback stopped" \
 	    "winaudio.exe: starting" "winaudio.exe: waveOut played 660 Hz" "winaudio.exe: PlaySound played 550 Hz" \
 	    "winaudio.exe: WASAPI played 880 Hz, 72000 frames" "winaudio.exe: waveIn recorded 9600 bytes" \
 	    "winaudio.exe: WASAPI captured frames" "winaudio.exe: All sound checks passed" \
@@ -1876,6 +2205,159 @@ test-audio:
 	  start_at=$$(grep -an "winaudio.exe: starting" build/test/audiotest-$$fw.log | head -1 | cut -d: -f1); \
 	  if [ "$$start_at" -lt "$$done_at" ]; then echo "FAIL: winaudio.exe started before audio-check's tones ended"; exit 1; fi; \
 	  python3 tools/wavcheck.py build/test/audio-$$fw.wav 440,1000 660 550 880 || exit 1; \
+	done
+
+# The quick panel and the assistant's panel (ADR-0095), on the default
+# floating bar and with the stand-in Claude: the tiles switch Do not
+# disturb and the dark mode, the slider moves the volume, a click on the field turns the panel into the
+# chat, which grows to almost the whole screen and goes back step by step
+# with Escape, and asks before a folder is deleted. Then the Claude icon brings the same conversation back, a
+# click outside puts it away, and typing in the quick panel opens it with
+# what was typed.
+QUICK_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:3 \
+  move:-2000,-2000 move:667,764 press release until:shell:_quick_panel_open wait:1 dump:build/screen-quick-$$fw.ppm \
+  move:-2000,-2000 move:862,464 press release until:shell:_quick_panel_Quiet wait:1 \
+  move:-2000,-2000 move:684,532 press release until:shell:_appearance_saved_(maestrale_light) wait:1 dump:build/screen-quick-light-$$fw.ppm \
+  move:-2000,-2000 move:684,532 press release until:shell:_appearance_saved_(maestrale_dark) wait:1 \
+  move:-2000,-2000 move:749,590 press release until:shell:_volume_40 wait:1 dump:build/screen-quick-volume-$$fw.ppm \
+  move:-2000,-2000 move:700,692 press release until:claude:_ready wait:1 dump:build/screen-panel-empty-$$fw.ppm \
+  c i a o ret until:claude:_answer_done wait:1 dump:build/screen-panel-chat-$$fw.ppm \
+  ctrl-up until:claude:_panel_Full wait:2 dump:build/screen-panel-full-$$fw.ppm \
+  esc until:claude:_panel_Chat wait:1 c a r t e l l a ret until:claude:_asking_to_confirm wait:1 dump:build/screen-panel-confirm-$$fw.ppm \
+  move:-2000,-2000 move:905,682 press release until:claude:_answer_done wait:1 esc until:claude:_panel_hidden wait:1 \
+  move:-2000,-2000 move:786,764 press release until:claude:_panel_Chat wait:2 dump:build/screen-panel-again-$$fw.ppm \
+  move:-2000,-2000 move:60,400 press release until:claude:_panel_hidden wait:1 \
+  move:-2000,-2000 move:667,764 press release until:shell:_quick_panel_open wait:1 \
+  g until:claude:_panel_Chat wait:0.5 r a z i e ret until:claude:_answer_done wait:1 dump:build/screen-panel-typed-$$fw.ppm
+
+test-quick: $(DISK) $(TEST_KEYS)
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-quick-$$fw.img; cp $(DISK) $$img; mmd -i $$img ::/FoddiOS 2>/dev/null; \
+	  printf 'lang=it\nname=Valerio\n' | mcopy -o -i $$img - ::/FoddiOS/profile; \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
+	  QEMU_AUDIO=build/test/quick-$$fw.wav QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="$(QUICK_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "shell: taskbar bottom floating, buttons at 327,744" \
+	    "shell: quick panel open, Look { online: Some(true), quiet: false, dark: true, motion: true, volume: Some(Sound { volume: 70, muted: false, " \
+	    "shell: quick panel Ask" "shell: opening the assistant's panel" "claude: panel Chat 430x590 at 532,128" \
+	    "claude: ready, connected" "claude: asked (1 turns)" "claude: panel Full 1232x694 at 24,24" "claude: panel hidden" \
+	    "shell: quick panel open, Look { online: Some(true), quiet: true, dark: true, motion: true, volume: Some(Sound { volume: 40, muted: false, " \
+	    "claude: asking to confirm Claude" "claude: the user allowed it" "claude: asked (10 turns)" || exit 1; \
+	  grep -a -A999 "claude: asked (10 turns)" build/foddios-$$fw.log | grep -aq "claude: answer done" \
+	    || { echo "FAIL: the question typed in the quick panel got no answer"; exit 1; }; \
+	done
+
+# The AI agents (ADR-0064) besides Claude, with the stand-in services of
+# tools/nethelper.py. First boot: the chat and the storage optimization go
+# to a second service with an OpenAI-compatible API, tools included (one of
+# them hands a file to a model on this computer), and the
+# weekly security review goes to Claude as a batch, deleted once read.
+# Second boot, from a new disk and with a processor that has AVX2 (the
+# other boots have SSE2 only): the engine check runs with the wide
+# registers, a program asks the models through their API on the loopback
+# address, and the chat goes to a model on this computer, with no Claude
+# key and no request leaving the machine.
+test-agents: $(DISK) $(TEST_KEYS) $(LLM_FIXTURES)
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	python3 -c "import secrets; print(secrets.token_hex(24))" > build/test-keys/second-agent-key; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-agents-$$fw.img; log=build/test/agentstest-$$fw.log; \
+	  cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
+	  mmd -i $$img ::/FoddiOS/agent-keys; mcopy -o -i $$img build/test-keys/second-agent-key ::/FoddiOS/agent-keys/1; \
+	  mmd -i $$img ::/FoddiOS/models; mcopy -o -i $$img build/llm-long/tiny-long.gguf ::/FoddiOS/models/; \
+	  echo 'appunti che restano qui' | mcopy -o -i $$img - ::/docs/nota.txt; \
+	  printf 'review weekly\nprovider 0 kind=anthropic name=Claude\nprovider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1 price=600000/2500000\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute chat 1 0\nroute optimization 1 0\n' | mcopy -o -i $$img - ::/FoddiOS/agents.conf; \
+	  printf 'rules=167838493\nlast_run=0\n' | mcopy -o -i $$img - ::/FoddiOS/optimization.conf; \
+	  QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=180 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret $(SETUP_SKIP) until:security_review_was_deleted wait:1 \
+	      ctrl-spc until:claude:_ready wait:1 c i a o ret until:claude:_answer_done wait:0.5 r i a s s u m i ret until:claude:_answer_done wait:1 dump:build/screen-claude-second-$$fw.ppm \
+	      app:settings until:settings:_ready wait:1 move:-2000,-2000 move:146,509 press release until:settings:_page_optimization wait:1 \
+	      move:-2000,-2000 move:906,197 press release until:settings:_optimization_finished wait:1" \
+	    tools/qemu-test.sh build/test/agentstest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, key saved" \
+	    "claude-d: security review sent as a batch (" "claude-d: usage security claude-sonnet-5-6: 900 input (0 cached, 0 written to the cache), 100 output" \
+	    "claude-d: security review written to FoddiOS/reports/" "claude-d: the batch of the security review was deleted" \
+	    "claude: ready, Secondo" "claude-d: asking Secondo (1 turns, round 0)" "claude-d: tool list  (ok)" "claude-d: asking Secondo (1 turns, round 1)" \
+	    "claude-d: usage chat second-model: 210 input (0 cached, 0 written to the cache), 25 output" "claude-d: answer finished (0, 1 tool rounds)" "claude: answer done" \
+	    "claude-d: locale works on this computer for the assistant (" "claude-d: tool local model docs/nota.txt (ok)" "claude-d: usage chat tiny-long.gguf: " \
+	    "claude-d: optimization tool trim_volume" "claude-d: usage optimization second-model: " "optimd: run finished (with Secondo): " "settings: optimization finished: " || exit 1; \
+	  ! grep -q "claude-d: asking (" $$log || { echo "FAIL: a question of the user's went to Claude, not to the agent of the chat"; exit 1; }; \
+	  ! grep -q "$$(cat build/test-keys/second-agent-key)" $$log || { echo "FAIL: a key in the serial log"; exit 1; }; \
+	  report=$$(mdir -b -i $$img ::/FoddiOS/reports | grep '\.TXT$$\|\.txt$$' | head -1); \
+	  mtype -i $$img "$$report" | grep -q "^== [0-9:]* security-review" || { echo "FAIL: no security review in the day's report"; exit 1; }; \
+	  mtype -i $$img "$$report" | grep -q "^Review (stand-in): the computer looks safe" || { echo "FAIL: the answer of the batch is not in the report"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* security anthropic claude-sonnet-5-6 1 900 0 0 100 1400000 0$$" || { echo "FAIL: the review is not in the ledger at half the price"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat custom second-model 4 840 0 0 100 754000 0$$" || { echo "FAIL: the chat is not in the ledger at the user's price"; exit 1; }; \
+	  ! mtype -i $$img ::/FoddiOS/ai-review | grep -q batch || { echo "FAIL: the batch is still remembered"; exit 1; }; \
+	  mtype -i $$img ::/FoddiOS/optimization-report.txt | grep -q "^== Done (with Secondo) ==" || exit 1; \
+	  cp $(DISK) $$img; $(call classic-bar,$$img); mmd -i $$img ::/FoddiOS/models; \
+	  mcopy -o -i $$img build/llm-long/tiny-long.gguf build/llm/tiny-qwen2-k.gguf ::/FoddiOS/models/; \
+	  mmd -i $$img ::/FoddiOS/llm-test; mcopy -i $$img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'provider 0 kind=anthropic name=Claude\nprovider 2 kind=local name=locale model=tiny-long.gguf\nroute chat 0 2\n' | mcopy -o -i $$img - ::/FoddiOS/agents.conf; \
+	  echo on | mcopy -o -i $$img - ::/FoddiOS/llm-api; \
+	  QEMU_CPU=Haswell-noTSX QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=240 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="until:shell:_ready h i ret $(SETUP_SKIP) until:shell:_desktop_ready until:llm-check:_done wait:1 ctrl-spc until:claude:_ready wait:1 c i a o ret until:claude:_answer_done wait:1 dump:build/screen-claude-local-$$fw.ppm" \
+	    tools/qemu-test.sh build/test/agentstest.iso $$fw timeout "claude-d: ready, API at foddios.test:8445, no key yet" \
+	    "Registers for programs: x87, SSE and AVX" "llm-check: kernels for AVX2" "llm-check: the wide registers of two threads are kept" \
+	    "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
+	    "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llm-check: llmd answered as the reference" "llm-check: done" \
+	    "llmapi: on at http://127.0.0.1:11435/v1" "llm-check: API: lists the models" "llm-check: API: answered as the reference" "llm-check: API: streamed as the reference" \
+	    "llm-check: API: a web page and another host name are refused" "llm-check: API: waits while the user talks to a model" \
+	    "claude: ready, locale" "llmd: loaded tiny-long.gguf: 1 layers, 64 wide, " "claude-d: asking locale on this computer (1 turns, " \
+	    "claude-d: usage chat tiny-long.gguf: " "claude: answer done" || exit 1; \
+	  mtype -i $$img ::/FoddiOS/ai-usage.txt | grep -q "^[0-9]* chat local tiny-long.gguf 1 [0-9]* 0 0 [0-9]* 0 0$$" || { echo "FAIL: the local chat is not in the ledger at no cost"; exit 1; }; \
+	done
+
+# The desktop's sound controls (ADR-0090): audio-check plays 770 Hz while
+# the script moves the volume in the taskbar's flyout, mutes, unmutes and
+# moves the slider in Settings; the levels are measured in the WAV file.
+# Then a Windows program from the Start menu asks for the microphone, is
+# allowed, and records while the taskbar shows the red sign, until the
+# script turns the microphone off in Settings. The settings must be on the
+# disk afterwards.
+SOUND_SCRIPT = wait:1 h i ret $(SETUP_SKIP) until:shell:_desktop_ready seen:audio-check:_playing_770_Hz wait:3 \
+  move:-2000,-2000 move:1026,776 press release until:shell:_volume_open,_70 wait:1 \
+  move:-2000,-2000 move:1092,662 press release until:shell:_volume_40 wait:3 dump:build/screen-volume-$(1).ppm \
+  move:-2000,-2000 move:982,662 press release until:shell:_sound_muted wait:3 \
+  move:-2000,-2000 move:982,662 press release until:shell:_sound_on wait:3 \
+  move:-2000,-2000 move:1112,711 press release until:shell:_opening_Sound_settings until:settings:_sound:_volume_40 until:settings:_ready wait:1 \
+  move:-2000,-2000 move:758,198 press release until:settings:_sound:_volume_100 wait:3 dump:build/screen-sound-page-$(1).ppm \
+  app:recorder until:microphone_question_shown wait:2 dump:build/screen-microphone-ask-$(1).ppm \
+  move:-2000,-2000 move:788,411 press release until:shell:_microphone_allowed_for_recorder.exe \
+  until:shell:_microphone_in_use wait:2 dump:build/screen-microphone-$(1).ppm \
+  until:recorder.exe:_recorded_192000_bytes wait:1 \
+  move:-2000,-2000 move:930,512 press release until:settings:_sound:_microphone_off \
+  until:audiod:_recording_stopped:_no_longer_allowed until:shell:_microphone_no_longer_in_use wait:2 dump:build/screen-microphone-after-$(1).ppm
+
+test-sound: test-deps
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  if [ $$fw = bios ]; then ctrl=intel-hda; else ctrl=ich9-intel-hda; fi; \
+	  img=build/disk-sound-$$fw.img; cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  mmd -i $$img ::/recorder ::/ProgramData ::/ProgramData/Microsoft ::/ProgramData/Microsoft/Windows \
+	    "::/ProgramData/Microsoft/Windows/Start Menu" "::/ProgramData/Microsoft/Windows/Start Menu/Programs"; \
+	  mcopy -i $$img build/win/winaudio.exe ::/recorder/recorder.exe; \
+	  tools/mklnk.py build/recorder-$$fw.lnk 'C:\recorder\recorder.exe'; \
+	  mcopy -i $$img build/recorder-$$fw.lnk "::/ProgramData/Microsoft/Windows/Start Menu/Programs/Recorder.lnk"; \
+	  QEMU_AUDIO=build/test/sound-$$fw.wav QEMU_AUDIO_CTRL=$$ctrl QEMU_IDLE_TIMEOUT=300 QEMU_SETTLE=8 \
+	    QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call SOUND_SCRIPT,$$fw)" \
+	    tools/qemu-test.sh build/test/soundtest.iso $$fw timeout \
+	    "shell: sound: volume 70, input yes" "shell: volume 40" "shell: sound muted" "shell: sound on" \
+	    "settings: sound: volume 100" "recorder.exe: recording is not allowed yet" \
+	    "shell: may recorder.exe use the microphone?" "shell: microphone allowed for recorder.exe" \
+	    "shell: microphone in use, shown on the taskbar" "recorder.exe: recorded 192000 bytes after the permission" \
+	    "audiod: recording stopped: no longer allowed" "recorder.exe: the user stopped the recording" \
+	    "shell: microphone no longer in use" "shell: sound settings saved" "exited with code 71" || exit 1; \
+	  if grep -a "audio-check: FAILED\|recorder.exe: FAILED\|winaudio.exe: FAILED" build/test/soundtest-$$fw.log; then exit 1; fi; \
+	  python3 tools/check-screen.py build/screen-microphone-$$fw.ppm 977,776=f0656a 995,776=f0656a || exit 1; \
+	  python3 tools/check-screen.py build/screen-microphone-after-$$fw.ppm "977,776!=f0656a" || exit 1; \
+	  python3 tools/wavcheck.py build/test/sound-$$fw.wav --levels 770 3920 1280 0 1280 8000 || exit 1; \
+	  mtype -i $$img ::/FoddiOS/sound > build/sound-settings-$$fw.txt; \
+	  grep -q "^volume=100" build/sound-settings-$$fw.txt && grep -q "recorder.exe" build/sound-settings-$$fw.txt \
+	    || { echo "FAIL: the sound settings are not on the disk"; cat build/sound-settings-$$fw.txt; exit 1; }; \
 	done
 
 # Real open-source Windows programs (ADR-0086): Lua runs 19 of its own
@@ -1910,6 +2392,45 @@ test-winapps: $(WIN_APPS) $(DISK)
 # MSI); last an IPv6-only network (tools/net6peer.py, since the build
 # machine may have no IPv6): SLAAC, RDNSS and DHCPv6 DNS, ping6, an AAAA
 # lookup and HTTP over TCP/IPv6.
+# Virtual machines on an emulated Intel PC (V2, ADR-0015), in Bochs: QEMU
+# has no VT-x without hardware. Skipped, with a message, without Bochs.
+test-vmx:
+	@tools/bochs-test.sh build/test/vmtest.iso 60 \
+	  "Virtualization: Intel VT-x with extended page tables" "vm-check: 32-bit guest says: Hello from a virtual machine" \
+	  "vm-check: ok: a real-mode guest changes CR0 and reads it back" "vm-check: all virtualization checks passed" "vm test done"
+	@tools/bochs-test.sh build/test/vmnettest.iso 300 \
+	  "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
+	  "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
+	  "vm1: guest: ping 10.0.2.15: reply" "vm5: guest: ping 10.0.2.2: no ARP reply"
+# Wi-Fi with a stand-in card and three access points (ADR-0097): QEMU has
+# no Wi-Fi card. wifi-check joins WPA2, WPA3 and open networks, opens a
+# page over each and pulls the cable in and out; then the same is done by
+# hand in Settings. The log must show no network name and no password.
+WIFI_SCRIPT = wait:1 $(SETUP_DISK_KEYS) until:welcome:_ready until:wifi-check:_done wait:1 \
+  app:settings until:settings:_ready wait:0.5 \
+  move:-2000,-2000 move:262,322 press release until:settings:_page_network wait:0.5 dump:build/screen-wifi-network-$$fw.ppm \
+  move:-2000,-2000 move:710,282 press release until:settings:_page_wifi wait:3 \
+  move:-2000,-2000 move:700,307 press release wait:0.3 w r o n g spc o n e dump:build/screen-wifi-password-$$fw.ppm \
+  ret until:settings:_wifi:_Join_ok until:wifid:_not_joined:_the_password_is_not_accepted wait:1 dump:build/screen-wifi-wrong-$$fw.ppm \
+  move:-2000,-2000 move:700,387 press release wait:0.3 \
+  move:-2000,-2000 move:883,654 press release until:wifid:_connected_with_open wait:4 dump:build/screen-wifi-joined-$$fw.ppm
+
+test-wifi: $(DISK)
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  cp $(DISK) build/disk-wifi-$$fw.img; mmd -i build/disk-wifi-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  echo on | mcopy -o -i build/disk-wifi-$$fw.img - ::/FoddiOS/network-discovery; \
+	  QEMU_NET=1 QEMU_DISK=build/disk-wifi-$$fw.img QEMU_IDLE_TIMEOUT=60 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(WIFI_SCRIPT)" \
+	  tools/qemu-test.sh build/test/wifitest.iso $$fw timeout \
+	    "wifi-check: 3 networks listed" "wifi-check: wrong passwords refused, WPA2 and WPA3" \
+	    "wifi-check: joined with open, page opened" "wifi-check: joined with WPA2, page opened" \
+	    "wifi-check: joined with WPA3, page opened" "wifi-check: back by itself after a disconnection" \
+	    "wifi-check: moved to the other saved network" "wifi-check: cable in and out, a page over each" \
+	    "wifi-check: leave, off, on and forget ok" "wifi-check: done" "settings: page wifi" "settings: wifi: Join ok" || exit 1; \
+	  if grep -a "wifi-check: FAILED\|Sim-Net\|Sim-Pass" build/test/wifitest-$$fw.log; then \
+	    echo "FAIL: the Wi-Fi test failed, or the log shows a network name or a password"; exit 1; fi; \
+	done
+
 test-nics:
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	for nic in e1000:bios e1000e:uefi igb:bios; do \
@@ -1919,6 +2440,10 @@ test-nics:
 	    "devmgr: started e1000" "e1000: link up" "net-check: local: HTTP/1.1 200 OK" \
 	    "net-check: https-rsa: HTTP 200 with 100000 bytes" "net-check: echo server served 3 connections" "net-check: done" || exit 1; \
 	done; \
+	QEMU_NIC=e1000e QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_KEYS_AFTER="netd: DHCP lease" \
+	QEMU_KEYS="wait:2 mon:set_link+net0+off until:incident_network-down mon:set_link+net0+on until:incident_over:_network-down" \
+	tools/qemu-test.sh build/test/nettest.iso bios timeout "e1000: link down" \
+	  "healthd: warning: incident network-down: no network link for " "healthd: notice: incident over: network-down: back after " || exit 1; \
 	QEMU_NIC=virtio-intx QEMU_IDLE_TIMEOUT=90 QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:17007-:7,tcp:127.0.0.1:17009-:9" \
 	QEMU_HOST_CHECK='python3 tools/tcp-echo-check.py "$$SERIAL_LOG" "net-check: echo server listening" 17007 17009' \
 	tools/qemu-test.sh build/test/nettest.iso uefi timeout \
@@ -1935,11 +2460,133 @@ test-nics:
 	  grep -h "net-check: v6\|IPv6" build/test/net6test-$$fw.log | sed 's/^/    /'; \
 	done
 
+# The user's account (M28, SEC5, ADR-0096), on a machine with two screens.
+# First boot: the setup sets a password made for this run and connects
+# Claude (with the test key, against the stand-in API); Settings moves the
+# second screen below the first and locks after a minute without input. The
+# screen then locks by itself (black on the second screen), refuses a wrong
+# password and a wrong recovery code, and lets the right password in.
+# Nothing on the disk may show the key or the password. Second boot: the
+# key stays closed until the password is typed, the screens are where they
+# were left, a scheduled backup set up in the first boot runs only after the
+# sign-in (backupd gets the key that opens its passphrase from authd, SEC5b),
+# and Settings removes the password.
+ACCOUNT_KEYS := $(shell od -An -N6 -tx1 /dev/urandom | tr -d ' \n' | sed 's/./& /g')
+# Clears the destination that Settings > Backup suggests (19 letters).
+ACCOUNT_ERASE = backspace backspace backspace backspace backspace backspace backspace backspace backspace backspace \
+  backspace backspace backspace backspace backspace backspace backspace backspace backspace
+ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 dump@0:build/screen-account-password.ppm \
+  a b c ret a b c ret wait:1 backspace backspace backspace tab backspace backspace backspace \
+  $(ACCOUNT_KEYS) ret $(ACCOUNT_KEYS) ret until:shell:_setup_page_Code wait:0.5 ret until:shell:_setup_page_Claude wait:0.5 ret \
+  until:claude:_ready wait:1 f o d d i o s minus t e s t minus k e y minus n o t minus r e a l ret until:claude:_key_accepted wait:1 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:457,446 press release until:settings:_page_displays wait:1 \
+  move:-3000,-2000 move:732,286 press move:-157,98 release until:settings:_screen_arrangement_saved wait:1 \
+  move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 tab $(ACCOUNT_ERASE) slash d i s k slash shift-b a k \
+  tab tab $(BACKUP_TEST_KEYS) dump@0:build/screen-account-backup.ppm ret until:settings:_backup:_set_up_to wait:1 ret wait:1 \
+  move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 dump@0:build/screen-account-settings.ppm \
+  move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 tab wait:62 until:shell:_locked,_password_needed \
+  wait:1 dump@0:build/screen-account-lock.ppm dump@1:build/screen-account-lock-2.ppm a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password \
+  wait:1 dump@0:build/screen-account-wrong.ppm move:-3000,-2000 move:638,622 press release until:shell:_password_recovery \
+  a b c ret n o t t h e o n e ret n o t t h e o n e ret until:authd:_wrong_recovery_code wait:1 dump@0:build/screen-account-recover.ppm \
+  esc until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_signed_in_as wait:1 dump@0:build/screen-account-back.ppm
+ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
+  until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
+  seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
+  $(ACCOUNT_KEYS) move:-3000,-2000 move:695,387 press release until:settings:_accounts:_password_removed wait:1 dump@0:build/screen-account-removed.ppm
+
+test-accounts: $(DISK)
+	mkdir -p build/test
+	cp $(ISO) build/test/account1.iso
+	cp $(ISO) build/test/account2.iso
+	cp $(DISK) build/disk-account.img
+	echo stand-in | mcopy -i build/disk-account.img - ::/claude-test-server
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT_SCRIPT)" \
+	  tools/qemu-test.sh build/test/account1.iso bios timeout "authd: ready, no password" "shell: keyboard layout it" \
+	    "shell: folders ready in Users/Valerio" "backupd: new backup made in /disk/Bak" "authd: password set, the device key is encrypted with it" "claude-d: key saved" \
+	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "shell: no input for " "display: screens locked" \
+	    "authd: wrong password" "eventd: security event: sign-in (authd)" "authd: wrong recovery code" "authd: password accepted" \
+	    "display: screens unlocked" "shell: signed in as 'Valerio'" || exit 1; \
+	python3 tools/check-screen.py build/screen-account-lock-2.ppm 100,100=000000 640,400=000000 1200,700=000000 || exit 1; \
+	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' ') $$(echo $(BACKUP_TEST_KEYS) | tr -d ' '); do \
+	  if grep -aq "$$word" build/disk-account.img; then echo "a secret is readable on the disk"; exit 1; fi; \
+	done; \
+	mtype -i build/disk-account.img ::/FoddiOS/user-keys | head -c 4 | grep -q FUK1 || exit 1; \
+	mdir -i build/disk-account.img ::/FoddiOS/agent-keys.bin ::/Users/Valerio/Desktop ::/Users/Valerio/Documents >/dev/null || exit 1; \
+	if mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null 2>&1; then echo "the device key is on the disk"; exit 1; fi; \
+	mtype -i build/disk-account.img ::/FoddiOS/backup/passphrase | head -c 4 | grep -qx FBS1 || { echo "the backup passphrase is not sealed"; exit 1; }; \
+	if mdir -i build/disk-account.img ::/FoddiOS/backup/device-key >/dev/null 2>&1; then echo "backupd keeps a key of its own"; exit 1; fi; \
+	mtype -i build/disk-account.img ::/FoddiOS/backup/plan | sed -e 's/^schedule .*/schedule hourly 1/' -e 's|^source .*|source /disk/docs|' > build/account-plan; \
+	grep -qx "source /disk/docs" build/account-plan && grep -qx "schedule hourly 1" build/account-plan || exit 1; \
+	mcopy -o -i build/disk-account.img build/account-plan ::/FoddiOS/backup/plan; \
+	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT2_SCRIPT)" \
+	  tools/qemu-test.sh build/test/account2.iso bios timeout "authd: ready, waiting for the password" "shell: screens arranged as saved" \
+	    "shell: locked, password needed" "authd: wrong password" "authd: password accepted" "claude-d: the user signed in, key opened" \
+	    "backupd: ready, plan 'System' with 1 destination(s), waiting for the user to sign in" "backupd: the user signed in, the plan can run" \
+	    "backupd: scheduled run" "backupd: backup done" \
+	    "authd: password removed" "settings: accounts: password removed" || exit 1; \
+	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
+	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
+
+# Settings > Backup with a cloud drive (ADR-0058), against the stand-ins of
+# tools/nethelper.py: the sign-in to Dropbox (a QR code, cancelled), then to
+# Google Drive (a code to type elsewhere; the stand-in "approves" it), a
+# plan and a backup. For the second boot the saved token is replaced by a
+# wrong one, as if the user had taken the access back: the backup fails and
+# the page offers to sign in again, after which it works. That token is in
+# plain text, as builds before the sealed files kept it: backupd seals it,
+# and removes the key of its own that later builds had.
+# The card about the failed backup is up when Enter is pressed: it must not
+# take the keyboard from Settings. Last, Forget closes the access at the stand-in and removes every secret.
+CLOUD_OPEN = app:settings until:settings:_ready wait:1 move:-2000,-2000 move:280,678 press release until:settings:_page_backup wait:1
+CLOUD_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
+  until:shell:_desktop_ready wait:2 $(CLOUD_OPEN) \
+  move:-2000,-2000 move:915,241 press release until:settings:_backup:_kind_Cloud wait:1 dump:build/screen-cloud-form-$$fw.ppm \
+  move:-2000,-2000 move:894,321 press release until:settings:_backup:_signing_in_to_dropbox wait:1 a shift-b 3 wait:0.5 dump:build/screen-cloud-dropbox-$$fw.ppm \
+  move:-2000,-2000 move:919,445 press release until:settings:_backup:_sign-in_cancelled wait:0.5 \
+  move:-2000,-2000 move:579,321 press release until:settings:_backup:_cloud_gdrive wait:0.5 \
+  move:-2000,-2000 move:894,321 press release until:settings:_backup:_signing_in_to_gdrive wait:0.3 dump:build/screen-cloud-gdrive-$$fw.ppm \
+  until:settings:_backup:_signed_in_to_gdrive wait:1 dump:build/screen-cloud-signed-$$fw.ppm \
+  $(BACKUP_TEST_KEYS) ret until:settings:_backup:_set_up_to wait:1 ret wait:1 ret until:settings:_backup:_done wait:1 dump:build/screen-cloud-done-$$fw.ppm
+CLOUD_AGAIN_SCRIPT = until:shell:_locked v a l e r i o ret until:shell:_signed_in_as wait:2 $(CLOUD_OPEN) \
+  ret until:settings:_backup:_run_failed wait:1 dump:build/screen-cloud-again-$$fw.ppm \
+  move:-2000,-2000 move:863,325 press release until:settings:_backup:_signed_in_to_gdrive wait:1 \
+  seen:shell:_notification:_the_last_backup_failed wait:1 ret until:settings:_backup:_done wait:1 dump:build/screen-cloud-renewed-$$fw.ppm \
+  move:-2000,-2000 move:762,211 press release until:settings:_backup:_forget_armed wait:0.5 dump:build/screen-cloud-forget-$$fw.ppm \
+  press release until:settings:_backup:_forget_done wait:1 dump:build/screen-cloud-forgotten-$$fw.ppm
+
+# Each firmware gets a stand-in of its own: the cloud keeps the backup made in
+# it, and the first run must find an empty one.
+test-backup-cloud:
+	@cp $(ISO) build/test/cloudtest.iso; cp $(ISO) build/test/cloudagain.iso; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  ( python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	  img=build/disk-cloud-$$fw.img; cp $(DISK) $$img; $(call classic-bar,$$img); \
+	  echo stand-in | mcopy -i $$img - ::/backup-test-server; \
+	  QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=3 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CLOUD_SCRIPT)" \
+	    tools/qemu-test.sh build/test/cloudtest.iso $$fw timeout "backupd: sign-in to dropbox started" "settings: backup: sign-in cancelled" \
+	      "backupd: signed in to gdrive" "settings: backup: signed in to gdrive" "backupd: new backup made in FoddiOS-Backup" \
+	      "settings: backup: set up to FoddiOS-Backup" "settings: backup: done" "settings: backup: 1 destination(s), 1 snapshot(s)" || exit 1; \
+	  mtype -i $$img ::/FoddiOS/backup/plan | grep -qx "destination gdrive FoddiOS-Backup" || exit 1; \
+	  for f in passphrase secrets; do mtype -i $$img ::/FoddiOS/backup/$$f | head -c 4 | grep -qx FBS1 || { echo "FAIL: $$f is not sealed"; exit 1; }; done; \
+	  printf '1 wrong\n' | mcopy -o -i $$img - ::/FoddiOS/backup/secrets; \
+	  head -c 32 /dev/urandom | mcopy -i $$img - ::/FoddiOS/backup/device-key; \
+	  QEMU_NET=1 QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=3 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CLOUD_AGAIN_SCRIPT)" \
+	    tools/qemu-test.sh build/test/cloudagain.iso $$fw timeout "backupd: FoddiOS/backup/secrets was plain text and is now encrypted" "backupd: its own key is not needed any more and is removed" "backupd: ready, plan 'System' with 1 destination(s)" \
+	      "backupd: destination 1 (gdrive) cannot be reached: SignIn" "settings: backup: run failed" "backupd: signed in to gdrive" \
+	      "settings: backup: done" "settings: backup: 1 destination(s), 2 snapshot(s)" "backupd: plan forgotten" "backupd: access to gdrive closed" "settings: backup: forget done" || exit 1; \
+	  mtype -i $$img ::/FoddiOS/backup/state | grep -q "result=0 .*signin=0" || exit 1; \
+	  for f in plan passphrase secrets device-key; do ! mdir -i $$img ::/FoddiOS/backup/$$f >/dev/null 2>&1 || { echo "FAIL: $$f is still there after Forget"; exit 1; }; done ) || exit 1; \
+	done
+
 # Installation (M19): from the ISO onto an empty 2 GiB SATA disk, through
 # the welcome window's "Install FoddiOS" button and the installer's two
 # pages (Enter on each); then the installed disk must boot without the
 # ISO under BIOS and UEFI, from slot A, with both partitions mounted.
-INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+INSTALL_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
   dump:build/screen-installer.ppm ret wait:1 ret until:installer:_done wait:1 dump:build/screen-installed.ppm
 
@@ -1948,13 +2595,13 @@ INSTALL_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:
 # the update server fails the second check (HTTP 503), so the shell shows a
 # notification card; the bell opens the list, which is cleared. Last, the
 # browser runs its own update.
-UPDATES_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+UPDATES_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:welcome:_ready wait:2 app:settings until:settings:_ready wait:1 \
   move:-2000,-2000 move:262,550 press release until:settings:_page_updates wait:1 \
   move:-2000,-2000 move:868,208 press release until:updated:_check_asked wait:3 dump:build/screen-updates.ppm \
   move:-2000,-2000 move:915,331 press release until:settings:_updates:_restart_at_night_on wait:1 \
   move:-2000,-2000 move:868,208 press release until:shell:_notification:_update_check_failed wait:1 dump:build/screen-update-failed.ppm \
-  move:-2000,-2000 move:706,764 press release until:shell:_notification_list_open wait:1 \
+  move:-2000,-2000 move:726,764 press release until:shell:_notification_list_open wait:1 \
   dump:build/screen-notices.ppm move:-2000,-2000 move:1194,598 press release until:shell:_notifications_cleared wait:1 \
   app:browser until:browser:_ready wait:1
 
@@ -1992,14 +2639,14 @@ test-install: $(TEST_KEYS)
 	  --app browser=$(USER_BIN)/browser:1.0.1 --app-build $$(($$(cut -d' ' -f2 build/initrd/version) + 2))
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	cp build/install.img build/install-bios.img; \
-	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=360 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/installed.iso bios timeout 'Command line: "slot=a updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "updated: update server foddios.test:8449/releases/latest/download" "redirects to foddios.test" "updated: manifest refused: Signature" "eventd: security event: update (updated)" \
 	    "updated: package verified" "updated: installed 0.2.2" "into slot b" \
 	    "updated: no restart needed: 1 app(s) and 1 service(s) changed" "updated: about updated without a restart" \
 	    "init: restarted timed from its update" "updated: timed restarted from its update" \
 	    "updated: 0.2.2" "applied without a restart" "updated: restarting into the update" || exit 1; \
-	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=360 QEMU_SATA=1 QEMU_DISK=build/install-bios.img QEMU_DISK_RW=1 \
 	  tools/qemu-test.sh build/test/updated.iso bios timeout 'Command line: "slot=b updatetest"' "updated: running 0.2.2" \
 	    "updated: trial boot of slot b" "updated: about: the system's copy is current again" \
 	    "updated: slot b confirmed" "updated: up to date (0.2.2" \
@@ -2009,7 +2656,7 @@ test-install: $(TEST_KEYS)
 	mtype -i build/install-esp.img ::/foddios/state | grep -q "^current b" || exit 1; \
 	! mtype -i build/install-esp.img ::/foddios/state | grep -q "^trial" || exit 1; \
 	cp build/install-bios.img build/install-uefi.img; \
-	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
+	QEMU_BOOT_DISK=1 QEMU_NET=1 QEMU_IDLE_TIMEOUT=360 QEMU_SATA=1 QEMU_DISK=build/install-uefi.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="updated: up to date" QEMU_KEYS="$(UPDATES_SCRIPT)" \
 	  tools/qemu-test.sh build/test/installed.iso uefi timeout 'Command line: "slot=b updatetest"' "fat-system: FAT32 volume mounted" \
 	    "fat: FAT32 volume mounted" "updated: running 0.2.2" "updated: up to date (0.2.2" "shell: ready" \
@@ -2018,7 +2665,7 @@ test-install: $(TEST_KEYS)
 	    "updated: restart into updates at night by itself" "updated: check failed" "settings: updates: Failed, 0.2.2" \
 	    "shell: notification: update check failed" "shell: notification list open, 1 notification(s)" \
 	    "shell: notifications cleared" "shell: browser runs its update" "browser: ready" || exit 1; \
-	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 713,756=6383c6 || exit 1; \
+	python3 tools/check-screen.py build/screen-update-failed.ppm 906,649=f0a030 733,756=6383c6 || exit 1; \
 	python3 tools/check-screen.py build/screen-notices.ppm 1000,679!=000000 || exit 1; \
 	dd if=build/install-uefi.img of=build/install-esp.img bs=512 skip=4096 count=1048576 status=none; \
 	mtype -i build/install-esp.img ::/foddios/apps/browser/current | grep -q "^1.0.1 " || exit 1; \
@@ -2028,7 +2675,7 @@ test-install: $(TEST_KEYS)
 # an EFI system partition, as Windows makes it) and must stay untouched;
 # FoddiOS is installed on the second, chosen in the installer, and finds
 # its partitions there when it boots with both disks attached.
-INSTALL2_SCRIPT = wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-v a l e r i o ret \
+INSTALL2_SCRIPT = wait:1 $(SETUP_KEYS) \
   until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
   down until:installer:_chose_disk_2 wait:1 dump:build/screen-installer-disks.ppm ret wait:1 ret until:installer:_done wait:1
 
@@ -2079,6 +2726,98 @@ test-install-disks: $(DISK)
 	    "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done"
 	fsck.fat -n build/disk-nvme.img
 
+# Next to another system (ADR-0098): a disk with a stand-in for one (its
+# own partitions, boot sector, EFI program and firmware boot entry) and
+# free space. The installer proposes the free space by itself; afterwards
+# the other partitions must have the same bytes, FoddiOS must start, and
+# the other system must start from the start-up menu. Under UEFI (boot
+# entries in the firmware's variables, kept in a file), then under BIOS
+# (boot sector), then with a disk that fails in the middle of the
+# installation, which must leave the disk as it was, and with a disk that
+# starts in UEFI mode under BIOS, which must be refused.
+INSTALL_BESIDE_SCRIPT = wait:1 $(SETUP_KEYS) \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:$(1)-choice.ppm ret wait:1 dump:$(1)-confirm.ppm ret until:installer:_$(2) wait:1 dump:$(1)-end.ppm
+REFUSED_SCRIPT = wait:1 $(SETUP_KEYS) \
+  until:welcome:_ready wait:2 move:-2000,-2000 move:363,431 press release until:installer:_ready wait:1 \
+  dump:build/screen-beside-refused.ppm esc until:installer:_closed
+# In the start-up menu: the entry below FoddiOS.
+CHOOSE_OTHER = down wait:0.5 ret
+BESIDE := build/test/beside
+
+test-install-alongside:
+	@$(MAKE) --no-print-directory -j4 test-beside-uefi test-beside-bios test-beside-fail test-beside-refused
+
+# The disk and the names of the logs of one of them.
+beside-files = mkdir -p build/test && tools/mkother.sh $(BESIDE)-$(1).img $(2) && for n in "" -start -other; do ln -f $(ISO) $(BESIDE)-$(1)$$n.iso; done
+
+# UEFI.
+test-beside-uefi:
+	$(call beside-files,uefi)
+	cp /usr/share/OVMF/OVMF_VARS_4M.fd $(BESIDE)-vars.fd
+	# The other system starts once and registers itself.
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_BOOT_DISK=firmware QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh $(BESIDE)-uefi-other.iso uefi timeout "OTHER: boot entry added" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-uefi.img > $(BESIDE)-uefi.sums
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call INSTALL_BESIDE_SCRIPT,build/screen-beside-uefi,done_next)" \
+	  tools/qemu-test.sh $(BESIDE)-uefi.iso uefi timeout "Firmware: UEFI" "installer: disk holds Some(Windows), free Ok(7501824)" \
+	    "installer: next to another system: boot 681984..1730559, data 1730560..8183807 of 8388608 sectors" \
+	    "installer: start-up menu: Other OS (firmware entry)" "added, first in order" "installer: done next to another system"
+	tools/partsums.py $(BESIDE)-uefi.img | diff $(BESIDE)-uefi.sums -
+	sgdisk -v $(BESIDE)-uefi.img | grep -q "No problems found"
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_BOOT_DISK=firmware QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh $(BESIDE)-uefi-start.iso uefi timeout 'Command line: "slot=a"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "shell: ready"
+	QEMU_VARS=$(BESIDE)-vars.fd QEMU_BOOT_DISK=firmware QEMU_REBOOT=1 QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-uefi.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="Other OS" QEMU_KEYS="$(CHOOSE_OTHER)" \
+	  tools/qemu-test.sh $(BESIDE)-uefi-other.iso uefi timeout "OTHER: its boot entry is there" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-uefi.img | diff $(BESIDE)-uefi.sums -
+	rm -f $(BESIDE)-uefi.img
+
+# BIOS.
+test-beside-bios:
+	$(call beside-files,bios,bios)
+	QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img \
+	  tools/qemu-test.sh $(BESIDE)-bios-other.iso bios timeout "OTHER: boot code running" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-bios.img > $(BESIDE)-bios.sums
+	QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call INSTALL_BESIDE_SCRIPT,build/screen-beside-bios,done_next)" \
+	  tools/qemu-test.sh $(BESIDE)-bios.iso bios timeout "Firmware: BIOS" \
+	    "installer: next to another system: boot 684032..1732607, data 1732608..8183807 of 8388608 sectors" \
+	    "installer: disk holds Some(Linux), free Ok(7501824)" "installer: start-up menu: Linux (boot sector)" "installer: done next to another system"
+	tools/partsums.py $(BESIDE)-bios.img | diff $(BESIDE)-bios.sums -
+	sgdisk -v $(BESIDE)-bios.img | grep -q "No problems found"
+	QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=120 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img QEMU_DISK_RW=1 \
+	  tools/qemu-test.sh $(BESIDE)-bios-start.iso bios timeout 'Command line: "slot=a"' "fat-system: FAT32 volume mounted" \
+	    "fat: FAT32 volume mounted" "updated: running $(shell cat VERSION)" "shell: ready"
+	QEMU_BOOT_DISK=1 QEMU_IDLE_TIMEOUT=60 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-bios.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="Linux" QEMU_KEYS="$(CHOOSE_OTHER)" \
+	  tools/qemu-test.sh $(BESIDE)-bios-other.iso bios timeout "OTHER: boot code running" "OTHER: ready"
+	tools/partsums.py $(BESIDE)-bios.img | diff $(BESIDE)-bios.sums -
+	rm -f $(BESIDE)-bios.img
+
+# A write error in FoddiOS's data partition: everything goes back.
+test-beside-fail:
+	$(call beside-files,fail,bios)
+	tools/partsums.py $(BESIDE)-fail.img --all > $(BESIDE)-fail.sums
+	QEMU_FAIL_WRITE=1732608 QEMU_IDLE_TIMEOUT=300 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-fail.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(call INSTALL_BESIDE_SCRIPT,build/screen-beside-fail,failed_during)" \
+	  tools/qemu-test.sh $(BESIDE)-fail.iso bios timeout "installer: partition table put back as it was" "installer: failed during Format"
+	tools/partsums.py $(BESIDE)-fail.img --all | diff $(BESIDE)-fail.sums -
+	rm -f $(BESIDE)-fail.img
+
+# A disk whose system starts in UEFI mode, on a computer started in BIOS
+# mode: the start-up menu could not start it, so the installer refuses.
+test-beside-refused:
+	$(call beside-files,refused)
+	tools/partsums.py $(BESIDE)-refused.img --all > $(BESIDE)-refused.sums
+	QEMU_IDLE_TIMEOUT=200 QEMU_SATA=1 QEMU_DISK=$(BESIDE)-refused.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(REFUSED_SCRIPT)" \
+	  tools/qemu-test.sh $(BESIDE)-refused.iso bios timeout "installer: disk holds Some(Windows), free Err(StartsUefi)" "installer: closed"
+	tools/partsums.py $(BESIDE)-refused.img --all | diff $(BESIDE)-refused.sums -
+	rm -f $(BESIDE)-refused.img
+
 # Dell PowerEdge R710 (ADR-0037), as close as QEMU gets: two Westmere
 # sockets with 16 threads, two NUMA nodes, 6 GiB (so that memory above
 # 4 GiB is in use), disks on a MegaRAID controller. First the test disk as
@@ -2090,7 +2829,7 @@ test-r710: $(DISK)
 	mkdir -p build/test
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-r710.img; \
-	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 \
+	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_SETTLE=5 \
 	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
 	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
 	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \

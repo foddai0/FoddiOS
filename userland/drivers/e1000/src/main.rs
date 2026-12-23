@@ -76,6 +76,8 @@ const CTRL_SLU: u32 = 1 << 6;
 const CTRL_RST: u32 = 1 << 26;
 const STATUS_LU: u32 = 1 << 1;
 const RCTL_EN: u32 = 1 << 1;
+/// Unicast promiscuous: frames for every address.
+const RCTL_UPE: u32 = 1 << 3;
 /// Multicast promiscuous: IPv6 neighbour discovery needs the all-nodes and
 /// solicited-node groups, and a filter table is not worth it for them.
 const RCTL_MPE: u32 = 1 << 4;
@@ -383,9 +385,11 @@ impl Nic {
         Ok(())
     }
 
-    fn check_link(&mut self) {
+    /// Reads the state of the link; true when it changed.
+    fn check_link(&mut self) -> bool {
         let up = self.read(STATUS) & STATUS_LU != 0;
-        if up != self.link {
+        let changed = up != self.link;
+        if changed {
             self.link = up;
             let speed = match self.read(STATUS) >> 6 & 3 {
                 0 => 10,
@@ -398,6 +402,7 @@ impl Nic {
                 println!("e1000: link down");
             }
         }
+        changed
     }
 }
 
@@ -439,7 +444,9 @@ fn main() -> i32 {
         if msg.label == NOTIFICATION {
             let _ = ipc::notify_after(events, POLL, POLL_MS);
             let _ = nic.read(ICR);
-            nic.check_link();
+            if nic.check_link() {
+                let _ = ipc::notify_signal(NETD_EVENTS, net::NIC_LINK_EVENT);
+            }
             if nic.has_frame() {
                 let _ = ipc::notify_signal(NETD_EVENTS, 1);
             }
@@ -466,12 +473,20 @@ fn main() -> i32 {
                 Some(buf) => Ok(nic.take_frame(buf) as u64),
                 None => Err(EINVAL),
             },
+            net::NIC_ALL_FRAMES => {
+                let own = nic.read(RCTL) & !RCTL_UPE;
+                nic.write(RCTL, if msg.data[0] != 0 { own | RCTL_UPE } else { own });
+                Ok(0)
+            }
             _ => Err(EINVAL),
         };
         let mut reply = Message::new(0);
         match result {
             Ok(v) => reply.data[0] = v,
             Err(e) => reply.label = e as u64,
+        }
+        if msg.label == net::NIC_INFO {
+            reply.data[1] = net::LINK_KNOWN | if nic.link { net::LINK_UP } else { 0 };
         }
         let _ = ipc::reply(token, &reply);
     }

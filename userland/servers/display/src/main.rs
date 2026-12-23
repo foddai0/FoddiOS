@@ -103,6 +103,8 @@ struct Surface {
     layer: u64,
     decorated: bool,
     popup: bool,
+    /// A popup that takes the keyboard focus when shown.
+    takes_focus: bool,
     alpha: bool,
     /// Frosted glass (`SURFACE_GLASS`): the rounded rectangle, in surface
     /// coordinates, below which the desktop is blurred, and its radius.
@@ -112,6 +114,10 @@ struct Surface {
     z: u32,
     title: [u8; 32],
     title_len: usize,
+    /// Keys without a key code are sent too (`FLAG_ALL_KEYS`).
+    all_keys: bool,
+    /// Showing it leaves the keyboard where it is (`FLAG_NO_FOCUS`).
+    no_focus: bool,
     /// The program redraws at a new size when asked (`FLAG_RESIZABLE`).
     resizable: bool,
     /// Bytes of pixel memory mapped at `addr`.
@@ -144,6 +150,17 @@ enum Caption {
 const CAPTIONS: [Caption; 3] = [Caption::Minimize, Caption::Maximize, Caption::Close];
 
 impl Surface {
+    /// Whether a click at (x, y) is on the popup: on its frosted pane,
+    /// which can be much smaller than the surface it moves in, or anywhere
+    /// on a surface without one.
+    fn holds(&self, x: i32, y: i32) -> bool {
+        self.rect.contains(x, y)
+            && self.glass.is_none_or(|(g, _)| {
+                let edge = Rect::new(g.x - 1, g.y - 1, g.w + 2, g.h + 2);
+                edge.contains(x - self.rect.x, y - self.rect.y)
+            })
+    }
+
     /// The window including title bar (decorated) or just the content.
     fn frame(&self) -> Rect {
         if self.decorated {
@@ -286,6 +303,9 @@ struct Server {
     remote_pending: [Option<Output>; MAX_OUTPUTS],
     remote_pending_ring: u64,
     /// The machine's own screens while the desktop is on remote ones.
+    /// Places of screens kept by [`OUTPUT_CONFIGURE`] calls that said more
+    /// would follow.
+    staged: Option<[Option<Output>; MAX_OUTPUTS]>,
     local_outputs: Option<[Option<Output>; MAX_OUTPUTS]>,
     /// Eased pointer movement between screens.
     ease: bool,
@@ -317,6 +337,11 @@ struct Server {
     /// When the input driver read the mouse event being handled
     /// (milliseconds since boot).
     input_time: u64,
+    /// When the user last touched the keyboard or the mouse.
+    last_input: u64,
+    /// The screens are locked: the only surface that is shown and gets
+    /// input (its id; ADR-0096).
+    lock: Option<u32>,
     hover: Hit,
     placed: i32,
     /// The system clipboard: the server's own copy of the text (memory,
@@ -496,10 +521,26 @@ impl Server {
 
     /// Moves the `n`-th output to (x, y) and optionally makes it primary.
     /// Screens may not overlap and must all be connected by touching edges.
-    fn configure(&mut self, n: usize, x: i32, y: i32, primary: bool) -> Result<(), i64> {
+    /// With `more` the place is only kept, until the call without it.
+    fn configure(
+        &mut self,
+        n: usize,
+        x: i32,
+        y: i32,
+        primary: bool,
+        more: bool,
+    ) -> Result<(), i64> {
         let slot =
             self.outputs.iter().enumerate().filter(|(_, o)| o.is_some()).nth(n).ok_or(EINVAL)?.0;
+        // What was kept for later calls is for the screens there were then.
+        let sizes = |o: &[Option<Output>; MAX_OUTPUTS]| o.map(|o| o.map(|o| (o.rect.w, o.rect.h)));
+        let staged = self.staged.take().filter(|s| sizes(s) == sizes(&self.outputs));
         let mut new = self.outputs;
+        for (new, staged) in new.iter_mut().zip(staged.iter().flatten()) {
+            if let (Some(new), Some(staged)) = (new, staged) {
+                (new.rect, new.primary) = (staged.rect, staged.primary);
+            }
+        }
         let o = new[slot].as_mut().unwrap();
         o.rect = Rect::new(x, y, o.rect.w, o.rect.h);
         if primary {
@@ -507,6 +548,10 @@ impl Server {
                 o.primary = false;
             }
             new[slot].as_mut().unwrap().primary = true;
+        }
+        if more {
+            self.staged = Some(new);
+            return Ok(());
         }
         if !valid_layout(&new) {
             return Err(EINVAL);
@@ -701,6 +746,45 @@ impl Server {
         }
     }
 
+    // ---- locked screens -----------------------------------------------
+
+    /// Whether `s` is shown: visible, and not hidden by the lock.
+    fn shown(&self, s: &Surface) -> bool {
+        s.visible && self.lock.is_none_or(|id| id == s.id)
+    }
+
+    /// Who gets the keys: the locked screen's surface, else the focus.
+    fn key_target(&self) -> Option<usize> {
+        match self.lock {
+            Some(id) => {
+                self.surfaces.iter().position(|s| s.is_some_and(|s| s.id == id && s.visible))
+            }
+            None => self.focus,
+        }
+    }
+
+    /// Locks every screen to the shell's surface `id`; 0 unlocks.
+    fn set_lock(&mut self, id: u64) -> Result<(), i64> {
+        let lock = match id {
+            0 => None,
+            id => Some(self.surfaces[self.find(BADGE_SHELL, id).ok_or(EINVAL)?].unwrap().id),
+        };
+        if lock.is_some() != self.lock.is_some() {
+            println!("display: screens {}", if lock.is_some() { "locked" } else { "unlocked" });
+        }
+        self.lock = lock;
+        // Nothing half done with the pointer goes on under the lock.
+        self.capture = None;
+        self.drag = None;
+        self.sizing = None;
+        self.pressed = None;
+        self.title_click = None;
+        self.hover = Hit::None;
+        self.cursor = self.cursor_now();
+        self.compose(self.bounds());
+        Ok(())
+    }
+
     // ---- composition --------------------------------------------------
 
     /// Surface indices from bottom to top.
@@ -750,7 +834,7 @@ impl Server {
         let mut r = r;
         for _ in 0..MAX_SURFACES {
             let mut grown = r;
-            for s in self.surfaces.iter().flatten().filter(|s| s.visible) {
+            for s in self.surfaces.iter().flatten().filter(|s| self.shown(s)) {
                 if let Some(g) = s.glass_rect().filter(|g| !g.intersect(&grown).is_empty()) {
                     grown = grown.union(&g);
                 }
@@ -769,10 +853,11 @@ impl Server {
             let local = Rect::new(area.x - ox, area.y - oy, area.w, area.h);
             let mut c = Canvas::new(o.back(), o.rect.w, o.rect.h, o.rect.w as usize);
             c.set_clip(local);
-            c.fill_rect(local, color::desktop());
+            let ground = if self.lock.is_some() { Color::hex(0) } else { color::desktop() };
+            c.fill_rect(local, ground);
             for &i in &order[..n] {
                 let s = self.surfaces[i].as_ref().unwrap();
-                if !s.visible || s.footprint().intersect(&area).is_empty() {
+                if !self.shown(s) || s.footprint().intersect(&area).is_empty() {
                     continue;
                 }
                 // Draw in this screen's coordinates.
@@ -880,14 +965,14 @@ impl Server {
     fn show(&mut self, i: usize, visible: bool) {
         let Some(s) = self.surfaces[i].as_mut() else { return };
         s.visible = visible;
-        let (layer, popup) = (s.layer, s.popup);
+        let (layer, keyless) = (s.layer, s.no_focus || s.popup && !s.takes_focus);
         if visible && s.decorated && s.z == 0 {
             let f = s.frame();
             println!("display: window '{}' at {},{} size {}x{}", s.title(), f.x, f.y, f.w, f.h);
         }
         if visible {
             self.raise(i);
-            if layer != LAYER_BACKGROUND && !popup {
+            if layer != LAYER_BACKGROUND && !keyless {
                 self.set_focus(Some(i));
             }
             self.compose_surface(i);
@@ -1154,7 +1239,7 @@ impl Server {
         let (order, n) = self.order();
         for &i in order[..n].iter().rev() {
             let s = self.surfaces[i].as_ref().unwrap();
-            if !s.visible {
+            if !self.shown(s) {
                 continue;
             }
             if s.layer == LAYER_NORMAL {
@@ -1248,8 +1333,8 @@ impl Server {
             for i in 0..MAX_SURFACES {
                 if let Some(s) = self.surfaces[i]
                     && s.popup
-                    && s.visible
-                    && !s.rect.contains(self.x, self.y)
+                    && self.shown(&s)
+                    && !s.holds(self.x, self.y)
                 {
                     self.show(i, false);
                     self.send_to(i, EventKind::Dismissed, 0, 0, 0);
@@ -1429,7 +1514,14 @@ impl Server {
         }
     }
 
-    fn key(&mut self, code: u32) {
+    /// A key press: its code, and which key it was (`Event::position`).
+    fn key(&mut self, code: u32, position: u32) {
+        if self.lock.is_some() {
+            if let Some(i) = self.key_target() {
+                self.send_key(i, EventKind::Key, code, position);
+            }
+            return;
+        }
         if code == key::ASK_CLAUDE || code == key::OPEN_START {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
@@ -1442,16 +1534,35 @@ impl Server {
             self.surfaces[i].is_some_and(|s| s.visible && s.popup && s.owner == BADGE_SHELL)
         });
         if let Some(i) = popup.or(self.focus) {
-            self.send_to(i, EventKind::Key, code, self.x, self.y);
+            self.send_key(i, EventKind::Key, code, position);
         }
     }
 
     /// A key was released: the focused window hears of it (games follow
     /// held keys). System shortcuts and the shell's popups only act on
     /// presses.
-    fn key_up(&mut self, code: u32) {
-        if let Some(i) = self.focus {
-            self.send_to(i, EventKind::KeyUp, code, self.x, self.y);
+    fn key_up(&mut self, code: u32, position: u32) {
+        if let Some(i) = self.key_target() {
+            self.send_key(i, EventKind::KeyUp, code, position);
+        }
+    }
+
+    /// A key without a key code, for a focused window that asked for all
+    /// keys (`FLAG_ALL_KEYS`).
+    fn unnamed_key(&mut self, position: u32, released: bool) {
+        if let Some(i) = self.key_target()
+            && self.surfaces[i].is_some_and(|s| s.all_keys)
+        {
+            let kind = if released { EventKind::KeyUp } else { EventKind::Key };
+            self.send_key(i, kind, 0, position);
+        }
+    }
+
+    fn send_key(&mut self, i: usize, kind: EventKind, code: u32, position: u32) {
+        if let Some(s) = self.surfaces[i] {
+            let mut e = Event::new(kind, s.id, code, self.x, self.y);
+            e.position = position;
+            self.send(s.owner, e);
         }
     }
 
@@ -1498,6 +1609,7 @@ impl Server {
             layer,
             decorated,
             popup: msg.data[2] & FLAG_POPUP != 0,
+            takes_focus: msg.data[2] & FLAG_FOCUS != 0,
             alpha: msg.data[2] & FLAG_ALPHA != 0,
             glass: None,
             visible: false,
@@ -1505,6 +1617,8 @@ impl Server {
             title: [0; 32],
             title_len: 0,
             resizable: decorated && msg.data[2] & FLAG_RESIZABLE != 0,
+            all_keys: msg.data[2] & FLAG_ALL_KEYS != 0,
+            no_focus: msg.data[2] & FLAG_NO_FOCUS != 0,
             capacity,
             restore: None,
             target: None,
@@ -1564,6 +1678,11 @@ impl Server {
         let shell = badge == BADGE_SHELL;
         let system = shell || badge & BADGE_SYSTEM != 0;
         let surface = |s: &Server| s.find(badge, msg.data[0]).ok_or(EINVAL);
+        if matches!(msg.label, INPUT_KEY | INPUT_MOUSE | INPUT_POINTER | INPUT_CODE)
+            && matches!(badge, BADGE_INPUT | BADGE_REMOTE)
+        {
+            self.last_input = syscall::uptime_ms();
+        }
         match msg.label {
             DISPLAY_HELLO if msg.cap != ipc::NO_CAP && badge != BADGE_INPUT => {
                 let mem = msg.cap as Handle;
@@ -1590,6 +1709,15 @@ impl Server {
                     self.slots.unmap(old.ring, old.ring_size);
                     if let Some((n, _)) = old.notify {
                         let _ = ipc::cap_close(n);
+                    }
+                    if shell {
+                        // The shell was restarted: what the old one drew
+                        // (a lock screen, perhaps) goes; a lock stays.
+                        for i in 0..MAX_SURFACES {
+                            if self.surfaces[i].is_some_and(|s| s.owner == badge) {
+                                self.destroy(i);
+                            }
+                        }
                     }
                 }
                 let p = self.primary();
@@ -1745,6 +1873,14 @@ impl Server {
                 reply.cap = cap as u64;
                 reply.data[0] = badge;
             }
+            CLIENT_SUMMON if shell => {
+                self.client(msg.data[0]).ok_or(EINVAL)?;
+                let ((x, y), (w, h)) = (unpack(msg.data[1]), unpack(msg.data[2]));
+                let size = (w.clamp(0, 0xffff) as u32) << 16 | h.clamp(0, 0xffff) as u32;
+                let mut e = Event::new(EventKind::Summon, 0, size, x, y);
+                e.position = msg.data[3] as u32;
+                self.send(msg.data[0], e);
+            }
             CLIENT_GONE if shell => {
                 let gone = msg.data[0];
                 for i in 0..MAX_SURFACES {
@@ -1767,7 +1903,9 @@ impl Server {
                     reply.data[0] = 1;
                     reply.data[1] = pack(o.rect.x, o.rect.y);
                     reply.data[2] = pack(o.rect.w, o.rect.h);
-                    reply.data[3] = o.primary as u64 | (self.ease as u64) << 1;
+                    reply.data[3] = o.primary as u64
+                        | (self.ease as u64) << 1
+                        | (self.local_outputs.is_some() as u64) << 2;
                 }
             }
             DISPLAY_STATS => {
@@ -1780,7 +1918,8 @@ impl Server {
             }
             OUTPUT_CONFIGURE if system => {
                 let (x, y) = unpack(msg.data[1]);
-                self.configure(msg.data[0] as usize, x, y, msg.data[2] & 1 != 0)?;
+                let (primary, more) = (msg.data[2] & 1 != 0, msg.data[2] & 2 != 0);
+                self.configure(msg.data[0] as usize, x, y, primary, more)?;
             }
             POINTER_EASE if system => {
                 self.ease = msg.data[0] & 1 != 0;
@@ -1789,6 +1928,10 @@ impl Server {
                     if self.ease { "on" } else { "off" }
                 );
                 self.outputs_changed();
+            }
+            SCREEN_LOCK if shell => self.set_lock(msg.data[0])?,
+            INPUT_IDLE if shell => {
+                reply.data[0] = syscall::uptime_ms().saturating_sub(self.last_input);
             }
             APPEARANCE_SET if system => self.set_appearance(msg.data[0] as u32),
             GPU_REGISTER if badge == BADGE_GPU && msg.cap != ipc::NO_CAP && self.gpu.is_none() => {
@@ -1821,15 +1964,17 @@ impl Server {
             }
             INPUT_CODE if badge == BADGE_REMOTE => {
                 let code = u32::try_from(msg.data[0]).map_err(|_| EINVAL)?;
-                self.key(code);
+                self.key(code, 0);
             }
             INPUT_KEY if badge == BADGE_INPUT || badge == BADGE_REMOTE => {
                 let code =
                     foddi_keymap::translate(self.layout, msg.data[0] as u8, msg.data[1] as u8);
+                let position = (msg.data[0] & 0xff | (msg.data[1] & 0xff) << 8) as u32;
+                let released = msg.data[2] == 1;
                 match code {
-                    Some(code) if msg.data[2] == 1 => self.key_up(code),
-                    Some(code) => self.key(code),
-                    None => {}
+                    Some(code) if released => self.key_up(code, position),
+                    Some(code) => self.key(code, position),
+                    None => self.unnamed_key(position, released),
                 }
             }
             KEYBOARD_LAYOUT => {
@@ -1882,8 +2027,9 @@ impl Server {
                 reply.data[1] = self.clip_seq;
             }
             WINDOW_LIST | WINDOW_ACTIVATE | CLIENT_NEW | CLIENT_GONE | OUTPUT_CONFIGURE
-            | POINTER_EASE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE | REMOTE_BEGIN
-            | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER | INPUT_CODE => {
+            | POINTER_EASE | SCREEN_LOCK | INPUT_IDLE | GPU_REGISTER | INPUT_KEY | INPUT_MOUSE
+            | REMOTE_BEGIN | REMOTE_OUTPUT | REMOTE_COMMIT | REMOTE_END | INPUT_POINTER
+            | INPUT_CODE => {
                 return Err(EPERM);
             }
             _ => return Err(EINVAL),
@@ -1993,8 +2139,8 @@ fn draw_frame(
 }
 
 /// Cells of working memory for frosted glass: enough for a pane of
-/// 1024 x 640 pixels, or a taskbar across an 8K screen.
-const FROST_WORDS: usize = 2 * 256 * 160;
+/// 1600 x 1100 pixels (the assistant's panel at its largest).
+const FROST_WORDS: usize = 2 * 400 * 275;
 
 /// The working memory of [`frost::frost`].
 fn frost_scratch() -> &'static mut [u32] {
@@ -2067,6 +2213,7 @@ fn main() -> i32 {
         gpu: None,
         remote_pending: [None; MAX_OUTPUTS],
         remote_pending_ring: 0,
+        staged: None,
         local_outputs: None,
         ease: true,
         fonts: Fonts::load(),
@@ -2087,6 +2234,8 @@ fn main() -> i32 {
         pressed: None,
         title_click: None,
         input_time: 0,
+        last_input: 0,
+        lock: None,
         hover: Hit::None,
         placed: 0,
         clip: None,

@@ -20,7 +20,7 @@ Mounts: `boot` (initfs over the initrd, read-only), `disk` (fat on the
 first virtio or SATA disk) and `usb` (a second fat on the USB disk served
 by the xHCI driver; requests answer `ENODEV` while no stick is plugged
 in). See ADR-0019. `storaged` adds `vol1`, `vol2`, … for the FAT32
-volumes of the other disks (ADR-0024, `storage.md`).
+and FoddiFS volumes of the other disks (ADR-0024, ADR-0091, `storage.md`).
 
 ## Filesystem servers
 
@@ -39,19 +39,42 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 8 `TRUNCATE` | `data[0]` file id, `data[1]` new size (at most the size) | – |
 | 9 `RENAME` | old path then new path in the buffer, `data[0]` and `data[1]` their lengths | – |
 | 10 `REMOVE` | path in the buffer, `data[0]` its length | – (`ENOTEMPTY` for a folder with entries) |
-| 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector |
+| 11 `STATFS` | – | `data[0]` size of the file system in bytes, `data[1]` free bytes; from `fat` on a fixed disk also `data[2]` the disk's number plus one and `data[3]` the volume's first sector; bit 32 of `data[2]` is set by servers that never change their volume (`ntfs`) |
 | 12 `DETACH` | – | – (the client's open files are closed and its buffer slot is freed; servers keep 64 slots) |
 | 13 `TRIM` | – | `data[0]` sectors of free space passed to the disk's `TRIM` (ADR-0048); `EINVAL` when the disk cannot trim |
 | 14 `FRAGMENTATION` | – | `data[0]` files, `data[1]` files in more than one piece, `data[2]` pieces, `data[3]` clusters in files, `data[4]` clusters of fragmented files, `data[5]` runs of free clusters (`fs::Fragmentation`) |
 | 15 `DEFRAG` | `data[0]` files to move at most | `data[0]` files moved, `data[1]` fragmented files left, `data[2]` files that found no free run large enough |
 | 16 `SHARE` | `data[0]` file id, `data[1]` what this open does, `data[2]` what it lets other opens do (bits 1 read, 2 write, 4 delete) | – (`EBUSY` when it conflicts with another open's claim) |
 | 17 `LOCK` | `data[0]` file id, `data[1]` offset, `data[2]` length, `data[3]` flags (1 exclusive, 2 unlock) | – (`EAGAIN` when another open holds a conflicting lock, `ENOENT` when unlocking a range that is not locked) |
+| 18 `SYNC` | – | – (every change so far survives a power cut; `EIO` when earlier changes were lost; `fat` writes through and answers `EINVAL`) |
+| 19 `ATTRIBUTES` | `data[0]` file id | `data[1]` mode (9 bits, and 0o1000 when the file's own permissions count and not those of the folder it is in), `data[2]` owner \| group << 32, `data[3]` last change, `data[4]` creation (milliseconds since 1970), `data[5]` entries of the access list, which is in the buffer (`fs::Access`, 8 bytes each: 1 for a group, rights, 2 zeros, id) |
+| 20 `SET_ATTRIBUTES` | `data[0]` file id \| what to set << 32 (1 mode, 2 owner, 4 group, 8 last change, 16 access list), the rest as above | – |
+| 21 `SNAPSHOT` | `data[0]` 0 list, 1 make, 2 delete, 3 go back to; `data[1]` position (list) or length of the name in the buffer | list: name in the buffer, `data[0]` its length, `data[1]` when it was made; `ENOENT` past the last |
+| 22 `CHECK` | – | `data[0]` problems, `data[1]` files, `data[2]` folders, `data[3]` blocks in use, `data[4]` blocks lost (the volume is read in full and not changed) |
+| 23 `IDENTITY` | `data[0]` user number, `data[1]` 1, `data[2]` groups (at most 16), whose numbers are in the buffer (4 bytes each); `data[1]` 0: for itself again | – (`EINVAL` from servers without permissions, which refuse nothing) |
+
+`IDENTITY` says for whom a client asks from then on. A client that never
+sends it asks for itself and is not limited; it is for the file servers of
+the network (`smbd`, `nfsd`, `webadmin`), and it is not a sign-in: the server
+believes its client. What the permissions refuse answers `EACCES`
+(ADR-0091), and so do `TRIM`, `SET_ATTRIBUTES`, `SNAPSHOT` and `CHECK` for
+anybody but the client itself. The rights on a file are settled when it is
+opened: `OPEN` and `CREATE` also reply `data[4]`, what the user may *not* do
+with it (4 read, 2 write, 1 enter; 0 without permissions).
 
 File ids belong to the client (badge) that opened them. "Last change" is
 a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |
 day), time in bits 0–15 (hour << 11 | minute << 5 | second / 2); 0 when
 unknown. Read-only filesystems (`initfs`) answer requests 6–10 with
 `EROFS`.
+
+### ntfs
+
+Windows volumes, read-only (ADR-0108): requests 6–10 and every other one
+that would change the volume answer `EROFS`; `SYNC` succeeds. `OPEN` and
+`READ` answer `EACCES` for encrypted files and `ENOTSUP` (-95) for links
+and for files stored in a way the reader does not know. Names ignore case
+as the volume's own table says. This server never changes the disk.
 
 ### fat
 
@@ -76,6 +99,17 @@ each other. Closing a file, or `DETACH`, drops its claim and its locks.
 Servers without these requests (`initfs`) answer `EINVAL`, which clients
 take as "no sharing modes here".
 
+### foddifs
+
+FoddiFS volumes (ADR-0091). Changes are made permanent together: when a
+written file is closed, at `DETACH` and `SYNC`, and at most a second after
+the first of them. An open file that was removed can no longer be used.
+`WRITE` may start past the end and `TRUNCATE` may make a file longer; what
+was never written reads as zeros. `.snapshots` in the root lists the
+snapshots; it is not shown in the root's listing, and everything in it
+answers `EROFS` to changes. Going back to a snapshot closes every open file.
+Requests 14 and 15 answer `EINVAL`. Requests 18–22 are its own.
+
 ## Block drivers
 
 | Label | Request | Reply |
@@ -87,6 +121,7 @@ take as "no sharing modes here".
 | 6 `HEALTH` | – | self-monitoring (`fs::Health`: SMART for SATA, the health log page for NVMe); `ENOSYS` without it |
 | 7 `IDENTIFY` | – | `data[0]` media (0 unknown, 1 hard disk, 2 SSD, 3 NVMe, 4 virtual, 5 USB, 6 mirror) \| features << 8 (1 TRIM, 2 self-monitoring) \| rpm << 32; `data[1..4]` serial (20 bytes); `data[4]` firmware (8 bytes) (`fs::Identity`) |
 | 8 `TRIM` | `data[0]` first sector, `data[1]` count | – (the sectors' contents are no longer needed: ATA DATA SET MANAGEMENT, NVMe Dataset Management, virtio discard; `ENOSYS` when the disk cannot) |
+| 10 `FLUSH` | – | – (every write answered before is on the disk itself, not in its cache; ATA FLUSH CACHE, NVMe Flush, SCSI SYNCHRONIZE CACHE, virtio flush; `megaraid` answers success without flushing) |
 
 `fat` defragments a file by copying it into a free run of clusters large
 enough for all of it, linking the run, pointing the directory entry at it

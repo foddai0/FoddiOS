@@ -12,15 +12,17 @@
 
 #![no_std]
 
+pub mod batch;
+
 use foddi_json as json;
 use foddi_tls::Error;
 use foddi_tls::http::{Stream, Streaming};
 
 /// The model of the assistant the user talks to.
-pub const MODEL: &str = "claude-opus-5-5";
+pub const MODEL: &str = "claude-opus-5-6";
 /// The model for background work that needs judgement with tools (the
 /// storage optimization): half the price of [`MODEL`].
-pub const MODEL_BALANCED: &str = "claude-sonnet-5-5";
+pub const MODEL_BALANCED: &str = "claude-sonnet-5-6";
 /// The cheapest model, for short background answers from data it is
 /// given (the diagnosis of an incident).
 pub const MODEL_SMALL: &str = "claude-haiku-5-5";
@@ -80,6 +82,13 @@ impl<'a> Request<'a> {
 /// loop.
 pub fn build_request(req: &Request, turns: &[Turn], tail: &[u8], out: &mut [u8]) -> Option<usize> {
     let mut w = json::Writer::new(out);
+    write_request(req, turns, tail, true, &mut w);
+    if w.overflow { None } else { Some(w.len) }
+}
+
+/// Writes the request, streamed or as one of a batch (which takes neither
+/// `stream` nor `fallbacks`).
+fn write_request(req: &Request, turns: &[Turn], tail: &[u8], stream: bool, w: &mut json::Writer) {
     w.raw("{\"model\":");
     w.string(req.model);
     w.raw(",\"max_tokens\":");
@@ -92,9 +101,11 @@ pub fn build_request(req: &Request, turns: &[Turn], tail: &[u8], out: &mut [u8])
         v /= 10;
     }
     w.bytes(&digits[n..]);
-    w.raw(",\"stream\":true");
+    if stream {
+        w.raw(",\"stream\":true");
+    }
     // Claude Haiku 5.5 has no server-side fallback for refusals.
-    if !req.model.starts_with("claude-haiku") {
+    if stream && !req.model.starts_with("claude-haiku") {
         w.raw(",\"fallbacks\":\"default\"");
     }
     if let Some(effort) = req.effort {
@@ -141,7 +152,6 @@ pub fn build_request(req: &Request, turns: &[Turn], tail: &[u8], out: &mut [u8])
         w.raw("]");
     }
     w.raw("}");
-    if w.overflow { None } else { Some(w.len) }
 }
 
 /// The tokens a request was billed for, as the API reports them.

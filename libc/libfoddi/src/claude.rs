@@ -13,7 +13,10 @@ use crate::syscall::EINVAL;
 /// Attach the shared buffer (`cap` = memory object).
 pub const CLAUDE_ATTACH: u64 = 1;
 /// Status. Reply: `data[0]` = 1 when a key is saved, `data[1]` = 1 when
-/// Claude has full control (no confirmations).
+/// the assistant has full control (no confirmations), `data[2]` = 1 when
+/// an agent is ready for the storage optimization, `data[3]` = length of
+/// the name, in the buffer, of the agent that would answer a question (0:
+/// none is ready), `data[4]` = its kind (`foddi_agents::Provider`).
 pub const CLAUDE_STATUS: u64 = 2;
 /// Check the key in the buffer (`data[0]` bytes) with the API and save it.
 /// Fails with `EACCES` when the API refuses it.
@@ -22,8 +25,15 @@ pub const CLAUDE_SET_KEY: u64 = 3;
 pub const CLAUDE_FORGET: u64 = 4;
 /// Start an answer to the conversation in the buffer (`data[0]` bytes,
 /// turns as: 1 byte role (0 user, 1 Claude), 4 bytes length little
-/// endian, UTF-8 text). `data[1]` bit 0: allow web search.
+/// endian, UTF-8 text). `data[1]` bit 0: allow web search. The first
+/// ready agent of the chat, in the user's order, is asked (`ENOENT`: none
+/// is ready). Reply: `data[0]` = length of its name
+/// in the buffer, `data[1]` = its kind.
 pub const CLAUDE_ASK: u64 = 5;
+/// The badge of Mail's capability: its questions carry text from
+/// strangers, so they get no tools, no web search and none of the user's
+/// files, and it may do nothing but attach, look at the status and ask.
+pub const BADGE_MAIL: u64 = 4;
 /// Wait for the next piece of the answer. Reply: `data[0]` = kind
 /// (`PIECE_*`), `data[1]` = text length in the buffer or stop code.
 pub const CLAUDE_NEXT: u64 = 6;
@@ -37,7 +47,8 @@ pub const CLAUDE_SET_FULL_CONTROL: u64 = 8;
 /// Starts an optimization session (ADR-0048): the report is in the
 /// buffer (`data[0]` length). Claude gets the disk maintenance tools,
 /// whose calls come back as [`PIECE_TOOL`] for the client to run.
-/// `EAGAIN` while another client's answer streams.
+/// `EAGAIN` while another client's answer streams. The reply names the
+/// agent, as for [`CLAUDE_ASK`].
 pub const CLAUDE_OPTIMIZE: u64 = 9;
 /// The result of the pending [`PIECE_TOOL`]: text in the buffer
 /// (`data[0]` length), `data[1]` = 1 when it is an error.
@@ -110,6 +121,9 @@ pub const ACTION_NETWORK_DEVICES: u64 = 14;
 pub const ACTION_NAME_DEVICE: u64 = 15;
 /// Read the state of the backups (S7, ADR-0058).
 pub const ACTION_BACKUP_STATUS: u64 = 16;
+/// Had a model on this computer do a piece of work (first path: the file
+/// it worked on, if any).
+pub const ACTION_LOCAL_MODEL: u64 = 17;
 
 /// Stop codes of `PIECE_DONE`.
 pub const STOP_END: u64 = 0;
@@ -137,12 +151,31 @@ pub enum Piece<'a> {
     Searching,
     Done(u64),
     Error(&'a str),
-    /// An action Claude took: code, first path, second path, success.
+    /// An action the agent took: code, first path, second path, success.
     Action(u64, &'a str, &'a str, bool),
     /// An action waiting for the user's answer (`confirm`).
     Confirm(u64, &'a str, &'a str),
     /// A tool call to run: name and input (JSON).
     Tool(&'a str, &'a str),
+}
+
+/// The agent that answers: the name the user gave it and its kind.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AgentName {
+    name: [u8; 24],
+    len: usize,
+    /// `foddi_agents::Provider` as a number; 0 is Claude.
+    pub kind: u64,
+}
+
+/// Kinds of [`AgentName`] programs tell apart.
+pub const AGENT_CLAUDE: u64 = 0;
+pub const AGENT_LOCAL: u64 = 3;
+
+impl AgentName {
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.name[..self.len]).unwrap_or("")
+    }
 }
 
 /// A connection to `claude-d`.
@@ -180,6 +213,27 @@ impl Claude {
         let mut msg = Message::new(CLAUDE_STATUS);
         call(self.server, &mut msg)?;
         Ok((msg.data[0] == 1, msg.data[1] == 1))
+    }
+
+    /// Whether an agent is ready for the storage optimization.
+    pub fn can_optimize(&mut self) -> Result<bool, i64> {
+        let mut msg = Message::new(CLAUDE_STATUS);
+        call(self.server, &mut msg)?;
+        Ok(msg.data[2] == 1)
+    }
+
+    /// The agent that would answer a question now, if one is ready.
+    pub fn chat_agent(&mut self) -> Result<Option<AgentName>, i64> {
+        let mut msg = Message::new(CLAUDE_STATUS);
+        call(self.server, &mut msg)?;
+        Ok((msg.data[3] > 0).then(|| self.agent_name(msg.data[3], msg.data[4])))
+    }
+
+    fn agent_name(&self, len: u64, kind: u64) -> AgentName {
+        let mut a = AgentName { name: [0; 24], len: 0, kind };
+        a.len = (len as usize).min(a.name.len());
+        a.name[..a.len].copy_from_slice(&self.buf[..a.len]);
+        a
     }
 
     /// The usage ledger as text, and the budget of the system's own AI
@@ -269,8 +323,9 @@ impl Claude {
         call(self.server, &mut Message::new(CLAUDE_FORGET))
     }
 
-    /// Starts an answer to `turns` (true = from the user).
-    pub fn ask(&mut self, turns: &[(bool, &str)], web_search: bool) -> Result<(), i64> {
+    /// Starts an answer to `turns` (true = from the user); returns who
+    /// answers.
+    pub fn ask(&mut self, turns: &[(bool, &str)], web_search: bool) -> Result<AgentName, i64> {
         let mut n = 0;
         for (user, text) in turns {
             let t = text.as_bytes();
@@ -285,11 +340,13 @@ impl Claude {
         let mut msg = Message::new(CLAUDE_ASK);
         msg.data[0] = n as u64;
         msg.data[1] = web_search as u64;
-        call(self.server, &mut msg)
+        call(self.server, &mut msg)?;
+        Ok(self.agent_name(msg.data[0], msg.data[1]))
     }
 
-    /// Starts an optimization session with `report` (ADR-0048).
-    pub fn optimize(&mut self, report: &str) -> Result<(), i64> {
+    /// Starts an optimization session with `report` (ADR-0048); returns
+    /// the agent at work.
+    pub fn optimize(&mut self, report: &str) -> Result<AgentName, i64> {
         let r = report.as_bytes();
         if r.is_empty() || r.len() > self.buf.len() {
             return Err(EINVAL);
@@ -297,7 +354,8 @@ impl Claude {
         self.buf[..r.len()].copy_from_slice(r);
         let mut msg = Message::new(CLAUDE_OPTIMIZE);
         msg.data[0] = r.len() as u64;
-        call(self.server, &mut msg)
+        call(self.server, &mut msg)?;
+        Ok(self.agent_name(msg.data[0], msg.data[1]))
     }
 
     /// Answers the pending tool call.

@@ -1,6 +1,6 @@
 //! iphlpapi.dll: what a program may learn about the network adapter,
 //! from netd's status. FoddiOS has one network card; it is interface 1,
-//! named "Ethernet". There is no loopback interface yet.
+//! named "Ethernet". The loopback interface is not listed yet.
 //!
 //! Structure layouts are those of the 64-bit Windows SDK headers, as
 //! documented by Microsoft (iptypes.h, ipmib.h, netioapi.h).

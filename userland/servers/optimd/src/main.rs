@@ -26,9 +26,10 @@
 use core::fmt::Write;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
+use foddi_health::report;
 use foddi_json as json;
 use foddi_locale::time;
-use libfoddi::claude::{Claude, Piece};
+use libfoddi::claude::{AgentName, Claude, Piece};
 use libfoddi::fs::{Media, Mount};
 use libfoddi::ipc::{self, Handle, Message};
 use libfoddi::optimize::{self as opt, Rules};
@@ -124,6 +125,8 @@ struct Optimizer {
     /// interval from here.
     since: u64,
     claude: Option<Claude>,
+    /// The agent of the last run.
+    agent: Option<AgentName>,
 }
 
 fn bytes_text(out: &mut impl Write, bytes: u64) {
@@ -266,6 +269,8 @@ impl Optimizer {
                     continue;
                 };
                 let mirror = item.kind == stg::KIND_MIRROR;
+                // A Windows disk is only read: nothing to optimize there.
+                let read_only = item.kind == stg::KIND_NTFS;
                 let known = self.vols.iter().flatten().any(|v| v.number == number);
                 let (total, free) = self.storage.volume_space(number).unwrap_or((0, 0));
                 let frag = self.storage.analyze(number).map(|f| f.percent()).unwrap_or(0);
@@ -285,8 +290,11 @@ impl Optimizer {
                 bytes_text(out, total - free.min(total));
                 let _ = write!(out, " used of ");
                 bytes_text(out, total);
-                let _ = writeln!(out, ", {frag}% fragmented");
-                if !known && nv < MAX_VOLUMES {
+                let _ = match read_only {
+                    true => writeln!(out, ", a Windows disk, read-only"),
+                    false => writeln!(out, ", {frag}% fragmented"),
+                };
+                if !read_only && !known && nv < MAX_VOLUMES {
                     // A mirror on a hard disk and an SSD counts as a hard
                     // disk: it is not trimmed, but it may be defragmented.
                     let media = if mirror { Media::Mirror } else { id.media };
@@ -453,8 +461,8 @@ impl Optimizer {
         ok
     }
 
-    /// The built-in rules, used without Claude: the same calls Claude
-    /// would make for routine maintenance.
+    /// The built-in rules, used without an agent: the same calls it would
+    /// make for routine maintenance.
     fn built_in(&mut self, out: &mut Outcome, done: &mut Buf<6144>) {
         let threshold = self.rules.threshold as u64;
         for i in 0..MAX_VOLUMES {
@@ -470,8 +478,9 @@ impl Optimizer {
         }
     }
 
-    /// Asks Claude; returns false when it could not be asked (no key, no
-    /// network) so the built-in rules run instead. `Err(EAGAIN)`: Claude
+    /// Asks the agent of the optimization task (Claude, unless the user
+    /// chose others); returns false when none could be asked (no key, no
+    /// network) so the built-in rules run instead. `Err(EAGAIN)`: claude-d
     /// is busy with a user's question.
     fn with_claude(
         &mut self,
@@ -498,17 +507,19 @@ impl Optimizer {
         out: &mut Outcome,
         done: &mut Buf<6144>,
     ) -> Result<bool, i64> {
-        if !c.connected().unwrap_or(false) {
-            self.log("Claude is not connected: using the built-in rules");
+        if !c.can_optimize().unwrap_or(false) {
+            self.log("no AI agent is ready for this: using the built-in rules");
             return Ok(false);
         }
-        match c.optimize(report) {
+        self.agent = None;
+        let agent = match c.optimize(report) {
             Err(libfoddi::syscall::EDQUOT) => {
                 self.log("the budget for AI work is used up: using the built-in rules");
                 return Ok(false);
             }
             r => r?,
-        }
+        };
+        self.agent = Some(agent);
         let mut calls = 0;
         loop {
             let mut name = Buf::<64>::new();
@@ -527,14 +538,15 @@ impl Optimizer {
                 Ok(Piece::Done(_)) => return Ok(true),
                 Ok(Piece::Error(t)) => {
                     let mut line = Buf::<300>::new();
-                    let _ = write!(line, "Claude reported an error: {t}");
+                    let _ = write!(line, "{} reported an error: {t}", agent.as_str());
                     self.log(line.as_str());
                     return Ok(summary.len > 0);
                 }
                 Ok(_) => continue,
                 Err(e) => {
                     let mut line = Buf::<80>::new();
-                    let _ = write!(line, "the answer from Claude broke off (error {e})");
+                    let _ =
+                        write!(line, "the answer from {} broke off (error {e})", agent.as_str());
                     self.log(line.as_str());
                     return Ok(summary.len > 0 || calls > 0);
                 }
@@ -549,6 +561,37 @@ impl Optimizer {
             };
             c.tool_result(result.as_str(), !ok)?;
         }
+    }
+
+    /// Appends the run to the day's report, next to the AI agent's
+    /// diagnoses (A3); the format is in `foddi_health::report`.
+    fn add_to_report(&mut self, done: &str, summary: &str) -> Result<(), i64> {
+        let Some(m) = self.disk.as_mut() else { return Ok(()) };
+        let t = time::local(syscall::time_zone(), syscall::time_now_ms());
+        let mut path = Buf::<48>::new();
+        let _ = write!(path, "{}/{:04}-{:02}-{:02}.txt", report::DIR, t.year, t.month, t.day);
+        let mut text = Buf::<16384>::new();
+        let _ = writeln!(text, "== {:02}:{:02}:{:02} storage", t.hour, t.minute, t.second);
+        let done = if done.is_empty() { "Nothing needed." } else { done.trim_end() };
+        let _ = writeln!(text, "{done}");
+        if !summary.is_empty() {
+            let _ = writeln!(text, "Claude's summary:\n{}", summary.trim());
+        }
+        let _ = writeln!(text);
+        let mut f = match m.open(path.as_str()) {
+            Ok(f) => f,
+            Err(ENOENT) => {
+                if m.open(report::DIR).map(|d| m.close(d)).is_err() {
+                    m.create(report::DIR, true).map(|d| m.close(d))?;
+                }
+                m.create(path.as_str(), false)?
+            }
+            Err(e) => return Err(e),
+        };
+        let at = f.size;
+        let r = m.write_all(&mut f, at, &text.b[..text.len]);
+        m.close(f);
+        r
     }
 
     /// One optimization run. `Err(EAGAIN)` when Claude is busy.
@@ -579,31 +622,37 @@ impl Optimizer {
         if !asked {
             self.built_in(&mut out, done);
         }
-        // The report file: the report, then what was done and Claude's words.
+        // The report file: the report, then what was done and the agent's
+        // words.
+        let by = self.agent.as_ref().map_or("Claude", |a| a.as_str());
+        let mut how = Buf::<40>::new();
+        let _ = match asked {
+            true => write!(how, "with {by}"),
+            false => write!(how, "built-in rules"),
+        };
         let mut file = Buf::<28672>::new();
         let _ = write!(file, "{}", report.as_str());
-        let _ = writeln!(
-            file,
-            "\n== Done ({}) ==",
-            if asked { "with Claude" } else { "built-in rules" }
-        );
+        let _ = writeln!(file, "\n== Done ({}) ==", how.as_str());
         if done.len == 0 {
             let _ = writeln!(file, "Nothing needed.");
         } else {
             let _ = write!(file, "{}", done.as_str());
         }
         if summary.len > 0 {
-            let _ = writeln!(file, "\n== Claude ==\n{}", summary.as_str());
+            let _ = writeln!(file, "\n== {by} ==\n{}", summary.as_str());
         }
         if let Some(m) = self.disk.as_mut() {
             let _ = m.save(opt::REPORT_PATH, &file.b[..file.len]);
+        }
+        if let Err(e) = self.add_to_report(done.as_str(), summary.as_str()) {
+            println!("optimd: cannot write the day's report: error {e}");
         }
         self.last_run = syscall::time_now_ms();
         let mut line = Buf::<160>::new();
         let _ = write!(
             line,
             "run finished ({}): {} action(s), {} proposal(s), {} finding(s)",
-            if asked { "with Claude" } else { "built-in rules" },
+            how.as_str(),
             out.actions,
             out.proposals,
             out.findings
@@ -678,6 +727,7 @@ extern "C" fn worker(_arg: u64) -> ! {
         vols: [None; MAX_VOLUMES],
         since: 0,
         claude: None,
+        agent: None,
     };
     o.load();
     // Never run here: count the first interval from this boot, so a fresh
@@ -694,7 +744,7 @@ extern "C" fn worker(_arg: u64) -> ! {
         r.hour,
         r.every_days,
         if r.automatic { "automatic" } else { "suggestions only" },
-        if r.claude { ", with Claude" } else { "" }
+        if r.claude { ", with an AI agent" } else { "" }
     );
     // When a run may next start (uptime), after Claude was busy.
     let mut not_before = 0;

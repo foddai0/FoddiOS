@@ -168,16 +168,47 @@ pub fn matches<'a>(entry: &Entry, watch: &[&'a str]) -> Option<&'a str> {
     })
 }
 
+/// The first word of a banner and the version right after it (empty when
+/// there is none).
+fn product_and_version(banner: &str) -> (&str, &str) {
+    let end =
+        banner.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(banner.len());
+    let (word, rest) = banner.split_at(end);
+    let Some(rest) = rest.strip_prefix(['/', '_', ' ']) else { return (word, "") };
+    let rest = rest.strip_prefix(['v', 'V']).unwrap_or(rest);
+    let end = rest.find(|c: char| !(c.is_ascii_alphanumeric() || c == '.')).unwrap_or(rest.len());
+    let v = rest[..end].trim_end_matches('.');
+    (word, if v.starts_with(|c: char| c.is_ascii_digit()) { v } else { "" })
+}
+
+/// What an SSH banner says about its program.
+fn ssh_software(banner: &str) -> Option<&str> {
+    banner.strip_prefix("SSH-2.0-").or_else(|| banner.strip_prefix("SSH-1.99-"))
+}
+
 /// The product a banner names, as a watch term: `SSH-2.0-OpenSSH_9.6` is
-/// OpenSSH, `Boa/0.94.14rc21` is Boa, `FoddiCam login:` is FoddiCam.
+/// OpenSSH, `Boa/0.94.14rc21` is Boa, `FoddiCam 1.4 login:` is FoddiCam.
+/// Watch terms are searched on the internet, so a word counts only in an SSH
+/// banner or with a version after it: `annas-nas login:` is the name the
+/// owner gave the device.
 pub fn banner_product(banner: &str) -> &str {
-    let b = banner.strip_prefix("SSH-2.0-").or_else(|| banner.strip_prefix("SSH-1.99-"));
-    let b = b.unwrap_or(banner);
-    let end = b.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(b.len());
-    let word = &b[..end];
+    let ssh = ssh_software(banner);
+    let (word, version) = product_and_version(ssh.unwrap_or(banner));
     // Words that name no product.
     const NOT: [&str; 6] = ["HTTP", "RTSP", "login", "Password", "Welcome", "220"];
-    if word.len() < 3 || NOT.iter().any(|n| word.eq_ignore_ascii_case(n)) { "" } else { word }
+    let named = word.len() >= 3 && !NOT.iter().any(|n| word.eq_ignore_ascii_case(n));
+    // `annas_2` is a name, not version 2 of a product.
+    let versioned = version.contains('.') && !banner[word.len()..].starts_with('_');
+    if named && (ssh.is_some() || versioned) { word } else { "" }
+}
+
+/// The version that follows the product in a banner: `9.6p1` in
+/// `SSH-2.0-OpenSSH_9.6p1 Debian-1`, `0.94.14rc21` in `Boa/0.94.14rc21`.
+pub fn banner_version(banner: &str) -> &str {
+    if banner_product(banner).is_empty() {
+        return "";
+    }
+    product_and_version(ssh_software(banner).unwrap_or(banner)).1
 }
 
 /// The maker of a device as a watch term: its first word, unless it names
@@ -241,9 +272,25 @@ mod tests {
     fn terms() {
         assert_eq!(banner_product("SSH-2.0-OpenSSH_9.6"), "OpenSSH");
         assert_eq!(banner_product("Boa/0.94.14rc21"), "Boa");
-        assert_eq!(banner_product("FoddiCam login:"), "FoddiCam");
+        assert_eq!(banner_product("FoddiCam 1.4 login:"), "FoddiCam");
+        for name in [
+            "annas-nas login:",
+            "annas-nas.local login:",
+            "annas_nas login:",
+            "annas_2 login:",
+            "Anna 2 login:",
+            "Anna's NAS login:",
+            "annas-nas",
+        ] {
+            assert_eq!(banner_product(name), "", "{name}");
+        }
         assert_eq!(banner_product("HTTP/1.1 404 Not Found"), "");
         assert_eq!(banner_product("login:"), "");
+        assert_eq!(banner_version("SSH-2.0-OpenSSH_9.6p1 Debian-1"), "9.6p1");
+        assert_eq!(banner_version("Boa/0.94.14rc21"), "0.94.14rc21");
+        assert_eq!(banner_version("FoddiCam v1.4."), "1.4");
+        assert_eq!(banner_version("FoddiCam login:"), "");
+        assert_eq!(banner_version("HTTP/1.1 404 Not Found"), "");
         assert_eq!(maker_term("Hikvision"), "Hikvision");
         assert_eq!(maker_term("TP-Link"), "TP-Link");
         assert_eq!(maker_term("QEMU user network"), "");

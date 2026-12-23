@@ -20,7 +20,8 @@ pub const HEALTH_REPORT: u64 = 2;
 pub const HEALTH_STATUS: u64 = 3;
 
 /// Signals `data[0]` bits on the notification `cap` whenever the
-/// proposals change (one watcher: the desktop).
+/// proposals change or FoddiOS fixed something by itself (one watcher: the
+/// desktop).
 pub const HEALTH_WATCH: u64 = 4;
 /// The first repair waiting for the user's answer. Reply: see
 /// [`Proposal`]; `data[0]` = 0 when none waits.
@@ -50,11 +51,111 @@ pub const HEALTH_APP_WINDOW: u64 = 11;
 /// only): one whole line in the `foddi_health::history` format, with its
 /// line break, is in the attached buffer, `data[0]` its length.
 pub const HEALTH_LOG: u64 = 12;
+/// The newest fix FoddiOS made by itself (ADR-0061 step 2), for the
+/// desktop's notice; healthd signals the [`HEALTH_WATCH`] bits when there is
+/// a new one. Reply: see [`Fix`]; `data[0]` = 0 when there has been none
+/// since healthd started.
+pub const HEALTH_LAST_FIX: u64 = 13;
+/// The next automatic fix that waits for an explanation (ADR-0061 step 5b,
+/// claude-d's badge only, while the diagnosis switch is on). Reply: see
+/// [`Fix`]; the name is empty for security fixes, whose file names stay on
+/// the computer. `data[0]` = 0 when none waits.
+pub const HEALTH_NEXT_EXPLANATION: u64 = 14;
+/// The explanation of fix `data[1]`, `data[0]` bytes of UTF-8 in the attached
+/// buffer (claude-d's badge only). healthd adds it to the history.
+pub const HEALTH_EXPLAINED: u64 = 15;
+
+/// The family number of a known malicious file in a [`Fix`] (it has no
+/// rule, so it comes after the families of `foddi_health::FAMILIES`).
+pub const FAMILY_MALICIOUS: u64 = 7;
+
+/// What a [`Fix`] did.
+pub const FIX_END: u64 = 0;
+pub const FIX_QUARANTINE: u64 = 1;
+pub const FIX_CLOSE: u64 = 2;
+pub const FIX_OTHER: u64 = 3;
 
 /// How many families [`rules`] has room for, and the index of its
 /// diagnosis switch.
 pub const RULE_WORDS: usize = 8;
 pub const DIAGNOSE: usize = RULE_WORDS - 1;
+
+/// A fix FoddiOS made by itself: number `seq` (counted from 1 since healthd
+/// started), family `family` (an index into `foddi_health::FAMILIES`, or
+/// [`FAMILY_MALICIOUS`]), what it did (`FIX_*`) and to what (`name`: a
+/// program, a file's name without its folder, a service).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Fix {
+    pub seq: u64,
+    pub family: u64,
+    pub action: u64,
+    name: [u8; 24],
+}
+
+impl Fix {
+    pub fn new(seq: u64, family: u64, action: u64, name: &str) -> Fix {
+        let mut n = [0u8; 24];
+        // Whole characters only, so the name stays UTF-8.
+        let mut len = 0;
+        for c in name.chars() {
+            if len + c.len_utf8() > n.len() {
+                break;
+            }
+            c.encode_utf8(&mut n[len..]);
+            len += c.len_utf8();
+        }
+        Fix { seq, family, action, name: n }
+    }
+
+    pub fn name(&self) -> &str {
+        let n = self.name.iter().position(|&c| c == 0).unwrap_or(24);
+        core::str::from_utf8(&self.name[..n]).unwrap_or("?")
+    }
+
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[0] = self.seq;
+        msg.data[1] = self.family;
+        msg.data[2] = self.action;
+        for (i, w) in msg.data[3..6].iter_mut().enumerate() {
+            *w = u64::from_le_bytes(self.name[i * 8..i * 8 + 8].try_into().unwrap());
+        }
+    }
+
+    fn decode(msg: &Message) -> Fix {
+        let mut name = [0u8; 24];
+        for i in 0..3 {
+            name[i * 8..i * 8 + 8].copy_from_slice(&msg.data[3 + i].to_le_bytes());
+        }
+        Fix { seq: msg.data[0], family: msg.data[1], action: msg.data[2], name }
+    }
+}
+
+/// The newest fix FoddiOS made by itself, if any.
+pub fn last_fix(healthd: Handle) -> Result<Option<Fix>, i64> {
+    let mut msg = Message::new(HEALTH_LAST_FIX);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok((msg.data[0] != 0).then(|| Fix::decode(&msg)))
+}
+
+/// Takes the next fix to explain, if any.
+pub fn next_explanation(healthd: Handle) -> Result<Option<Fix>, i64> {
+    let mut msg = Message::new(HEALTH_NEXT_EXPLANATION);
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)?;
+    Ok((msg.data[0] != 0).then(|| Fix::decode(&msg)))
+}
+
+/// Hands the explanation of fix `seq` over, through the attached buffer.
+pub fn explained(healthd: Handle, buf: &mut [u8], seq: u64, text: &str) -> Result<(), i64> {
+    let n = text.len().min(buf.len());
+    buf[..n].copy_from_slice(&text.as_bytes()[..n]);
+    let mut msg = Message::new(HEALTH_EXPLAINED);
+    msg.data[0] = n as u64;
+    msg.data[1] = seq;
+    ipc::call(healthd, &mut msg)?;
+    check(&msg)
+}
 
 /// A repair that waits for the user: end process `pid` (named `name`)
 /// after an incident of family `family` (an index into

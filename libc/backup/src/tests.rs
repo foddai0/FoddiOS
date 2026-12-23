@@ -261,7 +261,12 @@ fn backup_and_restore() {
     new_repo(&mut store, &mut rng);
     let mut fs = sample();
     let mut repo = Repository::open(&mut store, "correct horse").unwrap();
-    // No exclusion given: FoddiOS/backup (credentials) is left out anyway.
+    // No exclusion given: the machine's credentials are left out anyway.
+    for name in
+        ["device-key", "agent-keys.bin", "agent-keys/1", "claude-key", "tls/key", "remote-tls/key"]
+    {
+        fs.add(&format!("/disk/FoddiOS/{name}"), b"secret".to_vec(), 3000);
+    }
     let (id, snap) = repo.backup(&mut fs, &opts(&["/disk"], &[], 100), &mut rng).unwrap();
     assert_eq!(snap.stats.files, 5);
     assert_eq!(snap.stats.dirs, 4);
@@ -273,7 +278,7 @@ fn backup_and_restore() {
     let r = repo.restore(&id, "", &mut out, "/restore").unwrap();
     assert_eq!(r.files, 5);
     let mut want = files_under(&fs, "/");
-    want.remove("disk/FoddiOS/backup/credentials");
+    want.retain(|name, _| !name.starts_with("disk/FoddiOS/"));
     let got = files_under(&out, "/restore/");
     assert_eq!(got, want);
     assert_eq!(out.files["/restore/disk/readme.txt"].1, 1000);
@@ -1035,4 +1040,48 @@ fn s3_store_holds_a_repository() {
     assert_eq!(crate::s3::amz_date(951_782_400 + 86_399), "20000229T235959Z");
     assert_eq!(crate::s3::uri_encode("a b/c~", false), "a%20b/c~");
     assert_eq!(crate::s3::uri_encode("a/b", true), "a%2Fb");
+}
+
+#[test]
+fn the_keys_of_the_computer_are_never_in_a_backup() {
+    // FAT does not tell "foddios" from "FoddiOS".
+    for (root, system) in [
+        ("/disk", "FoddiOS"),
+        ("/disk/", "FoddiOS"),
+        ("/disk/FoddiOS", "FoddiOS"),
+        ("/disk/foddios", "foddios"),
+    ] {
+        let mut store = MemStore::default();
+        let mut rng = TestRng(11);
+        new_repo(&mut store, &mut rng);
+        let mut fs = sample();
+        for k in crate::repo::NEVER.iter().filter_map(|k| k.strip_prefix("FoddiOS/")) {
+            // These two are folders.
+            let name =
+                if matches!(k, "secrets" | "backup") { format!("{k}/one.bin") } else { k.into() };
+            fs.add(&format!("/disk/{system}/{name}"), b"key".to_vec(), 3000);
+        }
+        fs.add(&format!("/disk/{system}/lock"), b"after=10".to_vec(), 3000);
+        let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+        let (id, _) = repo.backup(&mut fs, &opts(&[root], &[], 100), &mut rng).unwrap();
+        let mut out = MemFs::default();
+        repo.restore(&id, "", &mut out, "/r").unwrap();
+        let folder = format!("{system}/");
+        let kept: Vec<&String> = out.files.keys().filter(|p| p.contains(&folder)).collect();
+        assert_eq!(kept.len(), 1, "{root}: {kept:?}");
+        assert!(kept[0].ends_with("/lock"));
+    }
+}
+
+#[test]
+fn credentials_stay_out_of_a_backup_of_their_folder() {
+    let mut rng = TestRng(5);
+    let mut store = MemStore::default();
+    new_repo(&mut store, &mut rng);
+    let mut fs = sample();
+    fs.add("/disk/FoddiOS/device-key", b"secret".to_vec(), 3000);
+    fs.add("/disk/FoddiOS/settings", b"dark".to_vec(), 3000);
+    let mut repo = Repository::open(&mut store, "correct horse").unwrap();
+    let (_, snap) = repo.backup(&mut fs, &opts(&["/disk/FoddiOS"], &[], 1), &mut rng).unwrap();
+    assert_eq!(snap.stats.files, 1);
 }

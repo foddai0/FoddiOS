@@ -12,8 +12,9 @@ use core::fmt;
 const COM1: u16 = 0x3f8;
 const COM2: u16 = 0x2f8;
 
-/// Size of the log ring: the last 64 KiB written to the serial port.
-pub const RING_SIZE: usize = 64 * 1024;
+/// Size of the log ring: the last 256 KiB written to the serial port, so
+/// that eventd misses nothing while it waits for a slow disk at boot.
+pub const RING_SIZE: usize = 256 * 1024;
 
 pub struct Serial {
     base: u16,
@@ -42,6 +43,11 @@ impl Serial {
             *b = self.ring[((start + i as u64) % RING_SIZE as u64) as usize];
         }
         (start, n)
+    }
+
+    /// Bytes written since boot.
+    pub fn written(&self) -> u64 {
+        self.written
     }
 
     fn keep(&mut self, byte: u8) {
