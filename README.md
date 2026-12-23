@@ -159,7 +159,8 @@ of backup destinations, cloud accounts included, are encrypted the same way, so
 after a restart scheduled backups, and the AI work FoddiOS does in the
 background, wait until you have signed in. Without a
 password, whoever has the disk can read all of these too and open your backups.
-FoddiOS keeps a local record of how many tokens each AI feature used and
+FoddiOS keeps a local record of how many tokens each AI feature used
+(Mail's questions count as chat) and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.
 To look for updates, an installed FoddiOS downloads a small signed file from
@@ -226,7 +227,8 @@ keeps there. Your accounts' names, addresses and servers are kept on the disk,
 not encrypted; passwords and sign-in tokens are not written to it. If you
 choose "Ask Claude" to make an event out of a message, and only then, the
 subject, the date and the text of that one message (up to its first 6,000
-bytes) are sent to Anthropic, a US company, with your API key, under your
+bytes) are sent to Anthropic, a US company, also when you chose another agent
+for the chat, with your API key, under your
 agreement with Anthropic and its privacy policy. They can hold personal data
 of the person who wrote the message and of others: do not send messages you
 may not share, such as confidential ones from work. The permission of a

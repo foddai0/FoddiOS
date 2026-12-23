@@ -174,7 +174,7 @@ pub fn start(
     let agents = if kind == Kind::Mail {
         // Slot 0 is Claude, always and alone.
         let mut only = [None; PER_TASK];
-        only[0] = account::agent(0).map(|a| (0, a));
+        only[0] = account::agent(0).filter(|a| a.kind == Provider::Anthropic).map(|a| (0, a));
         only
     } else {
         account::agents_for(task)
