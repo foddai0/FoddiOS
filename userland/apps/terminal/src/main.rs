@@ -1072,7 +1072,7 @@ impl<'a> Term<'a> {
             let _ = write!(t, "{image}: {}", ct_error(lang, e));
             return self.print(t.as_str());
         }
-        let mut t = Text::<300>::new();
+        let mut t = Text::<700>::new();
         if background {
             println!("terminal: the container runs in the background");
             let _ = write!(
@@ -1193,10 +1193,11 @@ impl<'a> Term<'a> {
             (ct::JOB_RUNNING, ct::KIND_RUN) => {
                 write!(
                     t,
-                    "{} {} ({} bytes)",
+                    "{} {} ({} {})",
                     tr(lang, "term.ct.running"),
                     name.as_str(),
-                    job.log_len
+                    job.log_len,
+                    tr(lang, "term.ct.bytes")
                 )
             }
             (ct::JOB_RUNNING, _) => write!(t, "{} {}", tr(lang, "term.ct.pulling"), name.as_str()),
