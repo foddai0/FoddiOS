@@ -32,6 +32,11 @@ Actions:
                   id, Enter; then waits for the shell to say it opened it. Use it instead of clicking
                   taskbar or menu coordinates, which change as apps are added.
 
+Thread dump: when a wait lasts QEMU_DUMP_AFTER seconds (default 60), and
+again when it gives up, the script sends the monitor command `nmi`, which
+makes the kernel print every thread with what it waits for (see
+kernel/src/diag.rs).
+
 Retries: under emulation QEMU's PS/2 mouse sometimes loses motion or a
 button change, so a click lands in the wrong place or a double click
 counts as one. When an `until` waits in vain, and the actions since the
@@ -104,9 +109,10 @@ RETRIES = 2
 # such as installcheck or backup-check run beside the test); the test's own
 # QEMU timeout still bounds the run.
 UNTIL_SECONDS = 180
-# How long a wait lasts before the kernel is asked for its thread dump,
-# and how long to wait for the dump when giving up.
-DUMP_AFTER_SECONDS = 60
+# How long a wait lasts before the kernel is asked for its thread dump
+# (QEMU_DUMP_AFTER, in seconds), and how long to wait for the dump when
+# giving up.
+DUMP_AFTER_SECONDS = float(os.environ.get("QEMU_DUMP_AFTER", "60"))
 DUMP_SECONDS = 20
 # Moves larger than this are split; each part is one monitor command.
 # Motion towards the top left corner only needs to reach it (the pointer

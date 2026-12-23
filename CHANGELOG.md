@@ -409,6 +409,11 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- A click on the Start menu (or another glass panel of the desktop) could
+  go to the desktop or the window behind it when it came while the shell was
+  drawing the panel again, for example right after the pointer moved over
+  it; on a slow or busy computer this happened often enough that the menu
+  seemed frozen. Glass panels now always take the clicks on them.
 - When the assistant brought a window to the front that was already in front,
   the desktop hid it instead.
 - The Start menu fits the screen again: with Mail and Calendar in it, its top
