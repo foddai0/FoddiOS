@@ -262,7 +262,7 @@ WEB = {
 <p><img src="logo.png" width="320" alt="Logo"> <img src="foto.jpg" alt="Foto"> <img src="anim.gif" alt="GIF"></p>
 <p>Questa pagina arriva dal server di prova, con lettere accentate: citt&agrave;, perché, &euro;.</p>
 <ul><li>Primo punto</li><li>Secondo punto con <b>grassetto</b> e <code>codice</code></li></ul>
-<script>document.write("not shown")</script></div></body></html>""".encode()),
+<script>window.paginaDiProva = true</script></div></body></html>""".encode()),
     "/web/style.css": ("text/css", b"""body { margin: 0 }
 .nav { margin: 0; padding: 12px 16px; background: #1e3a8a }
 .nav a { color: #ffffff; text-decoration: none }
@@ -279,6 +279,38 @@ WEB = {
 <table style="border-spacing:0;width:100%"><tr><td style="background:#2563eb;padding:30px">cella</td>
 <td style="background:#f59e0b;padding:30px;width:300px">due</td></tr></table>
 <div style="float:right;width:100px;background:#7c3aed;padding:30px">F</div>"""),
+    # Scripts (browser test, D10): a menu built by an external script, a
+    # click handler that recolours a box and arms a timer, and a timer that
+    # adds a box. The test finds the colours on the screen.
+    "/web/script.html": ("text/html; charset=utf-8", b"""<!doctype html><title>Script</title>
+<body style="margin:0"><div id="menu"></div><div id="box" style="height:120px;background:#ffffff">box</div>
+<script src="menu.js"></script>
+<script>
+document.getElementById('menu').addEventListener('click', e => {
+  if (e.target.id !== 'cambia') return;
+  e.preventDefault();
+  document.getElementById('box').style.background = '#be185d';
+  console.log('clicked', e.target.textContent);
+  setTimeout(() => {
+    const late = document.createElement('div');
+    late.style.cssText = 'height:80px;background:#0891b2';
+    document.body.appendChild(late);
+    console.log('timer fired');
+  }, 200);
+});
+Promise.resolve().then(() => console.log('microtask ok'));
+</script>"""),
+    "/web/menu.js": ("text/javascript", b"""const menu = document.getElementById('menu');
+menu.style.cssText = 'padding:12px 16px;background:#1e3a8a';
+const a = document.createElement('a');
+a.href = '#';
+a.id = 'cambia';
+a.textContent = 'Cambia il colore del riquadro';
+a.style.color = '#ffffff';
+menu.appendChild(a);
+document.getElementById('box').style.background = '#16a34a';
+console.log('menu built', menu.children.length, [1, 2, 3].map(x => x * 2).join(','));
+"""),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))

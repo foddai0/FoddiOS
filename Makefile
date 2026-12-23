@@ -27,7 +27,7 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
+HOST_CRATES := libc/js libc/winapps libc/accounts libc/math libc/calc libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
@@ -628,7 +628,10 @@ TASKBAR_SCRIPT = move:-2000,-2000 move:262,284 press release until:settings:_pag
 # wheel and go back with the Back button; then open a form page (it sets a
 # cookie), type in its field and press Enter (GET), and press the button of
 # the answer page (POST); the answers name the fields and the cookie.
-# Last, a page with a flex row, a table and a float, checked by colour.
+# Then a page with a flex row, a table and a float, checked by colour.
+# Last, a page whose menu an external script builds; clicking its link
+# runs a handler that recolours a box and arms a timer that adds another
+# box (D10, ADR-0103).
 # The window opens at 25,42: the page starts at 26,132, Back is at 53,106.
 BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_ready wait:1 dump:build/screen-browser-home-$$fw.ppm \
   h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b ret \
@@ -641,7 +644,11 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
   c i a o ret until:browser:_loaded_https://foddios.test:8443/web/echo wait:0.5 dump:build/screen-browser-form-$$fw.ppm \
   move:-2000,-2000 move:46,142 press release until:browser:_submit_POST until:browser:_loaded_https://foddios.test:8443/web/echo \
   ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash l a y o u t dot h t m l ret \
-  until:browser:_loaded_https://foddios.test:8443/web/layout.html wait:1 dump:build/screen-browser-layout-$$fw.ppm
+  until:browser:_loaded_https://foddios.test:8443/web/layout.html wait:1 dump:build/screen-browser-layout-$$fw.ppm \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash s c r i p t dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/script.html wait:1 dump:build/screen-browser-script-$$fw.ppm \
+  move:-2000,-2000 move:80,150 press release until:browser:_console_log:_clicked until:browser:_console_log:_timer_fired \
+  wait:1 dump:build/screen-browser-script2-$$fw.ppm
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
@@ -1068,6 +1075,9 @@ test-boot-desktop: test-deps
 	      "browser: field 'q'" "browser: submit GET https://foddios.test:8443/web/echo?q=ciao&ok=si" \
 	      "title 'Eco GET q=ciao&ok=si foddi=biscotto')" "browser: submit POST https://foddios.test:8443/web/echo (8 bytes)" \
 	      "title 'Eco POST n=42&b=1 foddi=biscotto')" \
+	      "browser: console log: menu built 1 2,4,6" "browser: console log: microtask ok" "browser: ran 2 scripts (1 fetched)" \
+	      "browser: loaded https://foddios.test:8443/web/script.html (status 200" \
+	      "browser: console log: clicked Cambia il colore del riquadro" "browser: console log: timer fired" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -1337,6 +1347,8 @@ test-boot-desktop: test-deps
 	  python3 tools/check-screen.py build/screen-browser-$$fw.ppm 500,150=1e3a8a 500,400=ffffff 120,320=7c3aed 300,320=0f766e || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-due-$$fw.ppm 900,400=fef3c7 || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-script-$$fw.ppm 500,150=1e3a8a 500,230=16a34a || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-script2-$$fw.ppm 500,230=be185d 500,330=0891b2 || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is on the disk as text"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | head -c 4 | grep -qx "FAK1" || { echo "FAIL: no key store"; exit 1; }; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "foddios-test-key" || { echo "FAIL: the key is readable in the key store"; exit 1; }; \

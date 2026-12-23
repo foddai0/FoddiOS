@@ -23,8 +23,10 @@ mod net;
 mod render;
 
 use alloc::format;
+use alloc::rc::Rc;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::icons;
@@ -37,6 +39,7 @@ use foddi_web::css;
 use foddi_web::form::{self, Control, Method};
 use foddi_web::html;
 use foddi_web::layout::{self, Page, StyleSource};
+use foddi_web::script::{self, PageHost, ScriptSource, Scripts};
 use foddi_web::style::Styler;
 use foddi_web::text;
 use foddi_web::url::{self, Url};
@@ -68,6 +71,10 @@ const STATUS: u32 = 4;
 const ALL: u32 = TOOLBAR | PAGE | STATUS;
 
 const TIMER_CARET: u64 = 1 << 1;
+/// A page script's timer may be due.
+const TIMER_SCRIPT: u64 = 1 << 2;
+/// External scripts fetched per page.
+const MAX_SCRIPTS: usize = 32;
 const BLINK_MS: u64 = 530;
 
 /// Where words typed in the address field are searched (DuckDuckGo's
@@ -123,8 +130,10 @@ struct App<'a> {
     /// The page's pictures, in the order of `page.images`.
     images: Vec<Image>,
     /// The page's document and styles, kept so that form controls can
-    /// change and the page be laid out again.
+    /// change and the page be laid out again. With scripts, the document
+    /// lives in `scripts`.
     doc: Option<html::Document>,
+    scripts: Option<Scripts>,
     styler: Option<Styler>,
     /// The text field being typed into.
     focus: Option<usize>,
@@ -139,6 +148,49 @@ struct App<'a> {
     hover_link: Option<String>,
     hover: Option<Target>,
     pressed: Option<Target>,
+}
+
+/// What page scripts see of the system: the clock and the console, which
+/// goes to the log.
+struct ScriptHost;
+
+impl PageHost for ScriptHost {
+    fn now(&mut self) -> f64 {
+        libfoddi::syscall::time_now_ms() as f64
+    }
+    fn console(&mut self, level: &str, text: &str) {
+        let mut t = String::from(text);
+        if t.len() > 300 {
+            let mut cut = 300;
+            while !t.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            t.truncate(cut);
+            t.push_str("...");
+        }
+        println!("browser: console {level}: {t}");
+    }
+}
+
+/// The page's document, wherever it lives.
+fn page_doc<'a>(
+    doc: &'a Option<html::Document>,
+    scripts: &'a Option<Scripts>,
+) -> Option<&'a html::Document> {
+    match scripts {
+        Some(s) => Some(s.doc()),
+        None => doc.as_ref(),
+    }
+}
+
+fn page_doc_mut<'a>(
+    doc: &'a mut Option<html::Document>,
+    scripts: &'a mut Option<Scripts>,
+) -> Option<&'a mut html::Document> {
+    match scripts {
+        Some(s) => Some(s.doc_mut()),
+        None => doc.as_mut(),
+    }
 }
 
 fn escape(s: &str) -> String {
@@ -304,10 +356,19 @@ impl App<'_> {
         if let Some(b) = layout::base_href(&doc).and_then(|h| base.join(&h)) {
             base = b;
         }
+        self.doc = None;
+        self.scripts = None;
+        let scripts =
+            if base.scheme == "about" { Err(doc) } else { self.run_scripts(d, doc, &base) };
+        let (doc, scripts) = match scripts {
+            Ok(s) => (None, Some(s)),
+            Err(doc) => (Some(doc), None),
+        };
+        let doc_ref = page_doc(&doc, &scripts).expect("page document");
         let width = VIEW.w;
         let mut sheets = Vec::new();
         let mut external = 0;
-        for s in layout::style_sources(&doc, width) {
+        for s in layout::style_sources(doc_ref, width) {
             match s {
                 StyleSource::Inline(t) => sheets.push(css::parse(&t, width)),
                 StyleSource::External(href) => {
@@ -328,11 +389,11 @@ impl App<'_> {
         }
         let styler = Styler::new(sheets, width);
         let loaded =
-            if base.scheme == "about" { Vec::new() } else { self.load_images(d, &doc, &base) };
+            if base.scheme == "about" { Vec::new() } else { self.load_images(d, doc_ref, &base) };
         let sizes = |src: &str| {
             loaded.iter().find(|(s, _)| s == src).map(|(_, i)| (i.width as i32, i.height as i32))
         };
-        self.page = layout::layout_with_images(&doc, &styler, width, &self.pf, &sizes);
+        self.page = layout::layout_with_images(doc_ref, &styler, width, &self.pf, &sizes);
         // Keep the pictures the page shows, in its order.
         let mut loaded = loaded;
         self.images = self
@@ -346,7 +407,7 @@ impl App<'_> {
             .collect();
         self.base = base.clone();
         self.focus = None;
-        let title = doc.title();
+        let title = doc_ref.title();
         let title = if title.is_empty() { base.host.clone() } else { title };
         // "Browser - page title": the shell knows its windows by the name
         // at the start, and titles hold 32 bytes.
@@ -369,14 +430,108 @@ impl App<'_> {
             self.page.height,
             libfoddi::syscall::uptime_ms() - t0,
         );
-        self.doc = Some(doc);
+        self.doc = doc;
+        self.scripts = scripts;
         self.styler = Some(styler);
         self.present(d);
+        self.arm_script_timer(d);
+    }
+
+    /// Runs the page's scripts (inline and fetched, in order) and its load
+    /// events. Gives the document back when it has no scripts.
+    fn run_scripts(
+        &mut self,
+        d: &Display,
+        doc: html::Document,
+        base: &Url,
+    ) -> Result<Scripts, html::Document> {
+        if doc.elements_named("script").is_empty() {
+            return Err(doc);
+        }
+        let host: Rc<RefCell<dyn PageHost>> = Rc::new(RefCell::new(ScriptHost));
+        let mut s = Scripts::new(doc, &base.to_text(), host);
+        let t0 = libfoddi::syscall::uptime_ms();
+        let mut fetched = 0;
+        let sources = s.sources();
+        let count = sources.len();
+        for src in sources {
+            match src {
+                ScriptSource::Inline(t) => s.run(&t),
+                ScriptSource::External(href) => {
+                    let Some(u) = base.join(&href) else { continue };
+                    if !matches!(u.scheme.as_str(), "http" | "https") || fetched >= MAX_SCRIPTS {
+                        continue;
+                    }
+                    fetched += 1;
+                    let mut buf = [0u8; 256];
+                    let what = format!("{fetched}");
+                    self.status = tr_fmt(self.lang, "browser.scripts", &what, &mut buf).to_string();
+                    self.present_parts(d, STATUS);
+                    match net::fetch(&u, &net::Request::get("*/*"), &mut self.jar) {
+                        Ok(r)
+                            if r.status == 200
+                                && !r.truncated
+                                && r.body.len() <= script::MAX_SCRIPT =>
+                        {
+                            let t = text::decode(&r.body, r.charset.as_deref());
+                            s.run(&t);
+                        }
+                        Ok(r) => println!(
+                            "browser: script {} not run (status {})",
+                            u.to_text(),
+                            r.status
+                        ),
+                        Err(e) => println!("browser: script {} not loaded: {e:?}", u.to_text()),
+                    }
+                }
+            }
+        }
+        s.loaded();
+        let _ = s.take_dirty();
+        println!(
+            "browser: ran {count} scripts ({fetched} fetched) in {} ms",
+            libfoddi::syscall::uptime_ms() - t0
+        );
+        Ok(s)
+    }
+
+    /// Asks to be woken when the page's next timer is due.
+    fn arm_script_timer(&self, d: &Display) {
+        let Some(due) = self.scripts.as_ref().and_then(|s| s.next_timer()) else { return };
+        let now = libfoddi::syscall::time_now_ms() as f64;
+        let wait = (due - now).clamp(1.0, 3_600_000.0) as u64;
+        let _ = ipc::notify_after(d.notification, TIMER_SCRIPT, wait);
+    }
+
+    /// Runs the page's due timers and shows what they changed.
+    fn script_timers(&mut self, d: &Display) {
+        let Some(s) = self.scripts.as_mut() else { return };
+        s.run_timers(64);
+        if s.take_dirty() {
+            self.relayout();
+            self.present_parts(d, PAGE);
+        }
+        self.arm_script_timer(d);
+    }
+
+    /// Sends a click to the page's scripts; returns whether they cancelled
+    /// the default action.
+    fn script_click(&mut self, d: &Display, node: usize) -> bool {
+        let Some(s) = self.scripts.as_mut() else { return false };
+        let prevented = s.event(node, "click");
+        if s.take_dirty() {
+            self.relayout();
+            self.present_parts(d, PAGE);
+        }
+        self.arm_script_timer(d);
+        prevented
     }
 
     /// Lays the page out again after a form control changed.
     fn relayout(&mut self) {
-        let (Some(doc), Some(styler)) = (&self.doc, &self.styler) else { return };
+        let (Some(doc), Some(styler)) = (page_doc(&self.doc, &self.scripts), &self.styler) else {
+            return;
+        };
         let images = core::mem::take(&mut self.images);
         let srcs = core::mem::take(&mut self.page.images);
         let sizes = |src: &str| {
@@ -398,7 +553,7 @@ impl App<'_> {
     /// Sends the form that `from` (a submit button or a text field)
     /// belongs to.
     fn submit(&mut self, d: &Display, from: usize) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = page_doc(&self.doc, &self.scripts) else { return };
         let Some(sub) = form::submit(doc, from) else { return };
         let target = if sub.action.is_empty() {
             Some(self.base.clone())
@@ -432,7 +587,7 @@ impl App<'_> {
 
     /// A click on a form control.
     fn use_control(&mut self, d: &Display, node: usize) {
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = page_doc_mut(&mut self.doc, &mut self.scripts) else { return };
         let Some(kind) = form::control(doc, node) else { return };
         let name = doc.element(node).and_then(|e| e.attr("name")).unwrap_or("").to_string();
         match kind {
@@ -462,7 +617,7 @@ impl App<'_> {
 
     /// A key while a text field has the focus.
     fn field_key(&mut self, d: &Display, node: usize, k: u32) {
-        let Some(doc) = self.doc.as_mut() else { return };
+        let Some(doc) = page_doc_mut(&mut self.doc, &mut self.scripts) else { return };
         let textarea = form::control(doc, node) == Some(Control::TextArea);
         let mut value = form::text_value(doc, node);
         match k {
@@ -880,6 +1035,9 @@ impl App<'_> {
                     self.address =
                         self.history.get(self.at).map(|u| u.to_text()).unwrap_or_default();
                 }
+                if self.script_click(d, a.node as usize) {
+                    return false;
+                }
                 self.use_control(d, a.node as usize);
                 return false;
             }
@@ -888,6 +1046,15 @@ impl App<'_> {
                 self.present_parts(d, PAGE);
             }
             if let Some(link) = self.link_at(e.x, e.y) {
+                let node = self.page.link_node_at(e.x - VIEW.x, e.y - VIEW.y + self.scroll);
+                if let Some(n) = node
+                    && self.script_click(d, n)
+                {
+                    return false;
+                }
+                if link.trim_start().to_ascii_lowercase().starts_with("javascript:") {
+                    return false;
+                }
                 if let Some(u) = Url::parse(&link) {
                     println!("browser: link {}", u.to_text());
                     self.open(d, u, true);
@@ -934,6 +1101,7 @@ fn main() -> i32 {
         page: Page::default(),
         images: Vec::new(),
         doc: None,
+        scripts: None,
         styler: None,
         focus: None,
         jar: Jar::new(),
@@ -965,6 +1133,9 @@ fn main() -> i32 {
                 println!("browser: closed");
                 return 0;
             }
+        }
+        if bits & TIMER_SCRIPT != 0 {
+            app.script_timers(&d);
         }
         if bits & TIMER_CARET != 0 {
             app.caret = !app.caret;
