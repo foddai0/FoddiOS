@@ -1,0 +1,157 @@
+# ADR-0109: Voice assistant ("Ciao Foddi")
+
+- Status: proposed (2026-12-23)
+
+## Context
+Roadmap item A8 asks for push-to-talk, a wake word, speech to text, text
+to speech, spoken commands through the agent and spoken answers, with the
+engine "chosen in its own ADR". This is that ADR.
+
+On 2026-12-23 Valerio described what he wants: click and talk, or say
+"Ciao Foddi" and talk; the assistant answers aloud and the conversation
+can go on by voice; typing stays available and opens the chat; and when a
+window is open (his example: Files, to tidy a folder) the assistant opens
+as a panel at the side of the screen so it does not cover that window,
+and works there while he keeps talking to it. An interactive prototype of
+that interaction was made the same day (outside the repository, with
+sample data): a talk button in the taskbar, a small listening bubble above
+the taskbar, a side panel that moves the open window out of its way, a
+spoken plan with a "yes" by voice, and the files moving into folders.
+
+Facts that shape the decision (checked on 2026-12-23):
+- The Claude API takes text and images and returns text. Audio input is
+  refused and there is no audio output (Claude Platform docs, "OpenAI SDK
+  compatibility": "Audio and file inputs are not supported"). The voice
+  mode of the Claude apps is a feature of those apps, not an API, and
+  FoddiOS may only use the official API with the user's key (ADR-0011).
+  So listening and speaking must happen on the computer, or through
+  another provider.
+- FoddiOS already runs openly licensed models on the machine with its own
+  engine written from scratch (A13, ADR-0055: `libc/llm`, the Models app,
+  licence shown, SHA-256 checked, download with resume).
+- Sound capture exists, with a per-program permission and a red
+  microphone sign while anything records (ADR-0083, ADR-0090).
+- The assistant's panel is a mode of the Claude app drawn in a popup with
+  two sizes, chat and almost full screen (ADR-0095). The music panel
+  opens from the right end of the taskbar.
+- An action that follows from text the user did not write needs a
+  confirmation (ADR-0100).
+
+## Decision
+- **Voice stays on the computer.** Speech to text, the wake word and text
+  to speech run locally. What reaches the AI service is the transcript,
+  exactly as if the user had typed it. Audio is never written to disk and
+  never sent anywhere. No second account or key is needed.
+- **A new service, `voiced`,** owns the voice pipeline. It is the only
+  program that opens the microphone for the assistant, under its own badge
+  and the same yes-once permission as any program (ADR-0090), so the red
+  sign shows whenever it listens. It has no file system or network rights:
+  it receives model weights from the Models service as read-only memory,
+  hands transcripts to the Claude app, and takes sentences to speak from
+  it. A crash of the voice engine cannot touch the agent's rights.
+- **Speech to text: a Whisper-type model in our own engine.** The
+  encoder-decoder transformer of Radford et al., "Robust Speech
+  Recognition via Large-Scale Weak Supervision" (2022), implemented from
+  the paper in Rust next to `libc/llm` (log-mel front end, encoder,
+  decoder with the same matrix kernels). OpenAI publishes the code and the
+  weights of these models under the MIT licence; we use only the weights
+  and write the code ourselves. The weights are not in the ISO: the Models
+  app offers them like the language models (the "base" size first, about
+  74 M parameters; "small", about 244 M, on machines with enough memory),
+  with the licence shown and the SHA-256 checked. Italian and English,
+  following the system language.
+- **Text to speech: chosen in step 2, after legal review of the weights.**
+  The engine is our own; the voice model must be openly licensed for
+  commercial use, have an Italian and an English voice, and come with a
+  clear account of its training data. The first candidate is an
+  Apache-2.0 model with Italian voices whose model card says part of its
+  training audio was synthesised with closed commercial voices; the legal
+  reviewer decides whether that is acceptable before we use it. Until a
+  voice is chosen, answers are shown and not spoken. Pronunciation: Italian
+  from our own spelling rules (Italian spelling is regular); English from
+  a permissively licensed lexicon chosen in that step. No GPL
+  phonemiser is used or linked.
+- **Wake word: our own small detector, off by default.** A keyword
+  spotter for "Ciao Foddi" (and "Hey Foddi" in English): log-mel features
+  and a small convolutional network, a few hundred kilobytes, trained by
+  us. Training data: recordings made for the purpose with consent, speech
+  synthesised by our own voice engine, and public-domain (CC0) speech for
+  the negative examples; the data set and its sources are listed in the
+  repository. While armed, `voiced` keeps only the last two seconds of
+  sound in memory and runs the detector; nothing else happens with the
+  sound until the word is heard. Settings explains this when the switch
+  is turned on, and the red sign stays on while it is armed.
+- **How to start talking.** The Foddi button in the taskbar (tap to talk,
+  tap again to stop), holding Ctrl+Space (a short press still opens the
+  chat, as today), or the wake word. A short sound says "I'm listening";
+  the end of the sentence is found by silence (about 0.8 s) or by the
+  button.
+- **Where the assistant appears.** Three places, all the same Claude app
+  panel (ADR-0095):
+  - *Bubble*: with no window in the way, a small panel above the taskbar
+    shows the live transcript, then the answer, and goes away a few
+    seconds after it.
+  - *Side panel*: when a window is open and the request is about it, or
+    the conversation goes on, the panel docks to the side (about 380 px
+    wide, from the top of the screen to the taskbar). The shell moves the
+    focused window into the free part of the screen with the same
+    animation and gives it its old place back when the panel closes. Right
+    by default, left in Settings. Only one of the side panel and the
+    music panel is open at a time.
+  - *Chat* and *full screen*, as today. The keyboard button in the bubble
+    and in the side panel switches to typing at any moment.
+- **Spoken answers.** The agent's text is spoken sentence by sentence as
+  it streams, and is always shown too. Speech stops at once when the user
+  clicks, presses Escape or starts talking. While FoddiOS speaks, the
+  wake word is not listened for (the system would hear itself) until echo
+  cancellation exists.
+- **Confirmations by voice.** The agent's rules do not change
+  (ADR-0012, ADR-0100). A plan that only moves, copies or creates
+  (tidying a folder) may be accepted by voice ("sì", "vai", "ok"), and
+  undone afterwards. Deleting, replacing, anything security relevant, and
+  anything that ADR-0100 asks to confirm needs a click or the keyboard:
+  a voice in the room may not be the user's (a television, a visitor).
+  Transcripts carry the origin "voice" in the activity log.
+- **The answers are short by design.** When a request came by voice,
+  the agent is asked for one or two spoken sentences; details go in the
+  panel.
+
+## Steps
+1. **The panel and push-to-talk.** The side size of the panel with the
+   window moved aside, the bubble, the Foddi button, `voiced` with capture
+   and the speech-to-text engine (base model), typed fallback. Test:
+   in test mode `voiced` reads a recorded WAV of "apri File" from the
+   initrd instead of the microphone; Files must open, and the host checks
+   the transcript against the reference implementation's tokens.
+2. **Spoken answers.** Text to speech after the legal review; test: the
+   samples spoken for a fixed sentence match a reference within a bound.
+3. **"Ciao Foddi".** The wake-word detector and its Settings switch;
+   test: a recording with the phrase in noise wakes the assistant, one
+   without it does not.
+4. **Polish.** Barge-in, echo cancellation, the English voice, the wake
+   word on the lock screen (off by default).
+
+## Alternatives
+- **A cloud speech service** (speech to text and voice from another
+  provider): better voices from day one, but it sends the user's voice
+  off the computer, needs another account, key and contract, and a
+  failing network silences the assistant. It may come later as an option
+  the user turns on, never as the default.
+- **Using the Claude apps' voice mode**: not an API; driving it would
+  break the rule of using only the official API (ADR-0011).
+- **Always listening with the full speech model** instead of a small
+  wake-word detector: far more CPU, and a full transcript of everything
+  said near the computer would exist in memory. Refused.
+- **Accepting every confirmation by voice**: simpler, but anyone in the
+  room, or a video playing, could approve a delete.
+
+## Consequences
+- The voice models are a download of roughly 150 to 500 MB; the system
+  stays usable without them (typing only).
+- Speech to text runs on the CPU. Our estimate is about a second for a
+  short command with the base model and SSE2 kernels on a few cores; step
+  1 measures it. Faster kernels and the GPU (ADR-0049) will help.
+- The microphone sign is on while the wake word is armed, which is the
+  honest behaviour but may surprise; Settings says why.
+- The Claude app's panel gets a third size and the shell learns to move a
+  window aside and back.
