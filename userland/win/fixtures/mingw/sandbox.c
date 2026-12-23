@@ -218,16 +218,28 @@ int main(int argc, char **argv)
     printf("sandbox.exe: the window station and a new desktop answer\n");
 
     /* A Windows profile always has AppData\LocalLow; the test disk may not
-     * have the profile's folders yet, so the broker (at medium integrity)
-     * makes them for its child. */
+     * have the profile's folders yet (before the first-boot setup there is
+     * no account), so the broker (at medium integrity) makes the ones that
+     * are missing for its child and removes them again afterwards: a test
+     * must not leave a profile folder on the disk. */
+    WCHAR created[4][MAX_PATH];
+    int created_count = 0;
     WCHAR folder[MAX_PATH];
     GetEnvironmentVariableW(L"USERPROFILE", folder, MAX_PATH);
-    CreateDirectoryW(L"C:\\Users", NULL);
-    CreateDirectoryW(folder, NULL);
-    wcscat(folder, L"\\AppData");
-    CreateDirectoryW(folder, NULL);
-    wcscat(folder, L"\\LocalLow");
-    CHECK(CreateDirectoryW(folder, NULL) || GetLastError() == ERROR_ALREADY_EXISTS, "AppData\\LocalLow");
+    const WCHAR *parts[] = {NULL, L"\\AppData", L"\\LocalLow"};
+    WCHAR step[MAX_PATH] = L"C:\\Users";
+    if (CreateDirectoryW(step, NULL))
+        wcscpy(created[created_count++], step);
+    for (int i = 0; i < 3; i++) {
+        if (i == 0)
+            wcscpy(step, folder);
+        else
+            wcscat(step, parts[i]);
+        if (CreateDirectoryW(step, NULL))
+            wcscpy(created[created_count++], step);
+        else if (GetLastError() != ERROR_ALREADY_EXISTS)
+            CHECK(FALSE, "the profile's folders");
+    }
 
     /* The child, with both. */
     STARTUPINFOW si;
@@ -250,6 +262,10 @@ int main(int argc, char **argv)
         CloseHandle(pi.hThread);
         printf("sandbox.exe: the restricted child ran on the new desktop\n");
     }
+    /* C:\Users may have got the account's folder meanwhile: then it stays. */
+    while (created_count > 0)
+        CHECK(RemoveDirectoryW(created[--created_count]) || GetLastError() == ERROR_DIR_NOT_EMPTY,
+              "removing the profile folders it made");
     CloseDesktop(desk);
     CloseHandle(restricted);
     CloseHandle(token);
