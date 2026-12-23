@@ -161,3 +161,9 @@ fn we_read_sgdisk_table() {
     assert_eq!(gpt.used().count(), 2);
     assert_eq!(gpt.used().nth(1).unwrap().1.kind, Guid::BASIC_DATA);
 }
+
+#[test]
+fn guid_text() {
+    let text = Guid::EFI_SYSTEM.text();
+    assert_eq!(&text, b"c12a7328-f81f-11d2-ba4b-00a0c93ec93b");
+}

@@ -31,7 +31,7 @@ foddios/
 |---|-------|--------|-------------------------|--------|
 | 1 | CPU architecture | **x86_64** | i386, AArch64, RISC-V | Decided |
 | 2 | Firmware | **UEFI + BIOS** (hybrid ISO) | UEFI only, BIOS only | Decided |
-| 3 | Bootloader | **Limine now, our own bootloader later** (milestone M18) | GRUB + Multiboot2 | Decided (ADR-0002) |
+| 3 | Bootloader | **Limine now, our own bootloader later** (milestone M30) | GRUB + Multiboot2 | Decided (ADR-0002) |
 | 4 | Kernel language | **Rust** (`no_std`, target `x86_64-unknown-none`) + minimal assembly | C, Zig | Decided (ADR-0001) |
 | 5 | Kernel type | **Microkernel** | monolithic modular, hybrid | Decided (ADR-0003) |
 | 6 | Image format | **Hybrid ISO 9660** built with `xorriso` | raw disk image | Decided |

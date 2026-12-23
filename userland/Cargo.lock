@@ -200,6 +200,10 @@ name = "foddi-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-efiboot"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-events"
 version = "0.1.0"
 
@@ -403,6 +407,7 @@ dependencies = [
 name = "installer"
 version = "0.1.0"
 dependencies = [
+ "foddi-efiboot",
  "foddi-fatfmt",
  "foddi-gfx",
  "foddi-locale",

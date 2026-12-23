@@ -65,6 +65,15 @@ In VirtualBox: a new VM of type "Other/Unknown (64-bit)" with 1 GB of memory
 and the ISO as its optical drive; see [docs/BUILDING.md](docs/BUILDING.md).
 Try it in a virtual machine, not on a computer you care about.
 
+The installer can erase a whole disk or use the free space next to another
+system (GUID partition table, at least 1 GiB free; see
+[ADR-0098](docs/decisions/ADR-0098-install-next-to-another-system.md)). The
+second way has been tried on virtual disks only: back up your files first.
+
+Secure Boot must be off. Turning it off lowers the protection of the other
+system too, and can make Windows ask for the BitLocker recovery key: have the
+key at hand before you change it.
+
 ## Build it
 
 ```sh
@@ -219,8 +228,9 @@ comes under NVIDIA's own licence and export terms.
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC, Microsoft Corporation, NVIDIA Corporation,
 OpenAI or Moonshot AI (the AI services Settings can add as agents). Claude
-and Anthropic are trademarks of Anthropic, PBC. Windows is a trademark of the
-Microsoft group of companies. NVIDIA, GeForce and RTX are trademarks of
+and Anthropic are trademarks of Anthropic, PBC. Windows and
+BitLocker are trademarks of the Microsoft group of companies. Linux is the
+registered trademark of Linus Torvalds in the U.S. and other countries. NVIDIA, GeForce and RTX are trademarks of
 NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
 trademarks of Docker, Inc. in the United States and/or other countries.
 GitHub is a trademark of GitHub, Inc. GitLab is a trademark of GitLab Inc.

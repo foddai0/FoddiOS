@@ -49,7 +49,7 @@ x86_64 only (every server CPU of the last fifteen years is 64-bit); 32-bit x86 i
 - **GitHub Releases**: proposed, but the repository is private and release downloads would need a token on every machine.
 
 ## Consequences
-- The installer erases the whole disk; there is no dual boot yet.
+- The installer erases the whole disk; there is no dual boot yet. (Since ADR-0098 it can also use the free space next to another system.)
 - Disks smaller than 1 GiB are refused.
 - Until the AHCI driver handles several ports and NVMe exists, the installer sees one disk only (the first SATA or virtio disk). A USB stick is not seen at all (no USB storage driver), so the installer cannot erase the stick it booted from.
 - `make test` installs onto an empty SATA disk and boots the result without the ISO under BIOS and UEFI.

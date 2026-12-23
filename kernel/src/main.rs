@@ -15,6 +15,7 @@ mod arch;
 mod boot;
 mod cap;
 mod console;
+mod efi;
 mod futex;
 mod hv;
 mod initrd;
@@ -223,6 +224,15 @@ extern "C" fn kmain() -> ! {
         log::ok(format_args!("ACPI power button: ready"));
     } else {
         log::warn(format_args!("ACPI power button: none (no fixed power button in the FADT)"));
+    }
+    match efi::init() {
+        efi::Firmware::Bios => log::ok(format_args!("Firmware: BIOS")),
+        efi::Firmware::Uefi { regions } => {
+            log::ok(format_args!("Firmware: UEFI, {regions} runtime region(s)"))
+        }
+        efi::Firmware::NoServices => {
+            log::warn(format_args!("Firmware: UEFI without usable runtime services"))
+        }
     }
     if has_flag("reboottest") {
         power::reboot();

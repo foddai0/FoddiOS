@@ -1,27 +1,34 @@
 //! Installer: puts FoddiOS from the ISO (or USB stick) onto the computer's
 //! disk, so it starts without the stick and can update itself (ADR-0018).
 //!
-//! Pages: the disk and what will happen to it, a confirmation (every file
-//! on the disk is erased), progress, then "restart". Enter takes the main
-//! action of a page, Escape the other one. With several disks, the arrow
-//! keys or a click on the disk choose another one.
+//! Pages: the disk and what will happen to it, a confirmation, progress,
+//! then "restart". On a disk that holds another system there is a choice:
+//! install next to it, in the free space (ADR-0098, the default when it is
+//! possible), or erase the disk. Enter takes the main action of a page,
+//! Escape the other one. With several disks, the up and down arrows or a
+//! click on the disk choose another one; the left and right arrows or a
+//! click choose between the two ways to install.
 //!
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 = vfs
 //! (SEND, for `/boot`), 2 = the block endpoint (SEND and GRANT), 3 = power
-//! (restart). Start argument 0: the language index.
+//! (restart, the firmware's boot entries). Start argument 0: the language index.
 
 #![no_std]
 #![no_main]
 
+mod alongside;
 mod install;
 
 use core::fmt::Write;
+
+use alongside::{Obstacle, Survey, System};
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect, icons};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
+use foddi_slots::Label;
 use libfoddi::display::{
     Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, Surface, key,
 };
@@ -36,8 +43,11 @@ const BLOCK: Handle = 2;
 const POWER: Handle = 3;
 
 const W: i32 = 560;
-const H: i32 = 380;
+const H: i32 = 540;
 const PAD: i32 = 32;
+
+/// The start-up menu's name for a system nothing else names.
+const OTHER: Label = Label::constant("Other system");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
@@ -45,8 +55,12 @@ enum Page {
     Start,
     Confirm,
     Working,
-    Done,
-    Failed(i64),
+    /// Whether the computer starts FoddiOS by itself, and whether its
+    /// start-up menu lists the other system.
+    Done(bool, bool),
+    /// The error, and for an installation next to another system whether
+    /// the disk is as before.
+    Failed(i64, Option<bool>),
 }
 
 struct Ui<'a> {
@@ -58,6 +72,9 @@ struct Ui<'a> {
     /// The chosen disk (from 0) and how many there are.
     disk_index: usize,
     disk_count: usize,
+    /// What is on the disk, and the chosen way to install.
+    survey: Survey,
+    beside: bool,
     page: Page,
     step: install::Step,
     permille: u32,
@@ -84,8 +101,80 @@ impl Ui<'_> {
         self.sectors >= install::MIN_SECTORS
     }
 
+    /// Whether FoddiOS can go next to what is on the disk.
+    fn can_choose(&self) -> bool {
+        self.survey.system.is_some() && self.survey.free.is_ok()
+    }
+
+    /// The other system, in a sentence.
+    fn other(&self) -> &'static str {
+        match self.survey.system {
+            Some(System::Windows) => "Windows",
+            Some(System::Linux) => "Linux",
+            _ => tr(self.lang, "installer.other"),
+        }
+    }
+
+    /// The other system, as the start-up menu calls it when nothing on the
+    /// computer names it.
+    fn other_label(&self) -> Label {
+        let name = match self.survey.system {
+            Some(System::Windows) => "Windows",
+            Some(System::Linux) => "Linux",
+            _ => tr(self.lang, "installer.other.menu"),
+        };
+        Label::cleaned(name).unwrap_or(OTHER)
+    }
+
+    /// The two ways to install on a disk that holds another system.
+    fn choices(&self) -> [Rect; 2] {
+        let card = self.disk_card();
+        let w = (card.w - 12) / 2;
+        let y = card.y + card.h + 14;
+        [Rect::new(card.x, y, w, 118), Rect::new(card.x + w + 12, y, w, 118)]
+    }
+
+    fn draw_choices(&self, c: &mut Canvas) {
+        let l = self.lang;
+        let free = size_text(self.survey.free.unwrap_or(0));
+        let (mut title, mut desc) = ([0u8; 96], [0u8; 256]);
+        for (i, r) in self.choices().into_iter().enumerate() {
+            let (title, desc) = if i == 0 {
+                (
+                    tr_fmt(l, "installer.choice.alongside", self.other(), &mut title),
+                    tr_fmt(l, "installer.choice.alongside.desc", free.as_str(), &mut desc),
+                )
+            } else {
+                (
+                    tr(l, "installer.choice.erase"),
+                    tr_fmt(l, "installer.choice.erase.desc", self.other(), &mut desc),
+                )
+            };
+            let chosen = self.beside == (i == 0);
+            if chosen {
+                c.fill_round_rect(r, 10, color::primary());
+                c.fill_round_rect(
+                    Rect::new(r.x + 2, r.y + 2, r.w - 4, r.h - 4),
+                    8,
+                    color::surface(),
+                );
+            } else {
+                c.fill_round_rect(r, 10, color::nav_fill());
+            }
+            self.f.medium14.draw(c, r.x + 16, r.y + 26, title, color::foreground());
+            let tint = if i == 0 { color::muted() } else { color::danger() };
+            self.f.regular14.draw_wrapped(c, r.x + 16, r.y + 50, r.w - 32, 20, desc, tint);
+        }
+    }
+
     /// Takes the name and size of the chosen disk.
-    fn set_disk(&mut self, disk: &install::Disk) {
+    fn set_disk(&mut self, disk: &mut install::Disk) {
+        self.survey = alongside::survey(disk, POWER).unwrap_or_else(|e| {
+            println!("installer: cannot look at the disk: error {e}");
+            Survey::EMPTY
+        });
+        self.beside = self.can_choose();
+        println!("installer: disk holds {:?}, free {:?}", self.survey.system, self.survey.free);
         self.sectors = disk.sectors;
         self.disk_index = disk.index;
         self.disk_count = disk.count;
@@ -109,12 +198,19 @@ impl Ui<'_> {
     fn buttons(&self) -> &'static [(&'static str, bool)] {
         match self.page {
             Page::Start if self.can_install() => {
-                &[("installer.install", true), ("installer.cancel", false)]
+                if self.can_choose() {
+                    &[("installer.continue", true), ("installer.cancel", false)]
+                } else {
+                    &[("installer.install", true), ("installer.cancel", false)]
+                }
             }
-            Page::Start | Page::Failed(_) => &[("installer.close", true)],
+            Page::Start | Page::Failed(..) => &[("installer.close", true)],
+            Page::Confirm if self.beside => {
+                &[("installer.alongside.install", true), ("installer.back", false)]
+            }
             Page::Confirm => &[("installer.erase", true), ("installer.back", false)],
             Page::Working => &[],
-            Page::Done => &[("installer.restart", true), ("installer.close", false)],
+            Page::Done(..) => &[("installer.restart", true), ("installer.close", false)],
         }
     }
 
@@ -137,8 +233,12 @@ impl Ui<'_> {
     }
 
     fn text(&self, c: &mut Canvas, y: i32, key: &'static str, col: Color) -> i32 {
-        let lines = self.f.regular14.line_count(tr(self.lang, key), W - 2 * PAD);
-        self.f.regular14.draw_wrapped(c, PAD, y, W - 2 * PAD, 22, tr(self.lang, key), col);
+        self.paragraph(c, y, tr(self.lang, key), col)
+    }
+
+    fn paragraph(&self, c: &mut Canvas, y: i32, text: &str, col: Color) -> i32 {
+        let lines = self.f.regular14.line_count(text, W - 2 * PAD);
+        self.f.regular14.draw_wrapped(c, PAD, y, W - 2 * PAD, 22, text, col);
         y + lines * 22
     }
 
@@ -166,6 +266,14 @@ impl Ui<'_> {
         let mut pct = Text::<8>::new();
         let _ = write!(pct, "{}%", self.permille / 10);
         self.f.regular14.draw(c, PAD, r.y + 80, pct.as_str(), color::muted());
+    }
+
+    /// The disk's name and size on one line.
+    fn draw_disk_line(&self, c: &mut Canvas, y: i32) {
+        let mut t = Text::<80>::new();
+        let size = size_text(self.sectors);
+        let _ = write!(t, "{} \u{2022} {}", self.disk_label.as_str(), size.as_str());
+        self.f.medium14.draw(c, PAD, y, t.as_str(), color::foreground());
     }
 
     fn draw(&self, win: &mut Surface, pressed: Option<usize>) {
@@ -214,13 +322,40 @@ impl Ui<'_> {
                         sz.as_str(),
                         color::muted(),
                     );
-                    let key = if self.can_install() {
-                        "installer.warning"
+                    let y = card.y + card.h + 28;
+                    if !self.can_install() {
+                        self.text(&mut c, y, "installer.too_small", color::danger());
+                    } else if self.can_choose() {
+                        self.draw_choices(&mut c);
                     } else {
-                        "installer.too_small"
-                    };
-                    self.text(&mut c, card.y + card.h + 28, key, color::danger());
+                        let y = self.text(&mut c, y, "installer.warning", color::danger()) + 6;
+                        let why = match (self.survey.system, self.survey.free) {
+                            (Some(_), Err(Obstacle::OldTable)) => "installer.why.old_table",
+                            (Some(_), Err(Obstacle::Table)) => "installer.why.table",
+                            (Some(_), Err(Obstacle::NoSpace)) => "installer.why.no_space",
+                            (Some(_), Err(Obstacle::Foddios)) => "installer.why.foddios",
+                            (Some(_), Err(Obstacle::StartsUefi)) => "installer.why.starts_uefi",
+                            _ => "",
+                        };
+                        if !why.is_empty() {
+                            self.text(&mut c, y, why, color::muted());
+                        }
+                    }
                 }
+            }
+            Page::Confirm if self.beside => {
+                let mut buf = [0u8; 512];
+                let title = tr_fmt(l, "installer.alongside.title", self.other(), &mut buf);
+                self.header(&mut c, icons::HARD_DRIVE, color::primary(), title);
+                let free = size_text(self.survey.free.unwrap_or(0));
+                let text = tr_fmt(l, "installer.alongside.text", free.as_str(), &mut buf);
+                let mut y = self.paragraph(&mut c, body, text, color::foreground()) + 12;
+                if self.survey.bios {
+                    let text = "installer.alongside.bios";
+                    y = self.text(&mut c, y, text, color::foreground()) + 12;
+                }
+                let y = self.text(&mut c, y, "installer.alongside.advice", color::muted()) + 8;
+                self.draw_disk_line(&mut c, y + 18);
             }
             Page::Confirm => {
                 self.header(
@@ -230,14 +365,7 @@ impl Ui<'_> {
                     tr(l, "installer.confirm.title"),
                 );
                 let y = self.text(&mut c, body, "installer.confirm.text", color::foreground()) + 8;
-                let mut t = Text::<64>::new();
-                let _ = write!(
-                    t,
-                    "{} \u{2022} {}",
-                    self.disk_label.as_str(),
-                    size_text(self.sectors).as_str()
-                );
-                self.f.medium14.draw(&mut c, PAD, y + 18, t.as_str(), color::foreground());
+                self.draw_disk_line(&mut c, y + 18);
             }
             Page::Working => {
                 self.header(
@@ -249,23 +377,35 @@ impl Ui<'_> {
                 self.text(&mut c, body + 110, "installer.working.text", color::muted());
                 self.progress(&mut c);
             }
-            Page::Done => {
+            Page::Done(starts, listed) => {
                 self.header(
                     &mut c,
                     icons::CIRCLE_CHECK,
                     color::success(),
                     tr(l, "installer.done.title"),
                 );
-                self.text(&mut c, body, "installer.done.text", color::muted());
+                let mut buf = [0u8; 512];
+                let text = match (self.beside, starts, listed) {
+                    (false, ..) => tr(l, "installer.done.text"),
+                    (_, false, _) => tr(l, "installer.alongside.no_entry"),
+                    (_, _, true) => tr_fmt(l, "installer.alongside.done", self.other(), &mut buf),
+                    (_, _, false) => tr(l, "installer.alongside.not_listed"),
+                };
+                self.paragraph(&mut c, body, text, color::muted());
             }
-            Page::Failed(code) => {
+            Page::Failed(code, restored) => {
                 self.header(
                     &mut c,
                     icons::CIRCLE_ALERT,
                     color::danger(),
                     tr(l, "installer.failed.title"),
                 );
-                let y = self.text(&mut c, body, "installer.failed.text", color::muted());
+                let key = match restored {
+                    None => "installer.failed.text",
+                    Some(true) => "installer.alongside.failed",
+                    Some(false) => "installer.alongside.not_restored",
+                };
+                let y = self.text(&mut c, body, key, color::muted());
                 let mut t = Text::<64>::new();
                 let _ = write!(t, "{} \u{2022} {code}", tr(l, self.step.key()));
                 self.f.regular14.draw(&mut c, PAD, y + 24, t.as_str(), color::foreground());
@@ -303,12 +443,14 @@ fn main() -> i32 {
         sectors: 0,
         disk_index: 0,
         disk_count: 0,
+        survey: Survey::EMPTY,
+        beside: false,
         page: Page::Start,
         step: install::Step::Partition,
         permille: 0,
         hover: None,
     };
-    if let Some(disk) = disk.as_ref() {
+    if let Some(disk) = disk.as_mut() {
         ui.set_disk(disk);
     }
     let Ok(mut win) = d.create(
@@ -362,6 +504,20 @@ fn main() -> i32 {
                 if ui.page == Page::Start && ui.sectors != 0 && ui.disk_card().contains(e.x, e.y) {
                     next_disk = Some(1);
                 }
+                // A click on one of the two ways to install chooses it.
+                if ui.page == Page::Start
+                    && ui.can_choose()
+                    && let Some(i) = ui.choices().iter().position(|r| r.contains(e.x, e.y))
+                {
+                    ui.beside = i == 0;
+                }
+            } else if e.is(EventKind::Key)
+                && (e.code == key::LEFT || e.code == key::RIGHT)
+                && ui.page == Page::Start
+                && ui.can_choose()
+            {
+                ui.beside = e.code == key::LEFT;
+                redraw = true;
             } else if e.is(EventKind::Key) && (e.code == key::DOWN || e.code == key::UP) {
                 next_disk = Some(if e.code == key::DOWN { 1 } else { ui.disk_count.max(1) - 1 });
             } else if e.is(EventKind::Key) && e.code == '\n' as u32 {
@@ -403,33 +559,39 @@ fn main() -> i32 {
                         ui.disk_index + 1,
                         ui.sectors
                     );
-                    let result = match disk.as_mut() {
-                        Some(disk) => {
-                            let mut progress = |step: install::Step, permille: u32| {
-                                if (step, permille / 10) == (ui.step, ui.permille / 10) {
-                                    return;
-                                }
-                                ui.step = step;
-                                ui.permille = permille;
-                                let mut c = Canvas::new(win.pixels(), W, H, W as usize);
-                                ui.progress(&mut c);
-                                let r = Ui::progress_rect();
-                                let _ = d.present(&win, r.x, r.y, r.w, r.h);
-                            };
-                            install::install(disk, BLOCK, VFS, &mut progress)
+                    let (beside, other) = (ui.beside, ui.other_label());
+                    let mut progress = |step: install::Step, permille: u32| {
+                        if (step, permille / 10) == (ui.step, ui.permille / 10) {
+                            return;
                         }
-                        None => Err(ENODEV),
+                        ui.step = step;
+                        ui.permille = permille;
+                        let mut c = Canvas::new(win.pixels(), W, H, W as usize);
+                        ui.progress(&mut c);
+                        let r = Ui::progress_rect();
+                        let _ = d.present(&win, r.x, r.y, r.w, r.h);
                     };
-                    ui.page = match result {
-                        Ok(()) => Page::Done,
-                        Err(e) => {
-                            println!("installer: failed during {:?}: error {e}", ui.step);
-                            Page::Failed(if e == 0 { ENOSPC } else { e })
+                    let page = match disk.as_mut() {
+                        None => Page::Failed(ENODEV, None),
+                        Some(disk) if beside => {
+                            match alongside::install(disk, BLOCK, VFS, POWER, other, &mut progress)
+                            {
+                                Ok(done) => Page::Done(done.starts, done.listed),
+                                Err(f) => Page::Failed(f.error, Some(f.restored)),
+                            }
                         }
+                        Some(disk) => match install::install(disk, BLOCK, VFS, &mut progress) {
+                            Ok(()) => Page::Done(true, false),
+                            Err(e) => Page::Failed(if e == 0 { ENOSPC } else { e }, None),
+                        },
                     };
+                    if let Page::Failed(e, _) = page {
+                        println!("installer: failed during {:?}: error {e}", ui.step);
+                    }
+                    ui.page = page;
                 }
                 (Page::Confirm, _) => ui.page = Page::Start,
-                (Page::Done, 0) => {
+                (Page::Done(..), 0) => {
                     println!("installer: restarting");
                     let e = system::restart(POWER);
                     println!("installer: cannot restart: error {e}");
