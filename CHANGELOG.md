@@ -438,6 +438,9 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The virtual machines test waits up to five minutes for the Linux guest
+  to shut down and never clicks Stop again: a second click started the
+  machine anew on a slow emulated disk.
 - Two backups made in the same second, or around a small clock correction,
   keep their order. Before, the newer one could be listed as the older, and
   a plan that keeps only the last backups could delete it.

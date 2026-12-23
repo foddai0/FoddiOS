@@ -532,7 +532,7 @@ VMS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   e c h o spc t y p e d spc shift-dot spc slash d e v slash t t y shift-s 0 ret until:typed \
   r e b o o t spc minus f ret until:guest_asked_for_a_restart until600:Linux_6.8.1_is_up wait:2 dump:build/screen-linux-window-$$fw.ppm \
   move:-2000,-2000 move:939,81 press release until:vms:_closed_the_screen wait:1 \
-  move:-2000,-2000 move:478,611 press release until:'Linux'_ended_(exit_code_0) wait:1.5 \
+  move:-2000,-2000 move:478,611 press release until300:'Linux'_ended_(exit_code_0) wait:1.5 \
   f2 minus 2 ret until:vms:_renamed_to wait:1 \
   move:-2000,-2000 move:478,611 press release until600:Linux_6.8.1_is_up wait:1 \
   move:-2000,-2000 move:595,611 press release until:asking_before_a_forced_stop wait:1 dump:build/screen-vm-stop-$$fw.ppm \
