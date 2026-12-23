@@ -977,7 +977,7 @@ fn type_name(handle: u64) -> Option<&'static str> {
         return Some("File");
     }
     Some(match files::get(handle)? {
-        Object::File(_) | Object::Pipe(_) => "File",
+        Object::File(_) | Object::Pipe(_) | Object::NamedPipe(_) => "File",
         Object::Search(_) => "File",
         Object::Key(_) => "Key",
         Object::Mapping(_) => "Section",

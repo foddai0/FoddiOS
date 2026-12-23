@@ -111,6 +111,7 @@ Order from ADR-0013. Each step adds a test program to `userland/win/fixtures` th
 | W7 | M24: COM runtime, DirectWrite and Direct2D basics, DXGI and Direct3D 11 in software | D3D11 triangle and DirectWrite text samples match reference screenshots | L | todo |
 | W8 | M25: Chromium sandbox objects, more ntdll, shell32, ole32; open-source Electron sample apps | An open-source Electron sample app installs and opens | L | todo |
 | W9 | **Windows app compatibility list**: `docs/WINDOWS-APPS.md` with real freeware programs tried at each step, what fails and the missing function (from winrun's stub log) | Updated at the end of every W step | S | ongoing |
+| W10 | **Check a program without running it**: a `winrun --check <file.exe>` mode that loads the program and its DLLs, walks their import tables and prints the missing `DLL!function` list (the same as the report's "lacks" lines, ADR-0127), then exits without running any of the program's code; a Files menu entry calls it, its label from the `locale/` catalogs in English and Italian ("Check Windows compatibility", describing what it does, never a product name; asked by the coordinator from outside feedback, 2026-12-23) | A fixture with a deliberately missing import is checked by `winrun --check` in `make test`, which lists it and never runs `main` | S | after day 45 |
 
 ## Tier 2 — desktop, installer and everyday use
 

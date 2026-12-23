@@ -3,9 +3,9 @@
 //! structures (ADR-0130). What a job carries out is described in
 //! `crate::jobs`.
 //!
-//! A completion port holds packets that `PostQueuedCompletionStatus` and
-//! jobs post; files associated with a port do not post their I/O there
-//! yet.
+//! A completion port holds packets that `PostQueuedCompletionStatus`,
+//! jobs and the overlapped I/O of handles associated with it (`aio`,
+//! ADR-0132) post.
 
 #![allow(non_snake_case, clippy::upper_case_acronyms)]
 
@@ -18,7 +18,7 @@ use crate::process::{CURRENT_PROCESS, set_last_error};
 use crate::sync::{self, Kind, Waitable};
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use libfoddi::{println, syscall};
+use libfoddi::syscall;
 
 type BOOL = i32;
 const TRUE: BOOL = 1;
@@ -318,12 +318,7 @@ extern "win64" fn QueryInformationJobObject(
 /// A new port (no file), or `existing` with `file` associated. File I/O
 /// does not reach a port yet (ADR-0130), so an association is only
 /// accepted.
-extern "win64" fn CreateIoCompletionPort(
-    file: u64,
-    existing: u64,
-    _key: u64,
-    _threads: u32,
-) -> u64 {
+extern "win64" fn CreateIoCompletionPort(file: u64, existing: u64, key: u64, _threads: u32) -> u64 {
     let target = if existing == 0 {
         files::insert(Object::Waitable(Arc::new(Waitable::new(Kind::Port(VecDeque::new())))))
     } else if port(existing).is_some() {
@@ -335,9 +330,9 @@ extern "win64" fn CreateIoCompletionPort(
         if files::get(file).is_none() {
             return fail(error::INVALID_HANDLE, 0);
         }
-        println!(
-            "winrun: a file was associated with a completion port; its I/O does not post there yet"
-        );
+        if let Some(p) = port(target) {
+            crate::aio::bind(file, &p, key);
+        }
     }
     set_last_error(0);
     target
@@ -351,7 +346,7 @@ extern "win64" fn PostQueuedCompletionStatus(
 ) -> BOOL {
     match port(port_handle) {
         Some(p) => {
-            jobs::post(&p, Packet { bytes, key, overlapped });
+            jobs::post(&p, Packet { bytes, key, overlapped, error: 0 });
             TRUE
         }
         None => fail(error::INVALID_HANDLE, FALSE),
@@ -378,6 +373,10 @@ extern "win64" fn GetQueuedCompletionStatus(
             store(bytes, packet.bytes);
             put64(key, packet.key);
             put64(overlapped, packet.overlapped);
+            // A packet of an operation that failed: FALSE with its error.
+            if packet.error != 0 {
+                return fail(packet.error, FALSE);
+            }
             set_last_error(0);
             TRUE
         }
@@ -410,7 +409,7 @@ extern "win64" fn GetQueuedCompletionStatusEx(
         let e = n * ENTRY_SIZE;
         write(entries, e, packet.key);
         write(entries, e + 8, packet.overlapped);
-        write(entries, e + 16, 0u64);
+        write(entries, e + 16, crate::aio::ntstatus(packet.error));
         write(entries, e + 24, packet.bytes);
         n += 1;
         // After the first packet, take only those already there.

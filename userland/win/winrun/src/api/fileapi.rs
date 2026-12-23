@@ -70,7 +70,7 @@ extern "win64" fn GetFileType(handle: u64) -> u32 {
     match handle {
         STDIN | STDOUT | STDERR => 2,
         h if files::file(h).is_some() => 1,
-        h if matches!(files::get(h), Some(Object::Pipe(_))) => 3,
+        h if matches!(files::get(h), Some(Object::Pipe(_) | Object::NamedPipe(_))) => 3,
         _ => fail(werr::INVALID_HANDLE, 0),
     }
 }
@@ -110,6 +110,9 @@ fn open(path: String, access: u32, share: u32, disposition: u32, flags: u32) -> 
     }
     if path.eq_ignore_ascii_case("CONOUT$") {
         return STDOUT;
+    }
+    if let Some(name) = crate::npipe::pipe_name(&path) {
+        return super::npipeapi::open_client(name, flags);
     }
     // Opens that touch no data (attributes only) take part in no sharing
     // check, as on Windows.
@@ -161,9 +164,18 @@ pub(super) extern "win64" fn ReadFile(
     buf: *mut u8,
     size: u32,
     read: *mut u32,
-    _overlapped: u64,
+    overlapped: u64,
 ) -> BOOL {
     store(read, 0);
+    if let Some(p) = crate::npipe::get(handle) {
+        let out: &mut [u8] = if size == 0 {
+            &mut []
+        } else {
+            // SAFETY: the program passed a buffer of `size` bytes.
+            unsafe { core::slice::from_raw_parts_mut(buf, size as usize) }
+        };
+        return super::npipeapi::read(p, handle, out, read, overlapped);
+    }
     if handle == STDIN {
         if size > 0 {
             // SAFETY: the program passed a buffer of `size` bytes.
@@ -213,7 +225,7 @@ pub(super) extern "win64" fn WriteFile(
     data: *const u8,
     size: u32,
     written: *mut u32,
-    _overlapped: u64,
+    overlapped: u64,
 ) -> BOOL {
     store(written, 0);
     let bytes: &[u8] = if data.is_null() || size == 0 {
@@ -229,6 +241,9 @@ pub(super) extern "win64" fn WriteFile(
         }
         store(written, size);
         return TRUE;
+    }
+    if let Some(p) = crate::npipe::get(handle) {
+        return super::npipeapi::write(p, handle, bytes, written, overlapped);
     }
     if let Some(Object::Pipe(end)) = files::get(handle) {
         if !end.write {
