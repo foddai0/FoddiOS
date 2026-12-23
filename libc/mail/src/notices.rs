@@ -94,7 +94,7 @@ impl Notices {
     /// The messages of `page`, the newest of an inbox with the last to
     /// arrive first, that came since the last [`Notices::saw`] and nobody
     /// has read. None the first time: they were there before.
-    pub fn new<'a>(&self, account: u32, page: &'a [Summary]) -> Vec<&'a Summary> {
+    pub fn unseen<'a>(&self, account: u32, page: &'a [Summary]) -> Vec<&'a Summary> {
         let Some(s) = self.seen.iter().find(|s| s.account == account) else {
             return Vec::new();
         };

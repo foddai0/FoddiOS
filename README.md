@@ -235,9 +235,11 @@ The Mail app contacts only the mail services you add, over an encrypted
 connection, when it opens, every 5 minutes while it is open and when you
 use it. If you say yes when Mail asks whether to tell you about new mail,
 FoddiOS also looks for it every 5 minutes while Mail is closed, except while
-the screen is locked, and shows on the desktop who wrote and the subject;
-you can turn that off in Mail, under the folders. For Microsoft accounts these are login.microsoftonline.com and
-graph.microsoft.com; for Gmail, iCloud, Yahoo, Fastmail and Libero their
+the screen is locked, and shows on the desktop who wrote and the subject. The
+list under the bell keeps the last notifications in memory, not on the disk,
+until you clear it or restart. You can turn this off in Mail, under the
+folders. The mail services are, for Microsoft accounts,
+login.microsoftonline.com and graph.microsoft.com; for Gmail, iCloud, Yahoo, Fastmail and Libero their
 published IMAP and SMTP servers (listed in
 [outbound-hosts.txt](tools/respect/outbound-hosts.txt)); for the others the
 servers you confirm when you add the account. Your service gets your

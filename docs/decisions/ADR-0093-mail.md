@@ -70,14 +70,17 @@ Checked on the services' own pages on 2026-12-21:
 - **New mail is told on the desktop if the user says yes** (2026-12-23).
   Mail asks once, after the first account; closing the question is a no, and
   a line under the folders changes it. While Mail is open it looks every 5
-  minutes, as before. While it is closed no program of its own keeps
+  minutes, as before, and with the notifications on also at the inboxes that
+  are not on the screen, even while the screen is locked (nothing is shown
+  then). While it is closed no program of its own keeps
   running: every 5 minutes the shell starts Mail without a window for one
   look at the inboxes, which ends by itself, and not while the screen is
   locked. Mail remembers the newest messages of each inbox as numbers
   computed from their ids and one date (`FoddiOS/mail/notices`,
   `libc/mail/src/notices.rs`), so each message is told once. Who wrote and
   the subject go to the shell over IPC, on Mail's badge, and from there only
-  to the screen: not to the disk, not to the log, not to Claude. A click
+  to the screen and to the bell's list, in memory until "Clear all" or a
+  restart: not to the disk, not to the log, not to Claude. A click
   opens the message.
 - **The registration** with Microsoft is Mail's own
   (`MAIL_OAUTH_MICROSOFT_ID`), for the reason given in ADR-0092, with the

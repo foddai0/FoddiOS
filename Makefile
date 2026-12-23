@@ -924,7 +924,7 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:1 app:mail until:mail:_ready wait:2 dump:build/screen-mail-empty-$$fw.ppm \
   move:-2000,-2000 move:860,508 press release wait:2 type:Anna_Serra tab type:anna@foddios.test wait:1 ret wait:2 \
   type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:mail:_asking_about_notifications until:listed wait:2 dump:build/screen-mail-ask-$$fw.ppm \
-  move:-2000,-2000 move:745,476 press release until:mail:_notifications_on wait:1 \
+  move:-2000,-2000 move:745,506 press release until:mail:_notifications_on wait:1 \
   move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 dump:build/screen-mail-connect-$$fw.ppm move:541,547 press release until:mail:_a_sign-in_code wait:1 \
   dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \

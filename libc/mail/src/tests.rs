@@ -435,21 +435,21 @@ fn new_messages_are_told_once() {
     n.choose(true);
     let first = [listed("7.3", 30, false), listed("7.2", 20, true), listed("7.1", 10, false)];
     // What was there before is not new.
-    assert!(n.new(1, &first).is_empty());
+    assert!(n.unseen(1, &first).is_empty());
     assert!(n.saw(1, &first));
     assert!(!n.saw(1, &first));
     // One came, and one that was read elsewhere already.
     let mut now = vec![listed("7.5", 5, false), listed("7.4", 40, true)];
     now.extend(first.clone());
-    assert_eq!(ids(&n.new(1, &now)), ["7.5"]);
+    assert_eq!(ids(&n.unseen(1, &now)), ["7.5"]);
     // The other accounts have their own.
-    assert!(n.new(2, &now).is_empty());
+    assert!(n.unseen(2, &now).is_empty());
     n.saw(1, &now);
-    assert!(n.new(1, &now).is_empty());
+    assert!(n.unseen(1, &now).is_empty());
     // After a restart too.
     let again = notices::Notices::parse(&n.write());
     assert_eq!(again, n);
-    assert!(again.new(1, &now).is_empty());
+    assert!(again.unseen(1, &now).is_empty());
     n.forget(1);
     assert_eq!(n.write(), "notices=on\n");
 }
@@ -460,18 +460,18 @@ fn old_messages_are_not_new_when_others_go() {
     n.choose(true);
     n.saw(1, &[listed("c", 30, false), listed("b", 20, false)]);
     // The newest was deleted and an older one took a place in the page.
-    assert!(n.new(1, &[listed("b", 20, false), listed("a", 10, false)]).is_empty());
+    assert!(n.unseen(1, &[listed("b", 20, false), listed("a", 10, false)]).is_empty());
     // All of them were: only the date tells.
     let page = [listed("d", 40, false), listed("a", 10, false)];
-    assert_eq!(ids(&n.new(1, &page)), ["d"]);
+    assert_eq!(ids(&n.unseen(1, &page)), ["d"]);
     // An empty inbox: what comes is new, what was moved back is not.
     n.saw(1, &[]);
-    assert!(n.new(1, &[listed("c", 30, false)]).is_empty());
-    assert_eq!(ids(&n.new(1, &[listed("e", 50, false)])), ["e"]);
+    assert!(n.unseen(1, &[listed("c", 30, false)]).is_empty());
+    assert_eq!(ids(&n.unseen(1, &[listed("e", 50, false)])), ["e"]);
     // Off and on again: nothing in between is told.
     n.choose(false);
     n.choose(true);
-    assert!(n.new(1, &page).is_empty());
+    assert!(n.unseen(1, &page).is_empty());
 }
 
 #[test]

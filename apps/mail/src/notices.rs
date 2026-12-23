@@ -37,7 +37,7 @@ pub fn tell(store: &mut Store, account: u32, page: &Page, looking: bool) {
     if store.notices.on != Some(true) {
         return;
     }
-    let new = store.notices.new(account, &page.messages);
+    let new = store.notices.unseen(account, &page.messages);
     if let Some(m) = new.first().filter(|_| !looking) {
         let from: String = m.from.show().chars().filter(|c| !c.is_control()).take(80).collect();
         let subject: String = m.subject.chars().filter(|c| !c.is_control()).take(160).collect();
@@ -91,6 +91,9 @@ pub fn look() -> i32 {
                     }
                 }
                 Done::Token { account, token } => {
+                    // The user may have opened the app and removed the
+                    // account.
+                    store = Store::load(store.disk.take());
                     if let Some(target) = store.account(account).map(Account::target) {
                         secrets.put(account, &target, token);
                     }
@@ -106,7 +109,12 @@ pub fn look() -> i32 {
     // At the end: a click on the first notification opens the app, which
     // needs the tokens renewed here.
     for (account, page) in &pages {
-        tell(&mut store, *account, page, false);
+        // The user may have opened the app meanwhile and turned this off, or
+        // removed the account.
+        store = Store::load(store.disk.take());
+        if store.account(*account).is_some() {
+            tell(&mut store, *account, page, false);
+        }
     }
     0
 }

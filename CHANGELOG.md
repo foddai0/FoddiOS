@@ -40,8 +40,8 @@ release moves it under its version when `develop` is merged into `main`.
   reference on tiny random models (`tools/speech/mktiny.py`).
 - Mail tells about new messages on the desktop, if you say yes when it asks
   (ADR-0093): who wrote and the subject, and a click opens the message. It
-  looks every 5 minutes, also while Mail is closed, but not while the screen
-  is locked. A line under the folders turns it off. A click on a calendar
+  looks every 5 minutes, also while Mail is closed; while the screen is
+  locked it shows nothing, and a closed Mail does not look. A line under the folders turns it off. A click on a calendar
   reminder no longer minimizes Calendar when it is already in front.
 - Calendar and Mail stay signed in: passwords, sign-in tokens and private
   calendar addresses are kept encrypted by `authd`, for each app apart and
