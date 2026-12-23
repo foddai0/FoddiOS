@@ -2014,7 +2014,7 @@ test-boot-health: test-deps
 	    "settings: agents: 3 agent(s), 2 with a key, security review on" "settings: agents: diagnosis asks 1 0 2" \
 	    "claude-d: the AI budget for this month is used up: the security review is not sent" "shell: notification: AI budget used up" "settings: agents: details of agent 1" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
-	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 945,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0 2$$" || { echo "FAIL: the diagnosis is not assigned to the new agents in order"; exit 1; }; \
