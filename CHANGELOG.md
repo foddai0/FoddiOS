@@ -19,6 +19,13 @@ release moves it under its version when `develop` is merged into `main`.
   default, no disk is converted, and only FoddiOS reads FoddiFS disks.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
+- Quick panel (ADR-0095): a new button in the taskbar opens a small panel
+  with the network, Do not disturb, the dark mode, the animations, the
+  volume, Settings and Shut down, and a field to ask the assistant.
+- The assistant's panel (ADR-0095): the field, typing in the quick panel or
+  the assistant's icon in the taskbar turn the quick panel into the chat,
+  which grows to almost the whole screen and goes back step by step with
+  Escape. The conversation stays while the panel is hidden.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
@@ -53,6 +60,24 @@ release moves it under its version when `develop` is merged into `main`.
   system warning or error, so a diagnosis does not send it to an AI service.
 - Display server: a key event says which key it was, and a window can ask
   for the keys without a key code (F1, F3 to F12, Insert).
+- AI agents for every task (ADR-0064): the chat, the terminal's questions,
+  the storage optimization and the diagnoses each go to the agents you chose
+  in Settings > AI agents, in your order: Claude, OpenAI, Kimi, another
+  compatible service or a model on this computer.
+- Weekly security review (off by default): an AI agent reads the Security
+  Center's and health reports once a week and writes its advice into the
+  day's report. Claude does it as a batch at half the price, deleted after
+  the answer is read.
+- Your own price for an AI service, so its cost shows in "Usage and budget",
+  and a notification when the spending limit stops the system's AI work.
+- The assistant can hand simple work, such as summarizing a file, to a model
+  on this computer; it gets the model's answer, not the file.
+- An API for other programs to the local models, in the OpenAI-compatible
+  form, on this computer only (`http://127.0.0.1:11435/v1`). Off until you
+  turn it on in the Models app.
+- Local models answer faster on processors with AVX2; programs may use AVX.
+- TCP connections between programs of the same computer (127.0.0.1 and ::1),
+  also for Windows programs.
 - Notifications for what FoddiOS fixes by itself (ADR-0061): a card says
   what was done and opens the History; Settings > Security shows the last
   fix. With "An AI agent explains problems and fixes" on, the History also
@@ -97,6 +122,8 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- The assistant uses Claude Opus 5.6, which requires Anthropic to keep
+  requests and answers for 30 days; the storage optimization uses Claude Sonnet 5.6.
 - A moving wallpaper stays still while the desktop is on remote screens:
   every frame of it redrew every remote screen, about 290 KiB a frame on
   a fast machine, which also made the copy check of `tools/frd-check.py`

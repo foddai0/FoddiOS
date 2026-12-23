@@ -286,6 +286,12 @@ fn main() -> i32 {
     // Model downloads (netd badge 55, after the ADR's number).
     let llmd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 55).expect("init: mint");
     let llmd_check = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 1).expect("init: mint");
+    // The API of the local models for other programs: netd badge 57, llmd
+    // badge 4.
+    let llm_check_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 58).expect("init: mint");
+    let llmapi_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 57).expect("init: mint");
+    let llmapi_llmd = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     // containersd's endpoint (containers, ADR-0056) and its network
     // badge (56, after the ADR's number) for image pulls.
@@ -716,6 +722,9 @@ fn main() -> i32 {
             [0; 4],
             true,
         ),
+        // Their API for programs of this computer, off until the user
+        // turns it on.
+        Service::new("llmapi", &[Grant::all(llmapi_net), Grant::all(llmapi_llmd)], [0; 4], true),
         // Containers (ADR-0056): the image store and image pulls.
         Service::new(
             "containersd",
@@ -834,7 +843,7 @@ fn main() -> i32 {
         // disk has them (only tests put them there; ADR-0055).
         Service::new(
             "llm-check",
-            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check)],
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check), Grant::all(llm_check_net)],
             [0; 4],
             false,
         ),

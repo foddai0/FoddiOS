@@ -55,6 +55,7 @@ that came as `INPUT_CODE`).
 | 12 Resize | The user maximized or restored a resizable window, or resized it by its edges: redraw it at the new size and answer with `SURFACE_RESIZE` | 0 for maximize and restore, else the edges being dragged (1 left, 2 right, 4 top, 8 bottom) | new width, height |
 | 13 AppearanceChanged | (every client) the theme or the light/dark mode changed: apply it and redraw everything | new appearance code | – |
 | 14 KeyUp | A key was released while the surface had the focus (every key that sends Key). Programs that only type ignore it; games use it to follow held keys, and take every key as released when they lose the focus | key code, with the modifiers held at the release | – |
+| 15 Summon | The shell asks the program to show its panel (`CLIENT_SUMMON`), growing from a rectangle of the desktop | the rectangle's width in bits 16–31, height in bits 0–15; `position`: the character that opened it, or 0 | the rectangle's corner, in desktop coordinates |
 
 Key codes are Unicode scalar values for text, `\n` Enter, `\t` Tab, `0x08`
 Backspace, `0x1b` Escape, `0xE000`–`0xE008` for Left, Right, Up, Down, Home,
@@ -75,7 +76,9 @@ of `w` pixels) plus a layer and flags:
   right), a border, rounded corners and a shadow; the user moves the
   window by its title bar. Title bars stay below the menu bar
   (`MENU_BAR_SPACE`) and windows above the dock (`TASKBAR_SPACE`);
-- `FLAG_POPUP` (`1 << 9`): a click outside hides it and sends `Dismissed`;
+- `FLAG_POPUP` (`1 << 9`): a click outside hides it and sends `Dismissed`.
+  On a popup with frosted glass, outside means outside the glass: the
+  surface can be larger than the panel that moves in it;
 - `FLAG_ALPHA` (`1 << 10`): pixels are `0xAARRGGBB` with straight alpha and
   are blended over what is below; fully transparent pixels let the pointer
   through to the surface below.
@@ -86,11 +89,13 @@ of `w` pixels) plus a layer and flags:
   key code (F1, F3 to F12, Insert...), with code 0 and their `position`.
   The Virtual machines app uses it for a machine's screen;
 - `FLAG_NO_FOCUS` (`1 << 13`): showing the surface does not give it the
-  keyboard (notification cards).
+  keyboard (notification cards);
+- `FLAG_FOCUS` (`1 << 14`): a popup that takes the keyboard focus when it
+  is shown.
 
 Clicking a normal-layer surface raises it and gives it the keyboard focus;
-showing a surface does the same (except background surfaces, popups and
-`FLAG_NO_FOCUS` surfaces).
+showing a surface does the same (except background surfaces, popups
+without `FLAG_FOCUS` and `FLAG_NO_FOCUS` surfaces).
 
 ## Title bar buttons
 
@@ -241,6 +246,7 @@ gives the memory and polls, so a slow network cannot hold up the desktop.
 | 37 | `REMOTE_END` | – | – |
 | 38 | `INPUT_POINTER` | `data[0]` x,y in desktop coordinates, `data[1]` buttons (bit 0 left, 1 right, 2 middle), `data[2]` wheel steps, `data[4]` time of the event in ms since boot (0 = now) | – |
 | 39 | `INPUT_CODE` | `data[0]` a key code of `foddi_keymap` (a character, or a named key with its modifier bits): the remote server translated the key with the layout of the client's keyboard | – (`EINVAL` above 32 bits) |
+| 40 | `CLIENT_SUMMON` | (shell) `data[0]` client, `data[1]` x,y and `data[2]` w,h of the rectangle to grow from, `data[3]` the character typed, or 0 | – (`EPERM` for others, `EINVAL` for an unknown client) |
 
 `REMOTE_COMMIT` makes the listed screens the desktop's screens, numbered
 in the order they were listed, with one primary (the first marked, else

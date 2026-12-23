@@ -99,6 +99,14 @@ server or turn this off in Settings > Date & time. When you
 connect Claude, what you write to it, and the files and folders Claude reads
 for you, are sent to Anthropic with your own API key and handled under your
 agreement with Anthropic and its [privacy policy](https://www.anthropic.com/legal/privacy).
+So is the system information Claude looks at for you (window titles, events,
+health, security, network devices, backups). If you turn on "An AI agent
+explains problems and fixes", Claude also gets each incident with the health
+report and recent warnings, and for each automatic fix its kind, what was done
+and the name of the program it ended; if you turn on "Plan with an AI agent",
+the disk report at each run. You can give these tasks to another agent.
+The model of the chat, Claude Opus 5.6, requires Anthropic to keep requests and
+answers for 30 days, longer if its safety systems flag them.
 When Claude searches the web for you, the search is run by Anthropic and its
 search partners.
 If you set up backups to a cloud account (Dropbox, Google Drive or OneDrive,
@@ -108,17 +116,30 @@ account, the size of the backups and when they change, under their own privacy
 policy. None of it goes to the FoddiOS project; the provider may show whoever
 registered the app overall usage figures.
 If you add another AI service in Settings > AI agents > Agents and tasks and
-give it a task (today: the diagnosis of incidents), what that task sends, such
-as an incident with the health report and recent warnings, or the kind of an
-automatic fix with the name of the program it ended, goes to that
-service, with your own key for it and under its terms and privacy policy, not
+give it a task, what that task sends goes to that service: for the chat your
+messages and the files, folders, window titles and system information
+(events, health, security, network devices, backups) the assistant reads for
+you; for a diagnosis the incident with the health report and recent warnings;
+for the explanation of an automatic fix its kind and the name of the program
+it ended; for the storage optimization the disk report. It goes with your own
+key for it and under its terms and privacy policy, not
 Anthropic's. Before the agent is saved, Settings says where the requests go:
 for OpenAI and Kimi (Moonshot AI) the company and what its terms say, as read
 on the date shown; for any other host, that FoddiOS does not know who runs it.
 An agent written into `FoddiOS/agents.conf` by hand gets no such notice.
 An agent can also be a model on this computer (see Models): what that model is
-asked stays on the computer. If it cannot answer and the task has other agents
-after it, the task goes on to the next one, under that agent's notice.
+asked stays on the computer. If it cannot answer a task of the system, such as
+a diagnosis, and the task has other agents after it, the task goes on to the
+next one, under that agent's notice; a chat question is never passed on. The
+assistant can also ask a model on this computer to work on a file: the file is
+read on the computer only, but the model's answer, which may repeat parts of
+the file, goes to the assistant you are talking to.
+If you turn on the weekly security review (off by default), once a week the
+agent of that task gets the Security Center's report, the health report and
+recent warnings, without your name, your personal paths or the map of your
+network. Claude gets it as a message batch, which Anthropic keeps for up to 29
+days unless it is deleted: FoddiOS deletes it after reading the answer and
+tries again if that fails, but it cannot if you disconnect Claude first.
 FoddiOS keeps a local record of how many tokens each AI feature used and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
 and no key and is never sent anywhere.
@@ -159,7 +180,11 @@ storage servers). Like any web request, Hugging Face sees your internet
 address and which model files you download, under its
 [privacy policy](https://huggingface.co/privacy). Nothing else is sent: no
 account, no key, only the request for the file. What you write to a local
-model never leaves your computer.
+model never leaves your computer. The Models app can also let other programs on
+this computer ask the models (off by default): the address, 127.0.0.1:11435,
+cannot be reached from the network and FoddiOS keeps no record of what is asked,
+but any program running on the computer may use it while it is on.
+
 A Windows program can record from the microphone only after you allow it. The
 taskbar shows a red microphone while anything records, and Settings > System >
 Sound takes the permission back or turns the microphone off for every program.

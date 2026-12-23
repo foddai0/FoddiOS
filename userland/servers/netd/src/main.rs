@@ -33,6 +33,7 @@ mod dhcp6;
 mod dns;
 mod ipv6;
 mod lan;
+mod loopback;
 mod nat;
 mod switch;
 mod tcp;
@@ -316,6 +317,9 @@ impl Stack {
     /// Sends a transport packet (UDP or TCP) to `dst` of either family,
     /// filling in the checksum at `csum_at`.
     pub fn send_l4(&mut self, dst: &Addr, proto: u8, payload: &mut [u8], csum_at: usize) -> bool {
+        if loopback::is_loopback(dst) {
+            return proto == PROTO_TCP && loopback::send(dst, payload);
+        }
         match as_v4(dst) {
             Some(v4) => {
                 put16(payload, csum_at, 0);
@@ -331,12 +335,16 @@ impl Stack {
     pub fn mtu_for(&self, dst: &Addr) -> usize {
         match as_v4(dst) {
             Some(_) => MTU - IP_HEADER,
+            None if loopback::is_loopback(dst) => MTU - ipv6::IP6_HEADER,
             None => self.v6.mtu - ipv6::IP6_HEADER,
         }
     }
 
     /// True if a packet to `dst` has an address to come from and a route.
     pub fn reachable(&self, dst: &Addr) -> bool {
+        if loopback::is_loopback(dst) {
+            return true;
+        }
         match as_v4(dst) {
             Some(_) => self.ip != 0 && self.has_v4_lease(),
             None => self.v6.reachable(dst),
@@ -809,6 +817,10 @@ impl Stack {
                 if self.ip != 0 && dst != self.ip && dst != BROADCAST_IP {
                     return;
                 }
+                // Loopback addresses never come from a network.
+                if src >> 24 == 127 || dst >> 24 == 127 {
+                    return;
+                }
                 let payload = &p[ihl..total];
                 if self.sw.has_ports() && self.nat_in(src, dst, p[9], payload) {
                     return;
@@ -866,6 +878,7 @@ impl Stack {
         self.udp_tick(now);
         self.ipv6_tick(now);
         tcp::tick(self, now);
+        loopback::run(self);
         self.lan_tick(now);
         self.check_waits(now);
     }
@@ -877,6 +890,7 @@ impl Stack {
     pub fn port_reserved(&self, badge: u64, kind: Proto, port: u16) -> bool {
         proto::is_app(badge)
             && (port < 1024
+                || (kind == Proto::Tcp && port == proto::MODELS_API_PORT)
                 || self
                     .fw
                     .rules()
@@ -1233,6 +1247,22 @@ impl Stack {
         tcp::connect(self, pending, to, port, timeout)
     }
 
+    /// Whether a request concerns only connections inside this computer,
+    /// which work without a network.
+    fn on_loopback(&self, msg: &Message, badge: u64) -> bool {
+        let d = &msg.data;
+        match msg.label {
+            proto::TCP_CONNECT => loopback::is_loopback(&v4_mapped(d[0] as u32)),
+            proto::TCP_CONNECT6 => loopback::is_loopback(&addr_from_words(d[0], d[1])),
+            proto::TCP_LISTEN => d[1] & proto::LISTEN_LOCAL != 0,
+            proto::TCP_SEND | proto::TCP_RECV | proto::TCP_CLOSE | proto::TCP_ACCEPT => {
+                tcp::on_loopback(self, badge, Some(d[0]))
+            }
+            proto::NET_WAIT => tcp::on_loopback(self, badge, None),
+            _ => false,
+        }
+    }
+
     fn request(&mut self, clients: &mut Clients, msg: &Message, pending: Pending) {
         let badge = pending.badge;
         if badge & proto::BADGE_LOOK != 0 && !proto::look_allows(msg.label) {
@@ -1362,8 +1392,9 @@ impl Stack {
         if msg.label == proto::NET_IPV4_SET {
             return self.ipv4_request(msg, pending);
         }
-        // IPv4 (DHCP) or IPv6 (a global address) must be up.
-        if !self.has_v4_lease() && self.v6.global().is_none() {
+        // IPv4 (DHCP) or IPv6 (a global address) must be up, except for
+        // connections inside this computer.
+        if !self.on_loopback(msg, badge) && !self.has_v4_lease() && self.v6.global().is_none() {
             return reply_err(pending, ENETDOWN);
         }
         let d = &msg.data;
@@ -1422,7 +1453,10 @@ impl Stack {
                 tcp::recv(self, pending, msg.data[0], msg.data[1] as usize, nowait, buf)
             }
             proto::TCP_CLOSE => tcp::close(self, pending, msg.data[0]),
-            proto::TCP_LISTEN => tcp::listen(self, pending, msg.data[0] as u16),
+            proto::TCP_LISTEN => {
+                let local = msg.data[1] & proto::LISTEN_LOCAL != 0;
+                tcp::listen(self, pending, msg.data[0] as u16, local)
+            }
             proto::TCP_ACCEPT => {
                 tcp::accept(self, pending, msg.data[0], msg.data[1] & proto::NOWAIT != 0)
             }
@@ -1575,6 +1609,7 @@ fn main() -> i32 {
             let bits = msg.data[0];
             if bits & EV_FRAMES != 0 {
                 stack.drain();
+                loopback::run(stack);
                 stack.check_waits(uptime_ms());
             }
             if bits & EV_TIMER != 0 {
@@ -1584,6 +1619,7 @@ fn main() -> i32 {
             continue;
         }
         stack.request(&mut clients, &msg, Pending { token, badge });
+        loopback::run(stack);
         // A request (a send, a close) can make other sockets ready.
         stack.check_waits(uptime_ms());
     }

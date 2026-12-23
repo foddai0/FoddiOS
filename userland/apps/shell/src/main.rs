@@ -38,6 +38,7 @@ mod health_card;
 mod lock;
 mod notify;
 mod profile;
+mod quick;
 mod setup;
 mod sound;
 mod winmenu;
@@ -117,6 +118,9 @@ pub const SOUND: u64 = 1 << 16;
 pub const TIMER_SOUND: u64 = 1 << 17;
 /// One bit per running app (`desktop::MAX_RUNNING`, 8), from here up.
 pub const APP_EXIT_SHIFT: u32 = 8;
+/// The next frame of the quick panel's opening (above the running apps
+/// and the two bits of the sound control).
+pub const TIMER_QUICK: u64 = 1 << 18;
 
 fn main() -> i32 {
     let mut display = match Display::connect(DISPLAY) {

@@ -552,7 +552,7 @@ impl Stack {
         let for_us = self.v6.is_ours(&dst, true)
             || dst == ALL_NODES
             || (is_multicast(&dst) && self.listens(&dst));
-        if !for_us || is_multicast(&src) {
+        if !for_us || is_multicast(&src) || crate::loopback::is_loopback(&src) {
             return;
         }
         // Skip hop-by-hop, routing and destination options headers.

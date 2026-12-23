@@ -43,6 +43,7 @@ members = [
     "servers/audiod",
     "servers/backupd",
     "servers/vmmd",
+    "servers/llmapi",
     "servers/llmd",
     "servers/containersd",
     "apps/claude",

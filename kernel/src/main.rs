@@ -192,6 +192,7 @@ extern "C" fn kmain() -> ! {
         madt.cpus.max(1),
         if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }
     ));
+    log::ok(format_args!("Registers for programs: {}", arch::fpu::describe()));
     let p = arch::cpu::protections();
     let on: alloc::vec::Vec<&str> = [(p.smep, "SMEP"), (p.smap, "SMAP"), (p.umip, "UMIP")]
         .iter()

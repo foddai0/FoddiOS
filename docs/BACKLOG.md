@@ -156,13 +156,13 @@ Hypervisor, after V2: try VT-x on a real Intel PC (so far only on one emulated b
 
 Virtual machines, after V6: close a machine's switch port when it stops, and send `NIC_ALL_FRAMES` 0 when the last external one closes; snapshots of a running machine and more than one per machine, delete a machine from the app (with its folder, after a confirmation), port forwarding into NAT machines (a setting per machine, rules in netd's `nat.rs`), a mouse for the guest's screen window, and, when FoddiOS shuts down or restarts, asking running Linux guests to shut down first (`VM_SHUTDOWN`, with a time limit) or warning that they will be stopped by force (V5 legal review of 2026-12-21).
 
-## Legal review follow-ups for A14 step 2 (ADR-0064)
+## Follow-ups for A13 and A14 (ADR-0055, ADR-0064)
 
-- Website footer: name NVIDIA, OpenAI and Moonshot AI in the non-affiliation sentence, as About and the README Trademarks section do since the Agents and tasks page.
-- The optimization switch (`settings.opt.claude.desc`) names the assigned service once optimization follows the routes; never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
-- Read each provider's pages again before a release and when `providers.rs` is touched (the notices carry the date they were checked, 2026-12-19); add a provider's prices only with the exact source page.
-- Agents and tasks: let the user reopen an agent's where-your-data-goes notice from its row (today it is shown only when the agent is added). The serial message "waits for Claude's diagnosis" should name the agent asked.
-- Local model as an agent: choose the model from llmd's list in Settings instead of typing its file name; do not replace a model the user is chatting with in Models (wait, or run a second one); let `claude-d` answer other requests while a local model writes. Say in the written report when the local model saw only part of the health report; check in Settings that the model file exists before saving a local agent.
+- Read each provider's pages again before a release and when `providers.rs` is touched (the notices carry the date they were checked); add a provider's prices only with the exact source page.
+- Never "powered by", a model name in a feature name, or a provider's logo; keys are never synced or uploaded.
+- Local models: several threads for the matrix products once the kernel runs programs on more than one processor (SMP); the GPU through the NVIDIA driver (ADR-0049), after its test on a real card.
+- Windows exception contexts (`CONTEXT`, `RtlCaptureContext`) carry the SSE registers only, not the upper halves of the AVX ones.
+- Run one chat, one diagnosis, one optimization and one security review (batch) with a real Claude key: all of them have run only against the stand-in.
 
 ## Waiting on Valerio (do not block on these)
 
@@ -189,9 +189,13 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - A per-program network switch in Settings, so the user can deny network access to one Windows program (today every program the shell starts gets a netd capability).
 - A send rate cap for UDP sockets of apps, so a program cannot flood the local network.
 - Free a crashed client's netd sockets when its process exits (today they stay until netd restarts or the 16/32 slots are reused by close).
-- Loopback in netd (127.0.0.1 and ::1), so programs can talk to themselves; bind to loopback is refused until then.
+- Loopback for UDP in netd (127.0.0.1 and ::1); TCP has it since A13 step 5. Binding a UDP socket to loopback is refused until then.
 - Report the real local port of a TCP connection in getsockname (today it is 0 after connect).
 - `_except_handler4` (and `_except_handler4_common`) for 32-bit programs built by Visual C++ with /GS: the scope table pointer is XORed with the security cookie and has a cookie header. Needs a test program from Visual C++, since clang emits `_except_handler3` (ADR-0081).
 
 ## Windows 32-bit thunks (from the legal review of day 22)
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
+
+## Claude service (from the legal review of the quick panel)
+- claude-d: a question about an incident or a fix that was already taken can wait up to an hour for a busy local model and then go to the next agent; check the switch "An AI agent explains problems and fixes" again before each step (what still waits in healthd is dropped when the switch goes off).
+- Settings: check on the host that the notice before saving an agent fits its card for every service in both languages (`line_count`).

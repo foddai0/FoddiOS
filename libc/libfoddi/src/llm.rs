@@ -8,6 +8,12 @@
 //! slice of work (a fraction of a second) and returns its progress and the
 //! new text, so the client stays responsive and can stop at any moment.
 //! Every reply's label is 0 or a negative error code.
+//!
+//! The user comes first: a request marked as background work (the system
+//! asking for a diagnosis, ADR-0064) is refused with `EAGAIN` while the
+//! user is in a conversation with a local model, and a request of the
+//! user's takes the place of a background answer. The conversation counts
+//! as going on for [`BUSY_MS`] after its last sign of life.
 
 use crate::ipc::{self, Handle, Message};
 
@@ -16,25 +22,29 @@ pub const LLM_ATTACH: u64 = 1;
 /// The models on the disk, written into the buffer as lines
 /// `name<TAB>bytes<LF>`. Reply: `data[0]` count, `data[1]` bytes written.
 pub const LLM_MODELS: u64 = 2;
-/// Loads the model whose file name is in the buffer (`data[0]` = length).
+/// Loads the model whose file name is in the buffer (`data[0]` = length;
+/// `data[1]` = 1 for background work). A model already loaded stays.
 /// Reply: `data[0]` layers, `data[1]` embedding size, `data[2]` vocabulary
 /// size, `data[3]` context length, `data[4]` load time in ms, `data[5]`
 /// parameters in millions. `ENOENT`: no such file; `ENOMEM`: not enough
 /// memory; `EINVAL`: not a model this engine runs.
 pub const LLM_LOAD: u64 = 3;
-/// Starts an answer to the conversation in the buffer (`data[0]` = length,
+/// Starts an answer to the conversation in the buffer, from the model this
+/// client loaded last (`data[0]` = length,
 /// records of a role byte `s`/`u`/`a`, a 32-bit little-endian length and
 /// the text). `data[1]`: temperature in thousandths (0: always the most
 /// likely token), `data[2]`: most tokens to write (0: until the model
-/// stops), `data[3]`: random seed. Reply: `data[0]` prompt tokens,
-/// `data[1]` of them already in the cache from the previous answer.
+/// stops), `data[3]`: random seed, `data[4]`: 1 for background work. Reply:
+/// `data[0]` prompt tokens, `data[1]` of them already in the cache from
+/// the previous answer, `data[2]` the answer's number.
 pub const LLM_CHAT: u64 = 4;
-/// Does the next slice of work. Reply: `data[0]` bytes of new text in the
+/// Does the next slice of work on answer `data[0]`; another answer in
+/// progress is not touched and the state is `STATE_IDLE`. Reply: `data[0]` bytes of new text in the
 /// buffer, `data[1]` the state (`STATE_*`), `data[2]` prompt tokens done,
 /// `data[3]` prompt tokens in all, `data[4]` tokens written, `data[5]` ms
 /// spent writing them (so tokens per second can be shown).
 pub const LLM_NEXT: u64 = 5;
-/// Stops the answer.
+/// Stops answer `data[0]`.
 pub const LLM_STOP: u64 = 6;
 /// The loaded model's file name in the buffer. Reply: `data[0]` its
 /// length (0: no model loaded).
@@ -55,6 +65,13 @@ pub const LLM_DOWNLOAD_CANCEL: u64 = 10;
 /// length), with what is left of an unfinished download of it.
 pub const LLM_DELETE: u64 = 11;
 
+/// The switch of the API for other programs (`llmapi`): `data[0]` =
+/// 0 asks, 1 turns it off, 2 turns it on (the Models app only, `EPERM`
+/// for others). Reply: `data[0]` 1 if it is on.
+pub const LLM_API: u64 = 12;
+/// The badge of the Models app (through the shell).
+pub const BADGE_APP: u64 = 2;
+
 pub const DOWNLOAD_RUNNING: u64 = 0;
 /// Saved, with the size and SHA-256 the catalog gave.
 pub const DOWNLOAD_DONE: u64 = 1;
@@ -64,6 +81,10 @@ pub const DOWNLOAD_REFUSED: u64 = 2;
 pub const DOWNLOAD_FAILED: u64 = 3;
 /// No download in progress.
 pub const DOWNLOAD_NONE: u64 = 4;
+
+/// How long after the last answer the user's conversation still keeps
+/// background work away.
+pub const BUSY_MS: u64 = 5 * 60 * 1000;
 
 /// Size of the shared buffer.
 pub const BUF_SIZE: usize = 64 * 1024;
@@ -146,6 +167,8 @@ pub fn records<'a>(data: &'a [u8], mut f: impl FnMut(u8, &'a str)) -> bool {
 pub struct LocalModels {
     ep: Handle,
     buf: &'static mut [u8],
+    /// The number of the last answer started with [`LocalModels::chat`].
+    answer: u64,
 }
 
 impl LocalModels {
@@ -160,7 +183,7 @@ impl LocalModels {
         // SAFETY: the buffer object of BUF_SIZE bytes stays mapped at
         // `buf_addr` for the life of the client, and only it uses the range.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };
-        Ok(LocalModels { ep, buf })
+        Ok(LocalModels { ep, buf, answer: 0 })
     }
 
     fn call_on(ep: Handle, msg: &mut Message) -> Result<(), i64> {
@@ -190,10 +213,16 @@ impl LocalModels {
     }
 
     pub fn load(&mut self, name: &str) -> Result<ModelInfo, i64> {
+        self.load_as(name, false)
+    }
+
+    /// Loads a model, for the user or for background work.
+    pub fn load_as(&mut self, name: &str, background: bool) -> Result<ModelInfo, i64> {
         let n = name.len().min(BUF_SIZE);
         self.buf[..n].copy_from_slice(&name.as_bytes()[..n]);
         let mut msg = Message::new(LLM_LOAD);
         msg.data[0] = n as u64;
+        msg.data[1] = background as u64;
         self.call(&mut msg)?;
         let d = msg.data;
         Ok(ModelInfo {
@@ -216,15 +245,45 @@ impl LocalModels {
         max_tokens: u64,
         seed: u64,
     ) -> Result<(u64, u64), i64> {
+        self.chat_as(len, temperature_milli, max_tokens, seed, false)
+    }
+
+    /// Like [`LocalModels::chat`], for the user or for background work.
+    pub fn chat_as(
+        &mut self,
+        len: usize,
+        temperature_milli: u64,
+        max_tokens: u64,
+        seed: u64,
+        background: bool,
+    ) -> Result<(u64, u64), i64> {
         let mut msg = Message::new(LLM_CHAT);
-        msg.data[..4].copy_from_slice(&[len as u64, temperature_milli, max_tokens, seed]);
+        msg.data[..5].copy_from_slice(&[
+            len as u64,
+            temperature_milli,
+            max_tokens,
+            seed,
+            background as u64,
+        ]);
         self.call(&mut msg)?;
+        self.answer = msg.data[2];
         Ok((msg.data[0], msg.data[1]))
+    }
+
+    /// The number of the answer started last.
+    pub fn answer(&self) -> u64 {
+        self.answer
     }
 
     /// The next slice of work; the new text is `&buffer()[..text_len]`.
     pub fn next(&mut self) -> Result<Progress, i64> {
+        self.next_of(self.answer)
+    }
+
+    /// The next slice of work on one answer.
+    pub fn next_of(&mut self, answer: u64) -> Result<Progress, i64> {
         let mut msg = Message::new(LLM_NEXT);
+        msg.data[0] = answer;
         self.call(&mut msg)?;
         let d = msg.data;
         Ok(Progress {
@@ -284,8 +343,22 @@ impl LocalModels {
         self.call(&mut msg)
     }
 
+    /// Whether the API for other programs is on; `Some` changes it.
+    pub fn api(&self, set: Option<bool>) -> Result<bool, i64> {
+        let mut msg = Message::new(LLM_API);
+        msg.data[0] = set.map_or(0, |on| 1 + on as u64);
+        self.call(&mut msg)?;
+        Ok(msg.data[0] == 1)
+    }
+
     pub fn stop(&mut self) -> Result<(), i64> {
-        self.call(&mut Message::new(LLM_STOP))
+        self.stop_of(self.answer)
+    }
+
+    pub fn stop_of(&mut self, answer: u64) -> Result<(), i64> {
+        let mut msg = Message::new(LLM_STOP);
+        msg.data[0] = answer;
+        self.call(&mut msg)
     }
 
     /// The loaded model's file name (empty: none).

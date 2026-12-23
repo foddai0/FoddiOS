@@ -413,6 +413,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "llmapi"
+version = "0.1.0"
+dependencies = [
+ "foddi-chatapi",
+ "foddi-http",
+ "foddi-json",
+ "libfoddi",
+]
+
+[[package]]
 name = "llmd"
 version = "0.1.0"
 dependencies = [
@@ -557,6 +567,7 @@ dependencies = [
 name = "shell"
 version = "0.1.0"
 dependencies = [
+ "foddi-events",
  "foddi-gfx",
  "foddi-keymap",
  "foddi-locale",
@@ -639,6 +650,7 @@ name = "usertests"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-json",
  "foddi-llm",
  "foddi-math",
  "foddi-smb",

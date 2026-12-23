@@ -43,6 +43,7 @@ mod storage;
 mod winapps;
 
 use core::fmt::Write;
+use core::mem::MaybeUninit;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
@@ -3021,6 +3022,21 @@ impl Settings<'_> {
     }
 }
 
+/// The fonts and the state of every page, too large for the stack: the
+/// first pages' drawing (a wallpaper's preview) needs most of it.
+static mut FONTS: MaybeUninit<Fonts> = MaybeUninit::uninit();
+static mut STATE: MaybeUninit<Settings<'static>> = MaybeUninit::uninit();
+
+/// Builds the state in a call of its own, so the stack it takes is free
+/// again afterwards.
+#[inline(never)]
+fn place(
+    slot: &'static mut MaybeUninit<Settings<'static>>,
+    make: impl FnOnce() -> Settings<'static>,
+) -> &'static mut Settings<'static> {
+    slot.write(make())
+}
+
 fn main() -> i32 {
     let args = libfoddi::start_args();
     let lang = Lang::from_index(args[0] & 0xff);
@@ -3034,7 +3050,11 @@ fn main() -> i32 {
 
     let Ok(mut d) = Display::connect(0) else { return 1 };
     foddi_gfx::theme::apply(d.appearance);
-    let f = Fonts::load();
+    // SAFETY: `main` runs once, in the program's only thread, and nothing
+    // else names these two statics.
+    let (fonts, state) =
+        unsafe { (&mut *core::ptr::addr_of_mut!(FONTS), &mut *core::ptr::addr_of_mut!(STATE)) };
+    let f: &'static Fonts = fonts.write(Fonts::load());
     let Ok(mut win) = d.create(
         W,
         H,
@@ -3047,8 +3067,8 @@ fn main() -> i32 {
     };
     let mut sharing_disk = libfoddi::fs::Mount::connect(VFS, "disk", SHARING_BUF).ok();
     let sharing = sharing_disk.as_mut().is_some_and(libfoddi::sharing::enabled);
-    let mut s = Settings {
-        f: &f,
+    let s = place(state, || Settings {
+        f,
         lang,
         name,
         page: Page::Section(NAV_HOME),
@@ -3099,7 +3119,7 @@ fn main() -> i32 {
         time_info: None,
         zone_scroll: 0,
         syncing: false,
-    };
+    });
     if let Some(r) = &s.remote {
         println!("settings: remote administration at {}", r.url.as_str());
     }
@@ -3123,7 +3143,7 @@ fn main() -> i32 {
         s.draw(&mut c);
         let _ = d.present_all(win);
     };
-    redraw(&s, &mut win, &d);
+    redraw(s, &mut win, &d);
     let _ = d.show(&win, true);
     println!("settings: ready, {} display(s)", s.count());
     // storaged signals when a disk comes or goes, so the Storage page
@@ -3187,15 +3207,15 @@ fn main() -> i32 {
             let _ = libfoddi::ipc::notify_after(d.notification, GPU_TICK, 500);
         }
         if dirty {
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.syncing {
             s.sync_now();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.backup.signing_in {
             s.backup_sign_in();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if let Some(w) = s.backup.sign_in.as_mut()
             && s.page == Page::Section(NAV_BACKUP)
@@ -3207,25 +3227,25 @@ fn main() -> i32 {
         }
         if s.backup.setting_up {
             s.backup_setup();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.backup.running {
             s.backup_run();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.page == Page::Devices {
             // netd keeps sweeping: show what it found since.
             let before = (s.devices.allowed, s.devices.total);
             s.reload_devices();
             if (s.devices.allowed, s.devices.total) != before {
-                redraw(&s, &mut win, &d);
+                redraw(s, &mut win, &d);
             }
         }
         if s.checking {
             // The page says "Checking..." while the service checks.
             s.refresh_updates(true);
             s.checking = false;
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
     }
 }

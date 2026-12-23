@@ -12,7 +12,14 @@
 //! breaks off half way and must resume with a range request, and a
 //! damaged copy must be refused by its SHA-256.
 //!
-//! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1).
+//! With `FoddiOS/llm-api` on the disk (the switch of the models' API) it
+//! also asks through `llmapi`, over HTTP on the loopback address, as a
+//! program would.
+//!
+//! With AVX2 it first checks that the kernel keeps the wide registers of
+//! two threads that compute at the same time.
+//!
+//! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1), 2 = netd.
 
 #![no_std]
 #![no_main]
@@ -22,6 +29,7 @@ extern crate alloc;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU32, Ordering};
 use foddi_crypto::hash::{Hash, Sha256};
 use foddi_llm::gguf::Gguf;
 use foddi_llm::model::{Model, State};
@@ -30,6 +38,7 @@ use foddi_llm::tokenizer::Tokenizer;
 use libfoddi::fs::Mount;
 use libfoddi::ipc::Handle;
 use libfoddi::llm::{self, LocalModels};
+use libfoddi::net::{Ipv4, MODELS_API_PORT, Net};
 use libfoddi::println;
 use libfoddi::syscall;
 
@@ -38,8 +47,89 @@ libfoddi::heap!();
 
 const VFS: Handle = 0;
 const LLMD: Handle = 1;
+const NETD: Handle = 2;
 const LLMD_BUF: u64 = 0x3000_0000;
+const NET_BUF: u64 = 0x4000_0000;
 const MODELS: [&str; 3] = ["tiny-llama-f32", "tiny-llama-mixed", "tiny-qwen2-k"];
+
+/// A stack for the second thread of [`wide_registers`].
+const STACK: u64 = 0x5800_0000;
+const STACK_SIZE: u64 = 64 * 1024;
+/// How the second thread's check ended: 0 running, 1 kept, 2 lost.
+static SECOND: AtomicU32 = AtomicU32::new(0);
+
+/// Fills YMM0 and YMM15 with `v`, computes for `ms` milliseconds without a
+/// system call (so only the timer can switch threads) and returns whether
+/// both still hold it.
+fn keeps(v: u64, ms: u64) -> bool {
+    let ticks = {
+        let (t0, at) = (tsc(), syscall::uptime_ms());
+        while syscall::uptime_ms() < at + 20 {}
+        (tsc() - t0) / 20 * ms
+    };
+    let same: u32;
+    // SAFETY: called only when AVX2 is usable; the loop touches no memory
+    // and every register it changes is declared.
+    unsafe {
+        core::arch::asm!(
+            "vmovq xmm0, {v}",
+            "vpbroadcastq ymm0, xmm0",
+            "vmovdqa ymm15, ymm0",
+            "2:",
+            "pause",
+            "rdtsc",
+            "shl rdx, 32",
+            "or rax, rdx",
+            "cmp rax, {end}",
+            "jb 2b",
+            "vmovq xmm1, {v}",
+            "vpbroadcastq ymm1, xmm1",
+            "vpcmpeqq ymm0, ymm0, ymm1",
+            "vpcmpeqq ymm15, ymm15, ymm1",
+            "vpand ymm0, ymm0, ymm15",
+            "vpmovmskb eax, ymm0",
+            "vzeroupper",
+            v = in(reg) v,
+            end = in(reg) tsc() + ticks,
+            out("eax") same,
+            out("rdx") _,
+            out("xmm0") _, out("xmm1") _, out("xmm15") _,
+            options(nostack, nomem),
+        );
+    }
+    same == u32::MAX
+}
+
+fn tsc() -> u64 {
+    // SAFETY: RDTSC has no side effects.
+    unsafe { core::arch::x86_64::_rdtsc() }
+}
+
+extern "C" fn second(arg: u64) -> ! {
+    let kept = keeps(0x5555_5555_5555_5555, 300);
+    SECOND.store(if kept { 1 } else { 2 }, Ordering::Release);
+    syscall::futex_wake(SECOND.as_ptr(), u64::MAX);
+    syscall::thread_exit(arg)
+}
+
+/// Two threads compute with different values in the wide registers.
+fn wide_registers() -> bool {
+    let Ok(mem) = libfoddi::ipc::mem_create(STACK_SIZE) else { return false };
+    if libfoddi::ipc::mem_map(mem, STACK).is_err() {
+        return false;
+    }
+    let _ = libfoddi::ipc::cap_close(mem);
+    let entry = second as *const () as u64;
+    // As after a call: the stack pointer is 8 below a multiple of 16.
+    if syscall::thread_create(entry, STACK + STACK_SIZE - 8, STACK) <= 0 {
+        return false;
+    }
+    let kept = keeps(0xaaaa_aaaa_aaaa_aaaa, 300);
+    while SECOND.load(Ordering::Acquire) == 0 {
+        syscall::futex_wait(SECOND.as_ptr(), 0, syscall::FOREVER);
+    }
+    kept && SECOND.load(Ordering::Acquire) == 1
+}
 
 fn read(disk: &mut Mount, path: &str) -> Option<Vec<u8>> {
     let file = disk.open(path).ok()?;
@@ -209,6 +299,118 @@ fn service(disk: &mut Mount) -> Option<LocalModels> {
     }
 }
 
+/// One request to the models' API: the status and the body.
+fn http(
+    net: &mut Net,
+    method: &str,
+    path: &str,
+    headers: &str,
+    body: &str,
+) -> Result<(u32, String), i64> {
+    let socket = net.tcp_connect(Ipv4::new(127, 0, 0, 1), MODELS_API_PORT)?;
+    let mut request = alloc::format!("{method} {path} HTTP/1.1\r\n{headers}");
+    let _ = write!(request, "Content-Length: {}\r\n\r\n{body}", body.len());
+    let sent = net.tcp_send(socket, request.as_bytes());
+    let mut got = Vec::new();
+    let mut part = [0u8; 4096];
+    while sent.is_ok() {
+        match net.tcp_recv(socket, &mut part) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => got.extend_from_slice(&part[..n]),
+        }
+    }
+    net.tcp_close(socket);
+    sent?;
+    let text = String::from_utf8_lossy(&got).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").ok_or(-5i64)?;
+    let status = head.split(' ').nth(1).and_then(|s| s.parse().ok()).ok_or(-5i64)?;
+    Ok((status, body.into()))
+}
+
+const HOST: &str = "Host: 127.0.0.1:11435\r\nContent-Type: application/json\r\n";
+const CHAT: &str = "/v1/chat/completions";
+
+fn question(extra: &str) -> String {
+    alloc::format!(
+        "{{\"model\":\"tiny-qwen2-k\",\"temperature\":0,\"max_tokens\":12,{extra}\
+         \"messages\":[{{\"role\":\"user\",\"content\":\"ciao come stai\"}}]}}"
+    )
+}
+
+/// The decoded string at `path` of a JSON document.
+fn text_at(doc: &str, path: &[&str]) -> String {
+    let mut out = alloc::vec![0u8; doc.len()];
+    let n = foddi_json::path(doc.as_bytes(), path)
+        .and_then(|v| foddi_json::string(v, &mut out))
+        .unwrap_or(0);
+    String::from_utf8_lossy(&out[..n]).into_owned()
+}
+
+/// The first of the choices of an answer.
+fn choice(doc: &str) -> &str {
+    let mut first = "";
+    if let Some(list) = foddi_json::field(doc.as_bytes(), "choices") {
+        foddi_json::items(list, |c| {
+            if first.is_empty() {
+                first = core::str::from_utf8(c).unwrap_or("");
+            }
+        });
+    }
+    first
+}
+
+/// The API before the user's first conversation: `want` is the answer.
+fn api(net: &mut Net, want: &str) -> Result<(), String> {
+    let bad = |what: &str, r: Result<(u32, String), i64>| alloc::format!("{what}: {r:?}");
+    // The service turns on a moment after the disk is there.
+    let mut tries = 0;
+    let list = loop {
+        match http(net, "GET", "/v1/models", HOST, "") {
+            Err(_) if tries < 60 => {
+                tries += 1;
+                syscall::sleep_ms(500);
+            }
+            r => break r,
+        }
+    };
+    match list {
+        Ok((200, b)) if b.contains("\"id\":\"tiny-qwen2-k.gguf\"") => {
+            println!("llm-check: API: lists the models")
+        }
+        r => return Err(bad("models", r)),
+    }
+    match http(net, "POST", CHAT, HOST, &question("")) {
+        Ok((200, b)) if text_at(choice(&b), &["message", "content"]) == want => {
+            println!("llm-check: API: answered as the reference")
+        }
+        r => return Err(bad("answer", r)),
+    }
+    let streamed = http(net, "POST", CHAT, HOST, &question("\"stream\":true,"));
+    let mut text = String::new();
+    if let Ok((200, b)) = &streamed {
+        for event in b.lines().filter_map(|l| l.strip_prefix("data: ")) {
+            text.push_str(&text_at(choice(event), &["delta", "content"]));
+        }
+    }
+    match streamed {
+        Ok((200, b)) if text == want && b.ends_with("data: [DONE]\n\n") => {
+            println!("llm-check: API: streamed as the reference")
+        }
+        r => return Err(bad("stream", r)),
+    }
+    let page = alloc::format!("{HOST}Origin: https://example.com\r\n");
+    let named = "Host: rebound.example.com:11435\r\nContent-Type: application/json\r\n";
+    let plain = "Host: localhost:11435\r\nContent-Type: text/plain\r\n";
+    for (headers, status) in [(page.as_str(), 403), (named, 403), (plain, 415)] {
+        match http(net, "POST", CHAT, headers, &question("")) {
+            Ok((s, _)) if s == status => {}
+            r => return Err(bad("refusal", r)),
+        }
+    }
+    println!("llm-check: API: a web page and another host name are refused");
+    Ok(())
+}
+
 /// Runs one download through llmd to its end: (outcome, received, size).
 fn fetch(
     m: &mut LocalModels,
@@ -308,6 +510,16 @@ fn main() -> i32 {
         return 0;
     }
     let mut failed = 0;
+    let level = foddi_llm::kernels::level();
+    println!("llm-check: kernels for {}", level.name());
+    if level == foddi_llm::kernels::Level::Avx2 {
+        if wide_registers() {
+            println!("llm-check: the wide registers of two threads are kept");
+        } else {
+            println!("llm-check: the wide registers of two threads are NOT kept");
+            failed += 1;
+        }
+    }
     for name in MODELS {
         let (Some(data), Some(expect)) = (
             read(&mut disk, &alloc::format!("FoddiOS/llm-test/{name}.gguf")),
@@ -329,9 +541,39 @@ fn main() -> i32 {
             }
         }
     }
+    let mut net = None;
+    if disk.open("FoddiOS/llm-api").is_ok() {
+        let want = (|| {
+            let data = read(&mut disk, "FoddiOS/llm-test/tiny-qwen2-k.gguf")?;
+            let expect = read(&mut disk, "FoddiOS/llm-test/tiny-qwen2-k.expect")?;
+            expected_answer(&data, &String::from_utf8_lossy(&expect))
+        })();
+        let r = match (Net::connect(NETD, NET_BUF), want) {
+            (Ok(mut n), Some(want)) => {
+                let r = api(&mut n, &want);
+                net = Some(n);
+                r
+            }
+            _ => Err("no network service or no test files".into()),
+        };
+        if let Err(e) = r {
+            println!("llm-check: API: {e}");
+            failed += 1;
+        }
+    }
     let ok = service(&mut disk).is_some_and(|mut m| downloads(&mut disk, &mut m));
     if !ok {
         failed += 1;
+    }
+    // The checks above were a user's conversation: now programs wait.
+    if let Some(net) = &mut net {
+        match http(net, "POST", CHAT, HOST, &question("")) {
+            Ok((503, _)) => println!("llm-check: API: waits while the user talks to a model"),
+            r => {
+                println!("llm-check: API: during a conversation of the user: {r:?}");
+                failed += 1;
+            }
+        }
     }
     if failed == 0 {
         println!("llm-check: done");

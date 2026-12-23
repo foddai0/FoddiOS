@@ -164,9 +164,13 @@ server reached over IPC.
 
 ## CPU state
 
-Every thread has its own x87/SSE registers (saved with FXSAVE on each
-switch; new threads start with all registers zero, x87 control word 0x037f
-and MXCSR 0x1f80) and its own GS base. Native FoddiOS programs are built
+Every thread has its own x87, SSE and, where the processor has them, AVX
+registers (saved with XSAVE on each switch, or with FXSAVE without AVX; new
+threads start with all registers zero, x87 control word 0x037f and MXCSR
+0x1f80) and its own GS base. A program may use AVX when CPUID reports AVX and
+OSXSAVE and XGETBV shows bits 1 and 2 set. AVX-512 is never enabled. AVX stays
+off on Intel processors open to Gather Data Sampling whose microcode lacks the
+fix; `kernel/src/arch/x86_64/fpu.rs` has the list. Native FoddiOS programs are built
 without SSE; Windows programs run by `winrun` use it.
 
 ## Threads
