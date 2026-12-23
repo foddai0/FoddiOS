@@ -126,6 +126,11 @@ impl<'a> Lock<'a> {
     /// Shows the desktop again and gives the wallpaper's clock back.
     pub fn close(self, d: &Display) -> WallClock {
         println!("shell: signed in as '{}'", self.name.as_str());
+        self.dismiss(d)
+    }
+
+    /// Takes the lock screen away when nobody signed in at it.
+    pub fn dismiss(self, d: &Display) -> WallClock {
         if let Err(e) = d.unlock_screens() {
             println!("shell: cannot unlock the screens: error {e}");
         }

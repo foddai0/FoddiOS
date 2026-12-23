@@ -15,6 +15,7 @@ pub mod audio;
 pub mod auth;
 pub mod backup;
 pub mod claude;
+pub mod consent;
 pub mod device;
 pub mod display;
 pub mod fs;

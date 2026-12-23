@@ -23,17 +23,17 @@ spaced() { printf '%s' "$1" | sed 's/./& /g'; }
 # The file has no line end, which `read` reports as a failure.
 read -r _ password < "$switch" || [[ -n "$password" ]]
 
-# First start (Italian, a name), the Remote app, its form (the keyboard
+# First start (Italian, a name, no password), the Remote app, its form (the keyboard
 # is the US one: the colon is Shift+semicolon), the fingerprint page's
 # "Trust and connect" (content at 16,80), then the other machine's Start
-# button (at 259,604 of its 1024x640 screen), "calc" in its search, 20+3
+# button (at 239,604 of its 1024x640 screen), "calc" in its search, 20+3
 # in its Calculator, and the window's X.
-keys="wait:1 move:-2000,-2000 move:620,410 press release until:shell:_language_it shift-a d a ret \
+keys="wait:1 setup:name setup:skip \
   until:shell:_desktop_ready wait:2 app:remote until:remote:_ready wait:1 \
   1 0 dot 0 dot 2 dot 2 shift-semicolon $(spaced "$port") tab t e s t tab $(spaced "$password") wait:1 ret \
   until:is_not_known_yet wait:1 dump:build/screen-remote-trust-$fw.ppm \
   move:-2000,-2000 move:741,478 press release until:remote:_first_frame wait:3 log:$server_log \
-  move:-2000,-2000 move:275,684 press release until:shell:_start_menu_open wait:1 c a l c wait:1 ret \
+  move:-2000,-2000 move:255,684 press release until:shell:_start_menu_open wait:1 c a l c wait:1 ret \
   until:start_menu_search_'calc'_opens_calculator wait:4 2 0 shift-equal 3 ret until:calculator:_result_23 wait:2 \
   dump:build/screen-remote-app-$fw.ppm log:$log \
   move:-2000,-2000 move:1017,61 press release until:remote:_closed"

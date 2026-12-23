@@ -30,11 +30,14 @@
 
 use core::fmt::Write;
 
+use foddi_agents::origin;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::color;
 use foddi_gfx::{Canvas, Font, Rect};
 use foddi_locale::{Lang, Text, tr};
-use libfoddi::claude::{AGENT_CLAUDE, AgentName, Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL};
+use libfoddi::claude::{
+    AGENT_CLAUDE, AgentName, Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL, confirm_key,
+};
 use libfoddi::display::Surface;
 use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, key};
 use libfoddi::fs::{self, Mount};
@@ -825,15 +828,28 @@ impl<'a> Term<'a> {
                     self.new_line();
                     false
                 }
-                Some(Ok(Piece::Confirm(_, a, _))) => {
-                    let _ = write!(
-                        line,
-                        "{} {a} {}",
-                        tr(lang, "term.claude.confirm"),
-                        tr(lang, "term.yes_no")
-                    );
+                Some(Ok(Piece::Confirm(code, a, b, origins))) => {
+                    let mut read = Text::<400>::new();
+                    let _ = origin::describe(origins, |key| tr(lang, key), &mut read);
+                    let mut ask = Text::<800>::new();
+                    let _ = fill(&mut ask, tr(lang, confirm_key(code)), a, b);
+                    let _ = write!(ask, " {}", tr(lang, "term.yes_no"));
+                    println!("terminal: asking to confirm");
                     self.log_last();
-                    self.print(line.as_str());
+                    // The outside text the agent read comes first (ADR-0100).
+                    if !read.as_str().is_empty() {
+                        let mut from = Text::<640>::new();
+                        let text = tr(lang, "claude.confirm.origin");
+                        let _ = fill(&mut from, text, read.as_str(), "");
+                        self.print(from.as_str());
+                    }
+                    self.print(ask.as_str());
+                    // What was typed before the question is not its answer.
+                    while let Some(e) = d.next_event() {
+                        if e.is(EventKind::Close) {
+                            syscall::exit(0);
+                        }
+                    }
                     self.present(d, win);
                     confirm = Some(wait_yes_no(d, lang));
                     self.new_line();
@@ -891,6 +907,17 @@ impl<'a> Term<'a> {
             }
         }
     }
+}
+
+/// Writes `template` with its first `{}` replaced by `a` and the second by
+/// `b`.
+fn fill(out: &mut impl Write, template: &str, a: &str, b: &str) -> core::fmt::Result {
+    let mut parts = template.splitn(3, "{}");
+    out.write_str(parts.next().unwrap_or(""))?;
+    for (part, with) in parts.zip([a, b]) {
+        write!(out, "{with}{part}")?;
+    }
+    Ok(())
 }
 
 /// Waits for y and n (s and n in Italian); Escape counts as no.

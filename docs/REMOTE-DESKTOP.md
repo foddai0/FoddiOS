@@ -98,17 +98,38 @@ computer's Start menu with the pointer.
   on the user account** a click or a key opens the lock screen: it then
   keeps the desktop out of sight and makes taking over someone's open
   windows a deliberate step, and does not keep anyone out.
+- One session at a time. A second person is told that someone else is
+  connected.
+- An administrator can end a session in Settings (inside the session) or
+  in the web panel (**Disconnect**).
+
+## Security
+
+What protects a session, and what does not yet:
+
+- Everything travels inside TLS 1.3. The computer makes its own key and
+  certificate; there is no certificate authority, so the first connection
+  is trusted by comparing the fingerprint by eye, and later ones by
+  remembering it.
+- The TLS and all cryptography are FoddiOS's own code: unaudited and
+  experimental (see `SECURITY.md`).
+- The password is sent, inside TLS, to the computer whose fingerprint you
+  accepted, and it is the web panel's password too: accepting a
+  fingerprint without comparing it can give that password to another
+  machine.
+- The computer's key is kept unencrypted on its disk (`docs/abi/frd.md`,
+  Transport).
 - On a server without a monitor, read the fingerprint in the web panel
   over HTTPS only; over plain HTTP it can be altered on the network.
 - The lock screen that covers the desktop after a session asks for a
   password only when the user account has one; without it anyone at the
   machine, or any other administrator who signs in, opens it with a
-  click or a key.- The lock screen that covers the desktop after a session has no
-  password: anyone at the machine, or any other administrator who signs
-  in, opens it with a click or a key. Notifications may appear over it,
-  and a program that opens a window meanwhile may receive the keyboard
-  (not yet tested). Treat it as a screen cover, not as protection; close
-  what others should not see before disconnecting.
+  click or a key. The remote desktop account that left the desktop does
+  not meet the lock screen at its next session, so it reaches the
+  desktop without the user account's password. Notifications may appear
+  over the lock screen, and a program that opens a window meanwhile may
+  receive the keyboard (not yet tested). Close what others should not
+  see before disconnecting.
 - Wrong passwords are counted over all connections and pause sign-in for
   a minute, then longer. The pause is for everybody: someone on the
   network who keeps guessing also keeps the administrator out for that

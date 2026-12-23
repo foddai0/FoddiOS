@@ -29,6 +29,7 @@ use libfoddi::process::{self, Grant};
 use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
+use crate::consent_card::ConsentCard;
 use crate::health_card::HealthCard;
 use crate::input;
 use crate::lock::Lock;
@@ -39,8 +40,8 @@ use crate::setup::Name;
 use crate::sound::{self, SoundUi};
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, POWER_BUTTON, SOUND, TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH,
-    TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, CONSENT_CHANGED, CONSENT_READY, POWER_BUTTON, SOUND, TIMER_CARET, TIMER_CLOCK,
+    TIMER_DISKS, TIMER_HEALTH, TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -73,6 +74,8 @@ const MENU_GAP: i32 = 10;
 const MENU_MARGIN: i32 = 16;
 const MENU_W: i32 = 300;
 const ROW_H: i32 = 40;
+/// As low as a row gets on a small screen: the icon and a little air.
+const ROW_H_MIN: i32 = 26;
 /// The strip with the power buttons at the bottom of the Start menu.
 const POWER_H: i32 = 56;
 const MAX_TASKS: usize = 8;
@@ -165,8 +168,15 @@ const LAUNCH_COPY: u64 = 0x1720_0000;
 const MAX_LAUNCH: u64 = 128 << 10;
 
 /// The height of the Start menu's panel with `rows` rows.
-const fn menu_height(rows: usize) -> i32 {
-    76 + rows as i32 * ROW_H + 8 + POWER_H
+/// What the Start menu has besides its rows.
+const MENU_REST: i32 = 76 + 8 + POWER_H;
+
+/// The height of the Start menu on a screen `sh` high: its rows get lower
+/// when they would not all fit.
+fn menu_height(geom: &BarGeom, rows: usize, sh: i32) -> i32 {
+    let bar = if geom.vertical() { 0 } else { geom.depth() + MENU_GAP };
+    let fits = (sh - bar - MENU_GAP - MENU_REST) / rows as i32;
+    MENU_REST + rows as i32 * fits.clamp(ROW_H_MIN, ROW_H)
 }
 
 /// Where the taskbar is and how its buttons are laid out (ADR-0069),
@@ -424,6 +434,8 @@ pub struct Desktop<'a> {
     /// The notification centre, if its surfaces could be made.
     notices: Option<Center>,
     health: Option<HealthCard>,
+    /// Questions about other AI programs.
+    consent: Option<ConsentCard>,
     /// The keyboard layout.
     layout: Layout,
     /// The disk, where the appearance (when Settings changes it) and the
@@ -488,7 +500,7 @@ impl<'a> Desktop<'a> {
         if win_count > 0 {
             println!("shell: start menu has {win_count} Windows program(s)");
         }
-        let menu_h = menu_height(APPS.len() + win_count);
+        let menu_h = menu_height(&geom, APPS.len() + win_count, h);
         let m = MENU_MARGIN;
         let (mx, my) = geom.flyout(w, h, MENU_W + 2 * m, menu_h + 2 * m, m, false);
         let menu = d.create(
@@ -525,6 +537,7 @@ impl<'a> Desktop<'a> {
             net_badge: NET_BADGE_BASE,
             notices: None,
             health: None,
+            consent: None,
             layout,
             disk,
             calendar: None,
@@ -584,6 +597,9 @@ impl<'a> Desktop<'a> {
                 .map_err(|e| println!("shell: no health card: error {e}"))
                 .ok();
         desk.check_health(d);
+        desk.consent = ConsentCard::new(d, (p.x, p.y), w, h)
+            .map_err(|e| println!("shell: no questions from other AI programs: error {e}"))
+            .ok();
         // The power button shuts down like Start > Shut down (ADR-0071).
         match libfoddi::system::power_button(crate::SYSTEM, d.notification, POWER_BUTTON) {
             Ok(true) => println!("shell: the power button shuts down the computer"),
@@ -676,6 +692,9 @@ impl<'a> Desktop<'a> {
         if let Some(n) = &self.notices {
             n.place(d, self.origin, w, h, space);
         }
+        if let Some(c) = &self.consent {
+            c.place(d, self.origin, self.width, self.height);
+        }
         if let Some(c) = &self.health {
             c.place(d, self.origin, w, h, space);
         }
@@ -729,6 +748,9 @@ impl<'a> Desktop<'a> {
         if let Some(s) = self.sound.as_mut() {
             s.restyle(d, self.fonts, self.lang);
         }
+        if let Some(c) = self.consent.as_mut() {
+            c.draw(d, self.fonts, self.lang);
+        }
         profile::save_appearance(&mut self.disk, foddi_gfx::theme::get());
     }
 
@@ -757,7 +779,7 @@ impl<'a> Desktop<'a> {
             && self.lock.is_some()
         {
             if self.left_by == Some(who) {
-                self.unlock(d);
+                self.unlock(d, false);
                 println!("shell: desktop unlocked for the account that left it");
             } else {
                 println!("shell: the desktop stays locked for another account");
@@ -777,13 +799,17 @@ impl<'a> Desktop<'a> {
         }
     }
 
-    /// Takes the lock screen away.
-    fn unlock(&mut self, d: &mut Display) {
+    /// Takes the lock screen away: after a sign-in at it, or for the
+    /// account whose remote session had locked the screens.
+    fn unlock(&mut self, d: &mut Display, signed_in: bool) {
         self.left_by = None;
         if let Some(lock) = self.lock.take() {
-            self.motion = lock.close(d);
+            self.motion = if signed_in { lock.close(d) } else { lock.dismiss(d) };
             self.motion.arm(d, aurora::FRAME_MS);
             self.draw_bar(d);
+            if let Some(c) = self.consent.as_mut() {
+                c.locked(d, self.fonts, self.lang, false);
+            }
         }
     }
 
@@ -1257,17 +1283,24 @@ impl<'a> Desktop<'a> {
         self.draw_menu(d);
     }
 
+    /// The height of a row, from that of the menu.
+    fn row_h(&self) -> i32 {
+        let rows = (APPS.len() + self.win_count) as i32;
+        (self.menu.height - 2 * MENU_MARGIN - MENU_REST) / rows
+    }
+
     /// Menu rows in menu-surface coordinates.
     fn menu_rows(&self) -> [Rect; MAX_ROWS] {
         let m = MENU_MARGIN;
-        core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * ROW_H, MENU_W - 16, ROW_H))
+        let h = self.row_h();
+        core::array::from_fn(|i| Rect::new(m + 8, m + 76 + i as i32 * h, MENU_W - 16, h))
     }
 
     /// The Restart and Shut down buttons, side by side under the apps
     /// (menu-surface coordinates).
     fn power_rects(&self) -> [Rect; 2] {
         let m = MENU_MARGIN;
-        let y = m + 76 + (APPS.len() + self.win_count) as i32 * ROW_H + 8 + 10;
+        let y = m + 76 + (APPS.len() + self.win_count) as i32 * self.row_h() + 8 + 10;
         let w = (MENU_W - 16 - 8) / 2;
         [Rect::new(m + 8, y, w, 36), Rect::new(m + 8 + w + 8, y, w, 36)]
     }
@@ -1812,7 +1845,10 @@ impl<'a> Desktop<'a> {
     fn arm_clock(&mut self, d: &Display) {
         let now = syscall::time_now_ms();
         self.shown_minute = (now / 60_000) as i64;
-        let _ = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50);
+        if let Err(e) = ipc::notify_after(d.notification, TIMER_CLOCK, 60_000 - now % 60_000 + 50) {
+            // Without it the clock, and the backup and update cards, stop.
+            println!("shell: cannot arm the clock: error {e}");
+        }
     }
 
     // ---- windows and apps ---------------------------------------------
@@ -1850,7 +1886,13 @@ impl<'a> Desktop<'a> {
             let shown = self.tasks.iter().flatten().any(|t| t.client == client && t.visible);
             if r.shown != Some(shown) {
                 let pid = process::pid(r.process);
-                match health::app_window(crate::HEALTH, pid, shown) {
+                let asked = syscall::uptime_ms();
+                let result = health::app_window(crate::HEALTH, pid, shown);
+                let took = syscall::uptime_ms().saturating_sub(asked);
+                if took >= 2000 {
+                    println!("shell: healthd took {took} ms to answer");
+                }
+                match result {
                     Ok(()) => r.shown = Some(shown),
                     Err(e) => println!("shell: cannot tell healthd about pid {pid}: error {e}"),
                 }
@@ -2364,12 +2406,16 @@ impl<'a> Desktop<'a> {
     fn rescan_windows_programs(&mut self, d: &mut Display) {
         let before = self.win_count;
         self.win_count = winmenu::scan(&mut self.disk, &mut self.win);
-        if self.win_count == before {
+        if self.win_count != before {
+            println!("shell: start menu has {} Windows program(s)", self.win_count);
+        }
+        let m = MENU_MARGIN;
+        let rows = APPS.len() + self.win_count;
+        let (w, h) = (MENU_W + 2 * m, menu_height(&self.geom, rows, self.height) + 2 * m);
+        // The screen or the taskbar may have changed too.
+        if h == self.menu.height {
             return;
         }
-        println!("shell: start menu has {} Windows program(s)", self.win_count);
-        let m = MENU_MARGIN;
-        let (w, h) = (MENU_W + 2 * m, menu_height(APPS.len() + self.win_count) + 2 * m);
         let (mx, my) = self.geom.flyout(self.width, self.height, w, h, m, false);
         let (ox, oy) = self.origin;
         match d.create(w, h, ox + mx, oy + my, LAYER_TOP | FLAG_POPUP | FLAG_ALPHA, "") {
@@ -2391,6 +2437,20 @@ impl<'a> Desktop<'a> {
         }
         println!("shell: opening {}", APPS[i].program);
         self.start_app(d, i);
+    }
+
+    /// Brings window `id` to the front for the AI. The display server hides a
+    /// window that is activated while in front (a click on the icon of the
+    /// app in front), so that one is left alone.
+    fn bring_to_front(&self, d: &Display, id: u32) -> Result<(), i64> {
+        let mut at = 0;
+        while let Some(w) = d.window(at)? {
+            if w.id == id && w.focused {
+                return Ok(());
+            }
+            at += 1;
+        }
+        d.activate(id)
     }
 
     fn activate(&mut self, d: &mut Display, t: Target) {
@@ -2533,6 +2593,9 @@ impl<'a> Desktop<'a> {
         if self.sound_event(d, &e) {
             return;
         }
+        if let Some(c) = self.consent.as_mut().filter(|c| c.surface_id() == e.surface) {
+            return c.event(d, self.fonts, self.lang, &e);
+        }
         if self.health_click(d, &e) {
             return;
         }
@@ -2652,10 +2715,16 @@ impl<'a> Desktop<'a> {
                 let name = core::str::from_utf8(&name[..n]).unwrap_or("");
                 match APPS.iter().position(|a| !a.program.is_empty() && a.program == name) {
                     Some(i) => {
-                        println!("shell: Claude opens {name}");
+                        println!("shell: the assistant opens {name}");
                         self.set_menu(d, false);
-                        self.open_app(d, i);
-                        Ok(())
+                        let open = self.windows_of(i).next().map(|w| w.id);
+                        match open {
+                            Some(id) => self.bring_to_front(d, id),
+                            None => {
+                                self.open_app(d, i);
+                                Ok(())
+                            }
+                        }
                     }
                     None => Err(syscall::ENOENT),
                 }
@@ -2671,8 +2740,8 @@ impl<'a> Desktop<'a> {
                 Err(e) => Err(e),
             },
             SHELL_FOCUS => {
-                println!("shell: Claude brings window {} to the front", msg.data[0]);
-                d.activate(msg.data[0] as u32)
+                println!("shell: the assistant brings window {} to the front", msg.data[0]);
+                self.bring_to_front(d, msg.data[0] as u32)
             }
             _ => Err(syscall::EINVAL),
         };
@@ -2699,6 +2768,8 @@ impl<'a> Desktop<'a> {
         if self.lock.is_none() {
             println!("shell: cannot make the lock screen");
             self.motion.arm(d, aurora::FRAME_MS);
+        } else if let Some(c) = self.consent.as_mut() {
+            c.locked(d, self.fonts, self.lang, true);
         }
     }
 
@@ -2731,7 +2802,7 @@ impl<'a> Desktop<'a> {
                         lock.outputs_changed(d);
                     }
                 } else if lock.event(d, &e) {
-                    self.unlock(d);
+                    self.unlock(d, true);
                     continue;
                 }
                 if !(e.is(EventKind::OutputsChanged)
@@ -2815,6 +2886,11 @@ impl<'a> Desktop<'a> {
             }
             if bits & TIMER_HEALTH != 0 {
                 self.check_health(d);
+            }
+            if bits & (CONSENT_CHANGED | CONSENT_READY) != 0
+                && let Some(c) = self.consent.as_mut()
+            {
+                c.check(d, self.fonts, self.lang);
             }
             if bits & POWER_BUTTON != 0 {
                 println!("shell: power button pressed");
