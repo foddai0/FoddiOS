@@ -17,7 +17,7 @@
 use crate::usage::Usage;
 
 /// The day the price list was last checked against the sources.
-pub const AS_OF: &str = "2026-12-18";
+pub const AS_OF: &str = "2026-12-21";
 
 /// Who serves a model.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,9 +111,11 @@ const fn openai(model: &'static str, input: u32, cached: u32, output: u32) -> Pr
 pub const PRICES: &[Price] = &[
     flat(Provider::Anthropic, "claude-fable-5-2", usd(8_000_000, 10_000_000, 200_000, 40_000_000)),
     flat(Provider::Anthropic, "claude-fable-5-1", usd(10_000_000, 12_500_000, 250_000, 50_000_000)),
+    flat(Provider::Anthropic, "claude-opus-5-6", usd(4_000_000, 5_000_000, 200_000, 20_000_000)),
     flat(Provider::Anthropic, "claude-opus-5-5", usd(4_000_000, 5_000_000, 200_000, 20_000_000)),
     flat(Provider::Anthropic, "claude-opus-5", usd(5_000_000, 6_250_000, 500_000, 25_000_000)),
     flat(Provider::Anthropic, "claude-opus-4-8", usd(5_000_000, 6_250_000, 500_000, 25_000_000)),
+    flat(Provider::Anthropic, "claude-sonnet-5-6", usd(2_000_000, 2_500_000, 100_000, 10_000_000)),
     flat(Provider::Anthropic, "claude-sonnet-5-5", usd(2_000_000, 2_500_000, 100_000, 10_000_000)),
     flat(Provider::Anthropic, "claude-sonnet-5", usd(2_000_000, 2_500_000, 200_000, 10_000_000)),
     flat(Provider::Anthropic, "claude-sonnet-4-6", usd(3_000_000, 3_750_000, 300_000, 15_000_000)),
@@ -137,6 +139,15 @@ pub const UNKNOWN: Rates = usd(10_000_000, 12_500_000, 10_000_000, 50_000_000);
 
 /// A model that runs on this computer costs nothing per token.
 pub const FREE: Rates = usd(0, 0, 0, 0);
+
+impl Rates {
+    /// The user's own price for a service: what a million tokens of input
+    /// and of output cost, in millionths of a dollar. Cached input counts
+    /// as plain input.
+    pub const fn own(input: u32, output: u32) -> Rates {
+        usd(input, input, input, output)
+    }
+}
 
 /// The list entry of a model: the exact id, or the id followed by a
 /// version suffix (`claude-haiku-4-5-20251001`); the longest match wins.
@@ -163,13 +174,18 @@ pub fn cost(provider: Provider, model: &str, u: &Usage) -> (u64, bool) {
             None => (UNKNOWN, false),
         }
     };
+    (cost_at(&rates, u), known)
+}
+
+/// The estimated cost of a request at the given prices, in nano-dollars.
+pub fn cost_at(rates: &Rates, u: &Usage) -> u64 {
     // Millionths of a dollar per million tokens, times tokens, is
     // 10^-12 dollars: a thousand of those make a nano-dollar.
     let pico = u.input.saturating_mul(u64::from(rates.input))
         + u.cache_write.saturating_mul(u64::from(rates.cache_write))
         + u.cache_read.saturating_mul(u64::from(rates.cache_read))
         + u.output.saturating_mul(u64::from(rates.output));
-    (pico.div_ceil(1000), known)
+    pico.div_ceil(1000)
 }
 
 #[cfg(test)]

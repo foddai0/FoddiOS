@@ -70,6 +70,9 @@ pub const FS_REMOVE: u64 = 10;
 /// volume's first sector on that disk, and `data[4..6]` the volume label
 /// (11 bytes, space padded).
 pub const FS_STATFS: u64 = 11;
+/// Set in the disk word of a [`FS_STATFS`] reply by servers that never
+/// change their volume.
+pub const STATFS_READ_ONLY: u64 = 1 << 32;
 /// FS: the client is done with the server: its open files are closed and
 /// its buffer slot is freed for another client.
 pub const FS_DETACH: u64 = 12;
@@ -101,6 +104,104 @@ pub const FS_FRAGMENTATION: u64 = 14;
 /// of clusters each. Reply: `data[0]` files moved, `data[1]` fragmented
 /// files left, `data[2]` files that found no free run big enough.
 pub const FS_DEFRAG: u64 = 15;
+
+/// FS: makes every change so far permanent (ADR-0091). Reply once it
+/// survives a power cut; `EIO` when earlier changes were lost to a disk
+/// error. Servers that write through answer `EINVAL`.
+pub const FS_SYNC: u64 = 18;
+/// FS: owner, group, permission bits, times and access list of the open
+/// file `data[0]`. Reply: see [`Attributes::decode`]; the access list is
+/// in the buffer, 8 bytes an entry. Only from `foddifs`.
+pub const FS_ATTRIBUTES: u64 = 19;
+/// FS: sets some of them: `data[0]` file id | what to set << 32
+/// ([`SET_MODE`], ...), the rest as [`Attributes::encode`] writes them.
+pub const FS_SET_ATTRIBUTES: u64 = 20;
+/// FS: snapshots (ADR-0091): `data[0]` what to do. [`SNAP_LIST`]: the one
+/// at position `data[1]`: its name in the buffer, reply `data[0]` the
+/// name's length, `data[1]` when it was made (milliseconds since 1970);
+/// `ENOENT` past the last. [`SNAP_CREATE`], [`SNAP_DELETE`],
+/// [`SNAP_RESTORE`]: the name in the buffer, `data[1]` its length. The
+/// contents are under `.snapshots/<name>`, read only.
+pub const FS_SNAPSHOT: u64 = 21;
+pub const SNAP_LIST: u64 = 0;
+pub const SNAP_CREATE: u64 = 1;
+pub const SNAP_DELETE: u64 = 2;
+/// Brings the whole volume back; every open file is closed.
+pub const SNAP_RESTORE: u64 = 3;
+/// FS: checks the whole volume, file contents included, without changing
+/// it. Reply: `data[0]` problems found (logged by the server), `data[1]`
+/// files, `data[2]` directories, `data[3]` blocks in use, `data[4]` blocks
+/// lost.
+pub const FS_CHECK: u64 = 22;
+
+pub const SET_MODE: u64 = 1;
+pub const SET_OWNER: u64 = 2;
+pub const SET_GROUP: u64 = 4;
+pub const SET_MODIFIED: u64 = 8;
+pub const SET_ACCESS: u64 = 16;
+/// Entries of an access list at most.
+pub const MAX_ACCESS: usize = 32;
+
+/// One entry of a file's access list: a user's or a group's rights.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Access {
+    pub group: bool,
+    pub id: u32,
+    /// 4 read, 2 write, 1 run or enter.
+    pub rights: u8,
+}
+
+impl Access {
+    pub fn to_bytes(self) -> [u8; 8] {
+        let id = self.id.to_le_bytes();
+        [self.group as u8, self.rights, 0, 0, id[0], id[1], id[2], id[3]]
+    }
+
+    pub fn from_bytes(b: &[u8]) -> Access {
+        let id = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
+        Access { group: b[0] != 0, rights: b[1] & 7, id }
+    }
+}
+
+/// Who a file belongs to and who may do what with it ([`FS_ATTRIBUTES`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Attributes {
+    /// Nine bits: read, write, run for the owner, the group and others.
+    pub mode: u32,
+    pub owner: u32,
+    pub group: u32,
+    /// Milliseconds since 1970 (UTC).
+    pub modified: u64,
+    pub created: u64,
+    /// Entries in the access list.
+    pub access: usize,
+}
+
+impl Attributes {
+    /// `data[1]` mode, `data[2]` owner | group << 32, `data[3]` modified,
+    /// `data[4]` created, `data[5]` entries.
+    pub fn encode(&self, msg: &mut Message) {
+        msg.data[1..6].copy_from_slice(&[
+            self.mode as u64,
+            self.owner as u64 | (self.group as u64) << 32,
+            self.modified,
+            self.created,
+            self.access as u64,
+        ]);
+    }
+
+    pub fn decode(msg: &Message) -> Attributes {
+        let d = msg.data;
+        Attributes {
+            mode: d[1] as u32,
+            owner: d[2] as u32,
+            group: (d[2] >> 32) as u32,
+            modified: d[3],
+            created: d[4],
+            access: (d[5] as usize).min(MAX_ACCESS),
+        }
+    }
+}
 
 /// The result of [`FS_FRAGMENTATION`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -186,6 +287,11 @@ pub const BLK_TRIM: u64 = 8;
 /// started (ADR-0072). Reply: see [`IoStats::encode`]. Drivers from before
 /// it answer `EINVAL`.
 pub const BLK_STATS: u64 = 9;
+
+/// BLK: returns once everything written so far to the client's disk is on
+/// the medium, past the disk's own write cache (ADR-0091). Drivers from
+/// before it answer `EINVAL`.
+pub const BLK_FLUSH: u64 = 10;
 
 /// What kind of medium a disk is ([`BLK_IDENTIFY`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -323,6 +429,13 @@ pub fn disk_trim(block: Handle, sector: u64, count: u64) -> Result<(), i64> {
     let mut msg = Message::new(BLK_TRIM);
     msg.data[0] = sector;
     msg.data[1] = count;
+    ipc::call(block, &mut msg)?;
+    check(&msg)
+}
+
+/// Makes everything written to the caller's disk survive a power cut.
+pub fn disk_flush(block: Handle) -> Result<(), i64> {
+    let mut msg = Message::new(BLK_FLUSH);
     ipc::call(block, &mut msg)?;
     check(&msg)
 }
@@ -870,7 +983,92 @@ impl Mount {
     /// sector), if the server says.
     pub fn location(&mut self) -> Result<Option<(usize, u64)>, i64> {
         let reply = self.call_plain(Message::new(FS_STATFS))?;
-        Ok(reply.data[2].checked_sub(1).map(|d| (d as usize, reply.data[3])))
+        let disk = reply.data[2] & !STATFS_READ_ONLY;
+        Ok(disk.checked_sub(1).map(|d| (d as usize, reply.data[3])))
+    }
+
+    /// Whether the server never changes the volume (a Windows disk); so
+    /// it is treated when the server does not answer.
+    pub fn read_only(&mut self) -> bool {
+        self.call_plain(Message::new(FS_STATFS)).map_or(true, |r| r.data[2] & STATFS_READ_ONLY != 0)
+    }
+
+    /// Makes every change so far permanent ([`FS_SYNC`]). Servers that
+    /// write through have nothing to do.
+    pub fn sync(&mut self) -> Result<(), i64> {
+        match self.call_plain(Message::new(FS_SYNC)) {
+            Err(EINVAL) => Ok(()),
+            r => r.map(|_| ()),
+        }
+    }
+
+    /// The attributes of `file` and its access list, into `list`.
+    pub fn attributes(
+        &mut self,
+        file: &FileInfo,
+        list: &mut [Access; MAX_ACCESS],
+    ) -> Result<Attributes, i64> {
+        let mut msg = Message::new(FS_ATTRIBUTES);
+        msg.data[0] = file.id;
+        let a = Attributes::decode(&self.call_plain(msg)?);
+        for (entry, b) in list[..a.access].iter_mut().zip(self.buf.chunks_exact(8)) {
+            *entry = Access::from_bytes(b);
+        }
+        Ok(a)
+    }
+
+    /// Sets the attributes named in `what` ([`SET_MODE`], ...).
+    pub fn set_attributes(
+        &mut self,
+        file: &FileInfo,
+        what: u64,
+        a: &Attributes,
+        list: &[Access],
+    ) -> Result<(), i64> {
+        if list.len() > MAX_ACCESS {
+            return Err(EINVAL);
+        }
+        for (entry, b) in list.iter().zip(self.buf.chunks_exact_mut(8)) {
+            b.copy_from_slice(&entry.to_bytes());
+        }
+        let mut msg = Message::new(FS_SET_ATTRIBUTES);
+        Attributes { access: list.len(), ..*a }.encode(&mut msg);
+        msg.data[0] = file.id | what << 32;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// [`SNAP_CREATE`], [`SNAP_DELETE`] or [`SNAP_RESTORE`] of `name`.
+    pub fn snapshot(&mut self, action: u64, name: &str) -> Result<(), i64> {
+        let mut msg = Message::new(FS_SNAPSHOT);
+        msg.data[0] = action;
+        msg.data[1] = self.put(0, name)?;
+        self.call_plain(msg).map(|_| ())
+    }
+
+    /// The snapshot at position `index`: its name into `name`, its length
+    /// and when it was made; `None` past the last.
+    pub fn snapshot_at(
+        &mut self,
+        index: usize,
+        name: &mut [u8; NAME_MAX],
+    ) -> Result<Option<(usize, u64)>, i64> {
+        let mut msg = Message::new(FS_SNAPSHOT);
+        msg.data[0] = SNAP_LIST;
+        msg.data[1] = index as u64;
+        let reply = match self.call_plain(msg) {
+            Err(ENOENT) => return Ok(None),
+            r => r?,
+        };
+        let n = (reply.data[0] as usize).min(NAME_MAX);
+        name[..n].copy_from_slice(&self.buf[..n]);
+        Ok(Some((n, reply.data[1])))
+    }
+
+    /// Checks the volume ([`FS_CHECK`]): problems, files, directories,
+    /// blocks in use, blocks lost.
+    pub fn check_volume(&mut self) -> Result<[u64; 5], i64> {
+        let r = self.call_plain(Message::new(FS_CHECK))?;
+        Ok(r.data[..5].try_into().unwrap())
     }
 
     /// Trims the free space of the volume ([`FS_TRIM`]); returns the

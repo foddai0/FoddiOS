@@ -146,7 +146,8 @@ impl Font {
         while !rest.is_empty() {
             let mut end = rest.len();
             if self.width(rest) > max_w {
-                // Take as many words as fit (at least one).
+                // Take as many words as fit; a word wider than the line is
+                // broken where the line ends.
                 let mut fit = None;
                 for (i, _) in rest.match_indices(' ') {
                     if self.width(&rest[..i]) > max_w {
@@ -154,7 +155,15 @@ impl Font {
                     }
                     fit = Some(i);
                 }
-                end = fit.or_else(|| rest.find(' ')).unwrap_or(rest.len());
+                end = fit.unwrap_or_else(|| {
+                    let word = rest.find(' ').unwrap_or(rest.len());
+                    // At least one character, whatever the width.
+                    let ends = rest[..word].char_indices().map(|(i, ch)| i + ch.len_utf8());
+                    let fits = ends
+                        .enumerate()
+                        .take_while(|&(n, i)| n == 0 || self.width(&rest[..i]) <= max_w);
+                    fits.last().map_or(word, |(_, i)| i)
+                });
             }
             f(&rest[..end]);
             rest = rest[end..].trim_start();

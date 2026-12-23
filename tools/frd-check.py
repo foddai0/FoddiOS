@@ -620,8 +620,17 @@ def run(log, port, switch, prefix, first):
     while not re.search("shell: name 'Frdè' language en".encode(), open(log, "rb").read()):
         check(time.time() < end, "the welcome screen did not get the name typed")
         s.quiet(0.5)
+    # The steps after the name, skipped with Escape: the password, Claude.
+    for page in ("Password", "Claude"):
+        end = time.time() + 60
+        while f"shell: setup page {page}".encode() not in open(log, "rb").read():
+            check(time.time() < end, f"the setup did not get to the page {page}")
+            s.quiet(0.5)
+        shown = s.screens[0].last
+        key(0x29, 1)
+        key(0x29, 0)
     # The desktop replaces the welcome window on the first screen.
-    s.until(lambda: s.screens[0].last > shown, "a new picture of the first screen after the name", 60)
+    s.until(lambda: s.screens[0].last > shown, "a new picture of the first screen after the setup", 60)
     s.quiet(5)
     print("frd-check: keys and text typed a name into the welcome screen")
 

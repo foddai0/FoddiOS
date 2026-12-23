@@ -311,3 +311,35 @@ pub struct RsdpResponse {
 #[unsafe(link_section = ".limine_requests")]
 pub static RSDP: Request<RsdpResponse> =
     Request::new(id(0xc5e77b6b397e7b43, 0x27637845accdcf3c), 0);
+
+// ---------------------------------------------------------- UEFI firmware
+
+#[repr(C)]
+pub struct EfiSystemTableResponse {
+    pub revision: u64,
+    /// Address of the EFI system table (virtual, in the direct map, for
+    /// base revision 6).
+    pub address: u64,
+}
+
+/// Answered only when the machine started through UEFI.
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static EFI_SYSTEM_TABLE: Request<EfiSystemTableResponse> =
+    Request::new(id(0x5ceba5163eaaf6d6, 0x0a6981610cf65fcc), 0);
+
+#[repr(C)]
+pub struct EfiMemoryMapResponse {
+    pub revision: u64,
+    pub address: *const u8,
+    pub size: u64,
+    pub descriptor_size: u64,
+    pub descriptor_version: u64,
+}
+
+/// The firmware's own memory map, with the regions its runtime services
+/// need.
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static EFI_MEMORY_MAP: Request<EfiMemoryMapResponse> =
+    Request::new(id(0x7df62a431d6872d5, 0xa4fcdfb3e57306c8), 0);

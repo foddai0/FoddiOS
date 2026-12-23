@@ -300,6 +300,11 @@ pub unsafe fn switch_root(root: u64) {
     }
 }
 
+/// Physical address of the PML4 in use.
+pub fn active_root() -> u64 {
+    read_cr3()
+}
+
 /// Creates a new PML4 with an empty user half and the shared kernel half.
 pub fn new_root() -> Option<u64> {
     let root = frame::alloc_zeroed()?;

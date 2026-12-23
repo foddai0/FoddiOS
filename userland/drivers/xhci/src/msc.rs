@@ -211,6 +211,34 @@ impl Usb {
         Ok(if r[12] == 0 { Status::Passed } else { Status::Failed })
     }
 
+    /// SYNCHRONIZE CACHE (10): the whole write cache to the medium. A disk
+    /// that does not know the command has no cache to write.
+    pub fn storage_flush(&mut self) -> Result<(), i64> {
+        const ILLEGAL_REQUEST: u8 = 5;
+        let Some(mut s) = self.storage.take() else { return Err(ENODEV) };
+        let mut cb = [0u8; 10];
+        cb[0] = 0x35;
+        let mut r = Err(EIO);
+        // One retry, as for reads and writes.
+        for _ in 0..2 {
+            r = match self.scsi(&mut s, &cb, 0, false) {
+                Ok(Status::Passed) => Ok(()),
+                Ok(Status::Failed) => match self.request_sense(&mut s) {
+                    Ok((ILLEGAL_REQUEST, _)) => Ok(()),
+                    _ => Err(EIO),
+                },
+                Err(e) => Err(e),
+            };
+            if r != Err(EIO) {
+                break;
+            }
+        }
+        if self.dev[s.slot].used {
+            self.storage = Some(s);
+        }
+        r
+    }
+
     /// Reads or writes `count` sectors at `sector` through the bulk
     /// buffer (`count` * 512 <= 64 KiB).
     pub fn storage_rw(&mut self, sector: u64, count: usize, write: bool) -> Result<(), i64> {

@@ -308,6 +308,11 @@ pub fn share_list(server: &mut Server, user: usize) -> crate::pages::ShareList {
 
 /// Creates folder `path` and the folders above it that are missing.
 fn make_folders(m: &mut libfoddi::fs::Mount, path: &str) -> Result<(), i64> {
+    // One that is there needs nothing made (a Windows disk is read-only).
+    if let Ok(f) = m.open(path) {
+        m.close(f);
+        return if f.is_dir { Ok(()) } else { Err(EEXIST) };
+    }
     let mut end = 0;
     for part in path.split('/') {
         end += part.len();

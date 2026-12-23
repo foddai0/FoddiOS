@@ -98,6 +98,12 @@ enum Place {
     Vol(u8),
 }
 
+/// What the system log may say of an item of `place`: the names on other
+/// disks stay out of it.
+fn logged(place: Place, name: &str) -> &str {
+    if matches!(place, Place::Usb | Place::Vol(_)) { "..." } else { name }
+}
+
 /// Volumes of other disks shown at most.
 const MAX_VOLS: usize = 4;
 
@@ -106,6 +112,8 @@ struct Vol {
     mount: Mount,
     name: Text<8>,
     label: Text<24>,
+    /// A Windows disk: it can only be read.
+    read_only: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -435,7 +443,11 @@ impl Explorer<'_> {
     }
 
     fn writable(&self) -> bool {
-        self.here.place != Place::System
+        match self.here.place {
+            Place::System => false,
+            Place::Vol(i) => !matches!(self.vols.get(i as usize), Some(Some(v)) if v.read_only),
+            _ => true,
+        }
     }
 
     fn place_name(&self, place: Place) -> &str {
@@ -462,6 +474,8 @@ impl Explorer<'_> {
                 syscall::EINVAL => tr(self.lang, "files.err.name"),
                 syscall::ENOSPC => tr(self.lang, "files.err.full"),
                 syscall::ENODEV => tr(self.lang, "files.err.no_disk"),
+                syscall::EACCES => tr(self.lang, "files.err.protected"),
+                syscall::ENOTSUP => tr(self.lang, "files.err.unsupported"),
                 _ => "",
             };
             let _ = if reason.is_empty() {
@@ -521,7 +535,8 @@ impl Explorer<'_> {
                     self.forward.clear();
                 }
                 self.status = Text::new();
-                println!("files: open {:?}:/{} ({} items)", to.place, to.path.as_str(), self.count);
+                let path = if to.path.is_root() { "" } else { logged(to.place, to.path.as_str()) };
+                println!("files: open {:?}:/{path} ({} items)", to.place, self.count);
             }
             Err(e) => {
                 self.here = from;
@@ -580,7 +595,12 @@ impl Explorer<'_> {
         }) else {
             return;
         };
-        if let Err(err) = self.viewer.open(d, f, m, path.as_str(), e.name()) {
+        if let Err(err) =
+            self.viewer.open(d, f, m, path.as_str(), e.name(), logged(place, e.name()))
+        {
+            // Without its name: the system log keeps errors, and what is on
+            // somebody's disk is their business.
+            println!("files: file not shown ({err})");
             self.set_status("files.err.view", err);
         }
     }
@@ -601,9 +621,9 @@ impl Explorer<'_> {
         let page = RUN_PAGES + self.runs * 4096;
         self.runs += 1;
         match libfoddi::shell::run_windows(SHELL, full.as_str(), page) {
-            Ok(()) => println!("files: running '{name}'"),
+            Ok(()) => println!("files: running '{}'", logged(self.here.place, name)),
             Err(e) => {
-                println!("files: cannot run '{name}': error {e}");
+                println!("files: cannot run '{}': error {e}", logged(self.here.place, name));
                 self.set_status("files.err.run", e);
             }
         }
@@ -625,7 +645,7 @@ impl Explorer<'_> {
             {
                 Some(i) => Place::Vol(i as u8),
                 None => {
-                    println!("files: cannot open '{full}': no such place");
+                    println!("files: cannot open a path in /{mount}: no such place");
                     return false;
                 }
             },
@@ -655,17 +675,17 @@ impl Explorer<'_> {
                 dir
             }
             Err(e) => {
-                println!("files: cannot open '{full}': error {e}");
+                println!("files: cannot open '{}': error {e}", logged(place, full));
                 return false;
             }
         };
         if is_dir || path.is_root() {
-            println!("files: opened folder '{full}'");
+            println!("files: opened folder '{}'", logged(place, full));
             self.go(Location { place, path }, false);
             return false;
         }
         let name = path.name();
-        match self.viewer.open(d, f, m, path.as_str(), name) {
+        match self.viewer.open(d, f, m, path.as_str(), name, logged(place, name)) {
             Ok(()) => true,
             Err(err) => {
                 self.set_status("files.err.view", err);
@@ -712,7 +732,7 @@ impl Explorer<'_> {
             Ok((path, file)) => {
                 m.close(file);
                 let kind = if folder { "folder" } else { "file" };
-                println!("files: created {kind} '{}'", path.name());
+                println!("files: created {kind} '{}'", logged(self.here.place, path.name()));
                 let _ = self.reload();
                 self.select_name(path.name());
                 self.start_edit();
@@ -746,7 +766,8 @@ impl Explorer<'_> {
         let Some(m) = self.here_mount() else { return };
         match m.rename(from.as_str(), to.as_str()) {
             Ok(()) => {
-                println!("files: renamed '{old}' to '{new}'");
+                let at = self.here.place;
+                println!("files: renamed '{}' to '{}'", logged(at, old), logged(at, new));
                 let _ = self.reload();
                 self.select_name(to.name());
                 self.status = Text::new();
@@ -770,7 +791,7 @@ impl Explorer<'_> {
         let Some(m) = self.here_mount() else { return };
         match fsutil::remove_tree(m, &path) {
             Ok(()) => {
-                println!("files: deleted '{}'", e.name());
+                println!("files: deleted '{}'", logged(self.here.place, e.name()));
                 let _ = self.reload();
                 self.selected = None;
                 if self.count > 0 {
@@ -818,7 +839,7 @@ impl Explorer<'_> {
         let Ok(path) = self.here.path.join(e.name()) else { return };
         self.clip = Some(Clip { place: self.here.place, path, cut });
         let verb = if cut { "cut" } else { "copied" };
-        println!("files: {verb} '{}'", e.name());
+        println!("files: {verb} '{}'", logged(self.here.place, e.name()));
         self.status = Text::new();
         let key = if cut { "files.done.cut" } else { "files.done.copied" };
         let _ = write!(self.status, "{} '{}'", tr(self.lang, key), e.name());
@@ -865,8 +886,8 @@ impl Explorer<'_> {
                 let verb = if clip.cut { "moved" } else { "pasted" };
                 println!(
                     "files: {verb} '{}' as '{}' ({bytes} bytes)",
-                    clip.path.as_str(),
-                    to.as_str()
+                    logged(clip.place, clip.path.as_str()),
+                    logged(self.here.place, to.as_str())
                 );
                 if clip.cut {
                     self.clip = None;
@@ -1705,8 +1726,10 @@ fn main() -> i32 {
         let _ = label.write_str(mount.label(&mut raw).unwrap_or(""));
         let mut n = Text::new();
         let _ = n.write_str(name);
-        println!("files: volume /{name} '{}'", label.as_str());
-        vols[vol_count] = Some(Vol { mount, name: n, label });
+        let read_only = mount.read_only();
+        let note = if read_only { " (read-only)" } else { "" };
+        println!("files: volume /{name} '{}'{note}", label.as_str());
+        vols[vol_count] = Some(Vol { mount, name: n, label, read_only });
         vol_count += 1;
     });
     let place = if disk.is_ok() { Place::Disk } else { Place::System };
