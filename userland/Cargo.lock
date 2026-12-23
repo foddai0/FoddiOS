@@ -900,6 +900,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "voiced"
+version = "0.1.0"
+dependencies = [
+ "foddi-llm",
+ "foddi-speech",
+ "libfoddi",
+]
+
+[[package]]
 name = "weather"
 version = "1.0.0"
 dependencies = [

@@ -174,6 +174,10 @@ Facts that shape the decision (checked on 2026-12-23):
 1. **The speech engine and the panel.** Done first: `libc/speech`, the
    log-mel front end and the encoder-decoder, checked against an
    independent reference on tiny random models (`tools/speech/mktiny.py`).
+   Then `voiced` (protocol in `docs/abi/voice.md`): the microphone at
+   16 kHz, the end of a sentence from the silence after it, the music
+   lowered meanwhile; checked by booting with the test sound in place of
+   the microphone.
    Then the side size of the panel with the window moved aside, the
    bubble, the Foddi button, `voiced` with capture and the engine (base
    model), the converter from the published weights to GGUF, typed
