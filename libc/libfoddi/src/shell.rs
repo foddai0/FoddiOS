@@ -28,11 +28,32 @@ pub const SHELL_INSTALL: u64 = 5;
 /// for [`SHELL_RUN_WINDOWS`]. Only apps may ask (badge [`BADGE_APPS`]).
 pub const SHELL_OPEN_PATH: u64 = 6;
 
+/// New mail came: the desktop shows a notification. `cap`: a memory object
+/// with who sent the newest message, a line feed and its subject (UTF-8);
+/// `data[0]`: their length, `data[1]`: how many messages came, `data[2]`: a
+/// number for the newest one, which [`SHELL_MAIL_WANTED`] gives back. Fails
+/// with `EACCES` while the screen is locked: Mail tells it later. Only Mail
+/// may ask (badge [`BADGE_MAIL`]).
+pub const SHELL_NEW_MAIL: u64 = 7;
+
+/// The user is looking at Mail: its notification card goes away. Reply:
+/// `data[0]` = the number of the message whose notification was clicked,
+/// once, or 0. Only Mail may ask (badge [`BADGE_MAIL`]).
+pub const SHELL_MAIL_WANTED: u64 = 8;
+
+/// Bit of Mail's start argument 0: look once for new messages, tell the
+/// shell and end, without a window.
+pub const START_CHECK: u64 = 1 << 41;
+
+/// The longest text of [`SHELL_NEW_MAIL`].
+pub const MAX_NOTICE: usize = 1024;
+
 /// The badge of the capability apps (Files) use to call the shell;
 /// claude-d's capability has none.
 pub const BADGE_APPS: u64 = 1;
 
-/// The badge of the capability Mail uses: it may only open Calendar.
+/// The badge of the capability Mail uses: it may only open Calendar and tell
+/// that mail came.
 pub const BADGE_MAIL: u64 = 2;
 
 /// Packs a short name into message words.
@@ -98,30 +119,55 @@ pub fn window(shell: Handle, index: usize) -> Result<Option<Window>, i64> {
 
 /// Asks the shell to run the Windows program at `path`. The path travels
 /// in a fresh memory object mapped at `scratch` (a free page-aligned
-/// address of the caller; it stays mapped).
+/// address of the caller).
 pub fn run_windows(shell: Handle, path: &str, scratch: u64) -> Result<(), i64> {
-    send_path(shell, SHELL_RUN_WINDOWS, path, scratch)
+    send_text(shell, SHELL_RUN_WINDOWS, path, [0; 2], scratch)
 }
 
 /// Asks the shell to open the document or folder at `path`
 /// ([`SHELL_OPEN_PATH`]); `scratch` is a free page of address space.
 pub fn open_path(shell: Handle, path: &str, scratch: u64) -> Result<(), i64> {
-    send_path(shell, SHELL_OPEN_PATH, path, scratch)
+    send_text(shell, SHELL_OPEN_PATH, path, [0; 2], scratch)
 }
 
-/// Sends `path` in a memory object of one page mapped at `scratch`.
-fn send_path(shell: Handle, label: u64, path: &str, scratch: u64) -> Result<(), i64> {
-    if path.is_empty() || path.len() > 4096 {
+/// Tells the desktop that `count` messages came ([`SHELL_NEW_MAIL`]);
+/// `text`: who sent the newest one, a line feed and its subject.
+pub fn new_mail(shell: Handle, text: &str, count: u64, mark: u64, scratch: u64) -> Result<(), i64> {
+    if text.len() > MAX_NOTICE {
+        return Err(crate::syscall::EINVAL);
+    }
+    send_text(shell, SHELL_NEW_MAIL, text, [count, mark], scratch)
+}
+
+/// The message whose notification the user clicked ([`SHELL_MAIL_WANTED`]).
+pub fn mail_wanted(shell: Handle) -> Option<u64> {
+    let mut msg = Message::new(SHELL_MAIL_WANTED);
+    call(shell, &mut msg).ok()?;
+    Some(msg.data[0]).filter(|m| *m != 0)
+}
+
+/// Sends `text` in a memory object of one page, mapped at `scratch` for the
+/// time of the call, its length and `more`.
+fn send_text(
+    shell: Handle,
+    label: u64,
+    text: &str,
+    more: [u64; 2],
+    scratch: u64,
+) -> Result<(), i64> {
+    if text.is_empty() || text.len() > 4096 {
         return Err(crate::syscall::EINVAL);
     }
     let mem = ipc::mem_create(4096)?;
     let result = (|| {
         ipc::mem_map(mem, scratch)?;
         // SAFETY: the page was just mapped writable at `scratch` and is
-        // ours alone; the path fits in it.
-        unsafe { core::ptr::copy_nonoverlapping(path.as_ptr(), scratch as *mut u8, path.len()) };
+        // ours alone; the text fits in it.
+        unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), scratch as *mut u8, text.len()) };
+        let _ = ipc::mem_unmap(scratch);
         let mut msg = Message::new(label);
-        msg.data[0] = path.len() as u64;
+        msg.data[0] = text.len() as u64;
+        msg.data[1..3].copy_from_slice(&more);
         msg.cap = mem as u64;
         call(shell, &mut msg)
     })();

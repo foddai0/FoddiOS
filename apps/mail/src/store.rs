@@ -1,4 +1,6 @@
-//! What the app keeps on the disk: only the accounts, in
+//! What the app keeps on the disk: the accounts, and which messages were
+//! told on the desktop (`notices`: numbers only, see
+//! `foddi_mail::notices`; the shell reads its first line). The accounts are in
 //! `FoddiOS/mail/accounts.conf`, one per line, fields separated by `|`:
 //!
 //! ```text
@@ -12,12 +14,14 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use foddi_mail::notices::Notices;
 use libfoddi::fs::Mount;
 use libfoddi::println;
 use libfoddi::syscall::ENOENT;
 
 const DIR: &str = "FoddiOS/mail";
 const CONF: &str = "FoddiOS/mail/accounts.conf";
+const NOTICES: &str = "FoddiOS/mail/notices";
 /// Where attachments are saved.
 const DOWNLOADS: &str = "Downloads";
 /// Where Calendar looks for an event that Mail hands over.
@@ -57,6 +61,7 @@ impl Account {
 pub struct Store {
     pub disk: Option<Mount>,
     pub accounts: Vec<Account>,
+    pub notices: Notices,
 }
 
 fn clean(s: &str) -> String {
@@ -84,8 +89,9 @@ fn folder(m: &mut Mount, path: &str) {
 
 impl Store {
     pub fn load(disk: Option<Mount>) -> Store {
-        let mut s = Store { disk, accounts: Vec::new() };
+        let mut s = Store { disk, accounts: Vec::new(), notices: Notices::default() };
         let Some(m) = s.disk.as_mut() else { return s };
+        s.notices = crate::notices::read(m, NOTICES);
         let text = match read(m, CONF, 1 << 20) {
             Err(ENOENT) => read(m, &alloc::format!("{CONF}.new"), 1 << 20),
             r => r,
@@ -127,6 +133,15 @@ impl Store {
             Err(e) => Err(e),
         });
         r.inspect_err(|e| println!("mail: settings not saved: error {e}")).is_ok()
+    }
+
+    pub fn save_notices(&mut self) -> bool {
+        let text = self.notices.write();
+        let Some(m) = self.disk.as_mut() else { return false };
+        folder(m, "FoddiOS");
+        folder(m, DIR);
+        let r = m.save(NOTICES, text.as_bytes());
+        r.inspect_err(|e| println!("mail: notifications not saved: error {e}")).is_ok()
     }
 
     /// Saves an attachment in Downloads under a name not taken yet, and

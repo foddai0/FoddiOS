@@ -10,10 +10,13 @@
 //! the user's spending limit stopped the system's AI work (the file
 //! `claude-d` writes then, ADR-0064), and shows the reminders of the
 //! Calendar app, which keeps those of the next year in a file so that they
-//! come while it is closed (`apps/calendar`).
+//! come while it is closed (`apps/calendar`). New mail is told by the Mail
+//! app, which the shell starts for that every few minutes when the user
+//! asked for it (`apps/mail`, ADR-0093).
 //!
 //! A new notification shows as a card (a toast) above the right end of the
-//! taskbar. A click on the card opens Settings (Calendar for a reminder); its × closes it. Every
+//! taskbar. A click on the card opens Settings (Calendar for a reminder,
+//! Mail for new mail); its × closes it. Every
 //! notification also goes into a list, newest first, that the bell among
 //! the system icons opens; the bell carries a dot while there are
 //! notifications the user has not seen. The list keeps the last
@@ -79,14 +82,64 @@ pub enum Kind {
     BudgetStopped(bool),
     /// Something in the calendar is about to start.
     Reminder(Reminder),
+    /// New mail came.
+    Mail(NewMail),
+}
+
+/// The beginning of a text that came from outside.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct Line {
+    bytes: [u8; 96],
+    len: u8,
+}
+
+impl Line {
+    /// At most `max` characters of `text`, then "…".
+    fn new(text: &str, max: usize) -> Line {
+        let mut l = Line { bytes: [0; 96], len: 0 };
+        for (i, c) in text.chars().filter(|c| !c.is_control()).enumerate() {
+            let c = if i == max { '…' } else { c };
+            let (from, n) = (l.len as usize, c.len_utf8());
+            if i > max || from + n > l.bytes.len() {
+                break;
+            }
+            c.encode_utf8(&mut l.bytes[from..]);
+            l.len += n as u8;
+        }
+        l
+    }
+
+    fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len as usize]).unwrap_or("")
+    }
+}
+
+/// Messages that came for an account.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct NewMail {
+    count: u32,
+    /// Who sent the newest one, and its subject.
+    from: Line,
+    subject: Line,
+    /// Mail's number for it.
+    mark: u64,
+}
+
+impl NewMail {
+    pub fn new(from: &str, subject: &str, count: u64, mark: u64) -> NewMail {
+        let count = count.clamp(1, 999) as u32;
+        // With several messages both go on one line.
+        let rest =
+            if count > 1 { 38usize.saturating_sub(from.chars().count().min(24) + 2) } else { 38 };
+        NewMail { count, from: Line::new(from, 24), subject: Line::new(subject, rest), mark }
+    }
 }
 
 /// An event of the calendar: when it starts and the beginning of its title.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Reminder {
     start: i64,
-    title: [u8; 64],
-    len: u8,
+    title: Line,
 }
 
 impl Reminder {
@@ -98,18 +151,7 @@ impl Reminder {
         let mut f = line.splitn(3, '\t');
         let at = f.next()?.parse().ok()?;
         let start = f.next()?.parse().ok()?;
-        let mut r = Reminder { start, title: [0; 64], len: 0 };
-        let text = f.next()?;
-        for (i, c) in text.chars().filter(|c| !c.is_control()).enumerate() {
-            let c = if i == Self::CHARS { '…' } else { c };
-            let (from, n) = (r.len as usize, c.len_utf8());
-            if i > Self::CHARS || from + n > r.title.len() {
-                break;
-            }
-            c.encode_utf8(&mut r.title[from..]);
-            r.len += n as u8;
-        }
-        Some((at, r))
+        Some((at, Reminder { start, title: Line::new(f.next()?, Self::CHARS) }))
     }
 
     /// "15:00 Title", with the day when it is not today, without the time
@@ -137,7 +179,7 @@ impl Reminder {
             put(&two(t.minute));
             put(b" ");
         }
-        put(&self.title[..self.len as usize]);
+        put(self.title.as_str().as_bytes());
         core::str::from_utf8(&buf[..len]).unwrap_or("")
     }
 }
@@ -186,7 +228,9 @@ impl Kind {
             | Kind::UpdateFailed
             | Kind::BackupFailed
             | Kind::BudgetStopped(_) => color::warning(),
-            Kind::UpdateReady(_) | Kind::Fixed(_) | Kind::Reminder(_) => color::primary(),
+            Kind::UpdateReady(_) | Kind::Fixed(_) | Kind::Reminder(_) | Kind::Mail(_) => {
+                color::primary()
+            }
         }
     }
 
@@ -198,6 +242,7 @@ impl Kind {
             | Kind::BudgetStopped(_) => icons::CIRCLE_ALERT,
             Kind::UpdateFailed | Kind::UpdateReady(_) => icons::REFRESH_CW,
             Kind::Reminder(_) => icons::CALENDAR,
+            Kind::Mail(_) => icons::MAIL,
             Kind::Fixed(f) if is_security(f) => icons::SHIELD_CHECK,
             Kind::Fixed(_) => icons::GAUGE,
         }
@@ -211,6 +256,7 @@ impl Kind {
             }
             Kind::Fixed(_) => tr(lang, "notice.fix.undo"),
             Kind::Reminder(_) => tr(lang, "notice.open_calendar"),
+            Kind::Mail(_) => tr(lang, "notice.open_mail"),
             _ => tr(lang, "notice.open_settings"),
         }
     }
@@ -260,6 +306,15 @@ impl Kind {
                 (tr(lang, "notice.backup.failed"), tr(lang, "notice.backup.failed.text"))
             }
             Kind::Reminder(r) => (r.text(buf), tr(lang, "notice.reminder.text")),
+            Kind::Mail(m) => {
+                let (from, subject) = (m.from.as_str(), m.subject.as_str());
+                if m.count == 1 {
+                    (join(&[from], buf), join(&[subject], buf2))
+                } else {
+                    let title = number(m.count as usize, &mut n);
+                    (tr_fmt(lang, "notice.mail", title, buf), join(&[from, ": ", subject], buf2))
+                }
+            }
             Kind::BudgetStopped(false) => {
                 (tr(lang, "notice.budget"), tr(lang, "notice.budget.day.text"))
             }
@@ -284,6 +339,8 @@ impl Kind {
             Kind::Fixed(_) => ("fixed by FoddiOS: ", fixed.as_ref().map_or("", logged), ""),
             Kind::BackupFailed => ("the last backup failed", "", ""),
             Kind::Reminder(_) => ("a calendar reminder", "", ""),
+            // Who wrote and what is private.
+            Kind::Mail(_) => ("new mail", "", ""),
             Kind::BudgetStopped(_) => ("AI budget used up", "", ""),
         };
         let mut len = 0;
@@ -312,6 +369,8 @@ pub enum Click {
     OpenSettings,
     /// Open the Calendar app.
     OpenCalendar,
+    /// Open Mail at the message with this number.
+    OpenMail(u64),
     /// Open Settings at the History of fixes (ADR-0061).
     OpenHistory,
 }
@@ -331,6 +390,10 @@ fn opens(kind: Kind) -> Click {
         Kind::Reminder(_) => {
             println!("shell: notification opens Calendar");
             Click::OpenCalendar
+        }
+        Kind::Mail(m) => {
+            println!("shell: notification opens Mail");
+            Click::OpenMail(m.mark)
         }
         _ => {
             println!("shell: notification opens Settings");
@@ -584,6 +647,21 @@ impl Center {
         }
         m.close(file);
         changed
+    }
+
+    /// Tells that mail came.
+    pub fn new_mail(&mut self, d: &Display, f: &Fonts, lang: Lang, m: NewMail) {
+        self.push(d, f, lang, Kind::Mail(m));
+    }
+
+    /// The user is looking at Mail: a card about it has nothing to add.
+    pub fn mail_seen(&mut self, d: &Display) -> bool {
+        let shown = matches!(self.showing, Some(Kind::Mail(_)));
+        if shown {
+            self.hide_toast(d);
+            self.unread = self.unread.saturating_sub(1);
+        }
+        shown
     }
 
     /// Reads whether the user's spending limit stopped the system's AI work
@@ -845,9 +923,13 @@ impl Center {
         let (mut buf, mut buf2) = ([0u8; 96], [0u8; 96]);
         let (title, text) = kind.text(lang, &mut buf, &mut buf2);
         let x = card.x + 54;
+        // Long names end at the card's edge.
+        let old = c.set_clip(Rect::new(x, card.y, CLOSE.x - 60, card.h));
         f.semibold16.draw(&mut c, x, card.y + 30, title, color::foreground());
+        c.set_clip(Rect::new(x, card.y, card.right() - 10 - x, card.h));
         f.regular14.draw(&mut c, x, card.y + 54, text, color::foreground());
         f.regular14.draw(&mut c, x, card.y + 76, kind.hint(lang), color::muted());
+        c.set_clip(old);
         let close = Rect::new(card.x + CLOSE.x, card.y + CLOSE.y, CLOSE.w, CLOSE.h);
         icon::draw(&mut c, icons::X, close.x + 6, close.y + 6, 16, color::muted());
         let _ = d.set_glass(&self.toast, (glass.x, glass.y, glass.w, glass.h), round);
@@ -904,8 +986,11 @@ impl Center {
             let (mut buf, mut buf2) = ([0u8; 96], [0u8; 96]);
             let (title, text) = e.kind.text(lang, &mut buf, &mut buf2);
             let x = r.x + 44;
+            let old = c.set_clip(Rect::new(x, r.y, r.right() - 60 - x, r.h));
             f.medium14.draw(&mut c, x, r.y + 24, title, color::foreground());
+            c.set_clip(Rect::new(x, r.y, r.right() - 6 - x, r.h));
             f.regular14.draw(&mut c, x, r.y + 46, text, color::muted());
+            c.set_clip(old);
             let t = time::local(libfoddi::syscall::time_zone(), e.at_ms);
             let mut hm = [b'0'; 5];
             hm[0] += (t.hour / 10) as u8;
@@ -920,6 +1005,18 @@ impl Center {
         let _ = d.set_glass(&self.list, (glass.x, glass.y, glass.w, glass.h), round);
         let _ = d.present_all(&self.list);
     }
+}
+
+/// Texts one after the other, as many whole characters as fit.
+fn join<'a>(parts: &[&str], out: &'a mut [u8; 96]) -> &'a str {
+    let mut len = 0;
+    for c in parts.iter().flat_map(|p| p.chars()) {
+        if len + c.len_utf8() > out.len() {
+            break;
+        }
+        len += c.encode_utf8(&mut out[len..]).len();
+    }
+    core::str::from_utf8(&out[..len]).unwrap_or("")
 }
 
 fn number(n: usize, out: &mut [u8; 4]) -> &str {

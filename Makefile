@@ -979,7 +979,8 @@ CALENDAR_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
 MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:1 app:mail until:mail:_ready wait:2 dump:build/screen-mail-empty-$$fw.ppm \
   move:-2000,-2000 move:860,508 press release wait:2 type:Anna_Serra tab type:anna@foddios.test wait:1 ret wait:2 \
-  type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:listed wait:2 \
+  type:$$mailpw tab type:foddios.test:8458 tab type:foddios.test:8587 wait:1 ret until:mail:_account_1_connected until:mail:_asking_about_notifications until:listed wait:2 dump:build/screen-mail-ask-$$fw.ppm \
+  move:-2000,-2000 move:745,506 press release until:mail:_notifications_on wait:1 \
   move:-2000,-2000 move:115,422 press release wait:2 type:anna.serra@foddios.test wait:1 ret wait:2 move:-2000,-2000 dump:build/screen-mail-connect-$$fw.ppm move:541,547 press release until:mail:_a_sign-in_code wait:1 \
   dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \
@@ -995,7 +996,10 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 delete until:mail:_message_shown wait:1 \
   move:-2000,-2000 move:131,109 press release wait:2 type:marco@foddios.test tab tab tab type:Pranzo tab type:Domani. wait:1 esc wait:2 ret until:mail:_draft_kept
 # The next start: both apps are still signed in (ADR-0096) and fetch at once.
-MAIL_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:2 app:mail until:connected until:connected until:listed wait:2 dump:build/screen-mail-again-$$fw.ppm
+# A message came while Mail was closed: the shell looks for it without
+# opening the app, and a click on the notification opens the message.
+MAIL_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until180:shell:_notification:_new_mail wait:2 dump:build/screen-mail-notice-$$fw.ppm \
+  move:-2000,-2000 move:1050,675 press release until:shell:_notification_opens_Mail until:mail:_opening_the_message_of_the_notification until:mail:_message_shown seen:mail:_account_2_connected wait:2 dump:build/screen-mail-again-$$fw.ppm
 CALENDAR_AGAIN = wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready wait:2 app:calendar until:calendar:_ready until:up_to_date until:up_to_date until:calendar_7_synced until:up_to_date wait:2 dump:build/screen-calendar-again-$$fw.ppm
 
 # The storage test (BIOS only) adds an empty 256 MiB disk and, as a user
@@ -1944,9 +1948,10 @@ test-boot-online: test-deps
 	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (0 accounts, 0 signed in, test servers)" "mail: account 1 connected, 7 folders" "mail: a sign-in code is shown" \
 	      "mail: account 2 connected, 6 folders" "mail: attachment saved, 228 bytes" "mail: a file is attached" "mail: message sent" \
 	      "mail: asking Claude for an event" "claude-d: usage chat claude-haiku-5-5" "mail: event handed to Calendar" "calendar: an event from Mail" \
-	      "calendar: event saved" "mail: account 1: 1 messages of 1 listed" "mail: draft kept" || exit 1; \
+	      "calendar: event saved" "mail: asking about notifications" "mail: notifications on" "mail: account 1: 1 messages of 1 listed" "mail: draft kept" || exit 1; \
 	  QEMU_IDLE_TIMEOUT=240 QEMU_SETTLE=5 QEMU_NET=1 QEMU_DISK=build/disk-mail-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(MAIL_AGAIN)" \
-	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: ready (2 accounts, 2 signed in, test servers)" "mail: account 1 connected" "mail: account 2 connected" || exit 1; \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "mail: account 1: 1 new" "mail: looked for new messages in 2 accounts" "shell: notification: new mail" \
+	      "mail: ready (2 accounts, 2 signed in, test servers)" "mail: account 1 connected" "mail: account 2 connected" "mail: opening the message of the notification" || exit 1; \
 	  tools/check-mail.sh build/disk-mail-$$fw.img build/mail-test-server.log "$$mailpw" || exit 1; \
 	  python3 tools/check-screen.py build/screen-mail-$$fw.ppm has=6383c6 || exit 1; \
 	done

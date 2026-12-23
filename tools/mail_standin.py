@@ -123,6 +123,10 @@ class Mailbox:
         # What goes wrong once: a message that is not given at first, and a
         # connection lost before a message is marked as read.
         self.refuse, self.hang_up = "Riunione di progetto", "Foto della gita"
+        # Comes at the first sign-in after a draft was kept: at the second
+        # start of the boot test, while the app is closed.
+        self.late = message("Giulia Cossu <giulia@foddios.test>", f"Anna Serra <{USER}>", "Cena di sabato",
+                            "Ciao Anna,\n\nci vediamo sabato alle otto?\n\nGiulia\n", 0)
         me = f"Anna Serra <{USER}>"
         old = [(message(f"Notiziario {i} <notizie@foddios.test>", me, f"Notiziario numero {i}",
                         f"Le notizie della settimana, numero {i}.\n", 24 * (40 - i)), ["\\Seen"]) for i in range(1, 31)]
@@ -250,6 +254,9 @@ class ImapHandler(Lines):
         if not password_is(user, password):
             return "NO [AUTHENTICATIONFAILED] no"
         self.user = user
+        if BOX.late and BOX.folder("Bozze").items:
+            BOX.folder("INBOX").add(BOX.late, [])
+            BOX.late = None
 
     def do_noop(self, words, extra):
         pass
