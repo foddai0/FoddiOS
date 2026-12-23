@@ -449,7 +449,8 @@ impl App<'_> {
             return Err(doc);
         }
         let host: Rc<RefCell<dyn PageHost>> = Rc::new(RefCell::new(ScriptHost));
-        let mut s = Scripts::new(doc, &base.to_text(), host);
+        let lang = if self.lang == Lang::Italian { "it-IT" } else { "en-US" };
+        let mut s = Scripts::new(doc, &base.to_text(), lang, host);
         let t0 = libfoddi::syscall::uptime_ms();
         let mut fetched = 0;
         let sources = s.sources();

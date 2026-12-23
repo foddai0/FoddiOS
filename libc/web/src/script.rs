@@ -77,6 +77,8 @@ struct Dom {
     timers: Vec<Timer>,
     next_timer: u32,
     url: String,
+    /// The user's language as a BCP 47 tag (`navigator.language`).
+    lang: String,
 }
 
 /// The scripting side of one page.
@@ -561,14 +563,20 @@ fn p_url(e: &mut Engine, _: &Value, _: &[Value]) -> Res {
     Ok(s(&u))
 }
 
+fn p_lang(e: &mut Engine, _: &Value, _: &[Value]) -> Res {
+    let l = dom(e).lang.clone();
+    Ok(s(&l))
+}
+
 fn p_dirty(e: &mut Engine, _: &Value, _: &[Value]) -> Res {
     dom(e).dirty = true;
     Ok(Value::Undefined)
 }
 
 impl Scripts {
-    /// Sets up scripting for a parsed page at `url`.
-    pub fn new(doc: Document, url: &str, host: Rc<RefCell<dyn PageHost>>) -> Scripts {
+    /// Sets up scripting for a parsed page at `url`; `lang` is the user's
+    /// language as a BCP 47 tag such as `en-US`.
+    pub fn new(doc: Document, url: &str, lang: &str, host: Rc<RefCell<dyn PageHost>>) -> Scripts {
         let seed = host.borrow_mut().now().to_bits() | 1;
         let mut e = Engine::new(Box::new(Bridge { host, seed }));
         e.host_data = Some(Box::new(Dom {
@@ -577,6 +585,7 @@ impl Scripts {
             timers: Vec::new(),
             next_timer: 0,
             url: String::from(url),
+            lang: String::from(lang),
         }));
         let d = e.new_object();
         let fns: [(&str, u32, NativeFn); 24] = [
@@ -609,6 +618,7 @@ impl Scripts {
             e.method(d, name, len, f);
         }
         e.method(d, "dirty", 0, p_dirty);
+        e.method(d, "lang", 0, p_lang);
         let g = e.global;
         e.put(g, "__dom", Value::Obj(d), WC);
         if let Err(err) = e.eval(PRELUDE) {
@@ -770,6 +780,7 @@ mod tests {
         let mut s = Scripts::new(
             html::parse(src),
             "https://example.org/dir/page.html?q=1#top",
+            "en-US",
             host.clone(),
         );
         for src in s.sources() {

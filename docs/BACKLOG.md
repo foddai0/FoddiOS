@@ -193,3 +193,7 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 
 ## Windows 32-bit thunks (from the legal review of day 22)
 - Name the public source of each 32-bit TEB/PEB offset and of the x86 `jmp_buf` order next to `mod teb`, `mod peb` and `NATIVE_CODE` in `userland/win/winrun/src/win32.rs` (some fields, such as `LastErrorValue` at 0x34 and `ProcessHeap` at 0x18, are not in Microsoft's structure documentation); say how the others were found (documented behaviour, never another implementation).
+
+## Browser JavaScript (from the legal review of D10)
+- Page console (D10): before logs are kept on disk or included in diagnoses or Claude reports, keep `browser: console` lines out of them, or log only their count and level unless a developer setting is on.
+- `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).

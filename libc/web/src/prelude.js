@@ -733,7 +733,7 @@
     cancelAnimationFrame(i) { if (frames[i - 1]) frames[i - 1] = null; },
     requestIdleCallback: f => addTimer(() => f({ didTimeout: false, timeRemaining: () => 10 }), 1, [], false),
     cancelIdleCallback: clearTimer,
-    navigator: { userAgent: 'Mozilla/5.0 (FoddiOS) foddi-web/0.1', language: 'it-IT', languages: ['it-IT', 'en'], platform: 'FoddiOS', onLine: true, cookieEnabled: false, hardwareConcurrency: 1, maxTouchPoints: 0, vendor: '' },
+    navigator: { userAgent: 'Mozilla/5.0 (FoddiOS) foddi-web/0.1', language: D.lang(), languages: [D.lang(), D.lang().slice(0, 2)], platform: 'FoddiOS', onLine: true, cookieEnabled: false, hardwareConcurrency: 1, maxTouchPoints: 0, vendor: '' },
     localStorage: store(), sessionStorage: store(),
     history: { length: 1, state: null, pushState(s) { this.state = s; }, replaceState(s) { this.state = s; }, back() {}, forward() {}, go() {} },
     screen: { width: 1024, height: 768, availWidth: 1024, availHeight: 768, colorDepth: 24 },
