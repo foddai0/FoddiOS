@@ -29,10 +29,13 @@ export FODDIOS_TEST_PASSWORD
 FRD_HEADLESS := build/host-target/release/frd-headless
 export FRD_HEADLESS
 
-HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js
+HOST_CRATES := libc/foddifs libc/winapps libc/accounts libc/math libc/calc libc/online libc/calendar libc/mail libc/gfx libc/locale libc/keymap libc/events libc/health libc/scan libc/lan libc/crypto libc/vault libc/tls libc/qr libc/json libc/claude libc/agents libc/pe libc/part libc/fatfmt libc/slots libc/update libc/web libc/image libc/http libc/smb libc/netfilter libc/ntp libc/oci libc/nvgpu libc/backup libc/talk libc/frd clients/core clients/headless clients/windows libc/games libc/llm libc/chatapi libc/sound libc/wifi libc/efiboot libc/ntfs libc/mcp libc/js libc/speech
 # Tiny random models and the reference answers for the local model engine
 # (ADR-0055), made by tools/llm/mktiny.py.
 LLM_FIXTURES := build/llm/tiny-llama-f32.gguf
+# Tiny speech-to-text models with random weights and their expected answers
+# (ADR-0109), made by tools/speech/mktiny.py.
+SPEECH_FIXTURES := build/speech/tiny-whisper-f32.gguf
 # Windows test programs for winrun: plain Win32 ones built with clang and
 # lld-link (no Windows SDK: the import libraries come from lists of names),
 # C and C++ ones built with MinGW-w64.
@@ -47,7 +50,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp
+.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp
 
 all: iso
 
@@ -74,6 +77,12 @@ $(LLM_FIXTURES): tools/llm/mktiny.py
 	python3 tools/llm/mktiny.py build/llm
 
 llm-fixtures: $(LLM_FIXTURES)
+
+$(SPEECH_FIXTURES): tools/speech/mktiny.py tools/llm/mktiny.py
+	mkdir -p build/speech
+	python3 tools/speech/mktiny.py build/speech
+
+speech-fixtures: $(SPEECH_FIXTURES)
 
 # RELEASE=1 builds the image people download (ADR-0050): init then starts
 # none of the boot checks, which write test files to the disk.
@@ -1041,7 +1050,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-backup-cloud
 	@echo "==> all boot tests passed"
 
-test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES)
+test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES) $(SPEECH_FIXTURES)
 
 # The remote desktop client without a window, which the server boot test
 # runs on the host (clients/headless).
@@ -1057,7 +1066,7 @@ remote-client:
 	@echo "==> build/foddios-remote.exe"
 
 # The host-side unit tests of the libc crates.
-test-host: $(LLM_FIXTURES)
+test-host: $(LLM_FIXTURES) $(SPEECH_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
 
 # The boot tests, with each firmware in TEST_FW (default: bios uefi).
@@ -1101,6 +1110,7 @@ test-boot-desktop: test-deps
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
+	  mcopy -i build/disk-$$fw.img build/speech/*.gguf build/speech/*.expect build/speech/sound.f32 ::/FoddiOS/llm-test/; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/models; \
 	  mcopy -i build/disk-$$fw.img build/llm/tiny-qwen2-k.gguf build/llm/tiny-llama-mixed.gguf ::/FoddiOS/models/; \
 	  printf '%s\n' $(CONTAINER_TEST_IMAGES) | mcopy -i build/disk-$$fw.img - ::/FoddiOS/containers-test; \
@@ -1112,6 +1122,7 @@ test-boot-desktop: test-deps
 	      $(CONTAINER_TEST_LINES) \
 	      "llm-check: tiny-llama-f32: 8 texts and 12 answer tokens as the reference" "llm-check: tiny-llama-mixed: 8 texts and 12 answer tokens as the reference" \
 	      "llm-check: tiny-qwen2-k: 8 texts and 12 answer tokens as the reference" "llmd: ready, models in FoddiOS/models" \
+	      "llm-check: tiny-whisper-f32: transcribed as the reference" "llm-check: tiny-whisper-mixed: transcribed as the reference" \
 	      "llm-check: llmd lists 2 models: " "llmd: loaded tiny-qwen2-k.gguf: 1 layers, 256 wide, 416 tokens, context 128, ChatMl chat" \
 	      "llm-check: llmd answered as the reference" "llm-check: llmd reused " \
 	      "llmd: downloading tiny-llama-f32.gguf (" "llm-check: download broke off at " "llmd: resuming tiny-llama-f32.gguf at " \

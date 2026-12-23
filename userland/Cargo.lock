@@ -405,6 +405,13 @@ name = "foddi-sound"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-speech"
+version = "0.1.0"
+dependencies = [
+ "foddi-llm",
+]
+
+[[package]]
 name = "foddi-tls"
 version = "0.1.0"
 dependencies = [
@@ -795,6 +802,7 @@ dependencies = [
  "foddi-llm",
  "foddi-math",
  "foddi-smb",
+ "foddi-speech",
  "foddi-tls",
  "foddi-wifi",
  "libfoddi",

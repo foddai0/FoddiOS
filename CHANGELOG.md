@@ -17,6 +17,11 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Speech to text engine, first step of the voice assistant (ADR-0109):
+  `libc/speech` turns 16 kHz sound into a log-mel spectrogram and runs a
+  Whisper-type encoder-decoder on the CPU with greedy decoding, written
+  from the paper; the host tests check it against an independent Python
+  reference on tiny random models (`tools/speech/mktiny.py`).
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and
