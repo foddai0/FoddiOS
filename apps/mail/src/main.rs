@@ -646,6 +646,14 @@ impl App {
         }
     }
 
+    /// Whether the message shown may go to Claude. Not one that came through
+    /// Microsoft Graph, until it is clear that Microsoft's terms allow
+    /// passing it on (docs/BACKLOG.md, A10).
+    pub fn may_ask_claude(&self) -> bool {
+        let account = self.open.as_ref().and_then(|o| self.store.account(o.item.account));
+        account.is_some_and(|a| a.kind != Kind::Microsoft)
+    }
+
     fn ask_claude(&mut self) {
         let Some(o) = &self.open else { return };
         let Some(m) = &o.message else { return };
@@ -1517,7 +1525,9 @@ impl App {
             }
             Target::Unread if ready => self.mark(Mark::Seen(false)),
             Target::Attachment(n) => self.save_attachment(n),
-            Target::ToEvent if ready => self.dialog(Dialog::AskClaude { busy: false }),
+            Target::ToEvent if ready && self.may_ask_claude() => {
+                self.dialog(Dialog::AskClaude { busy: false })
+            }
             Target::Invitation if ready => self.invitation(),
             Target::From => {
                 // The next account.
