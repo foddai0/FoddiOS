@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Security
+- Programs without system control get a coarse performance record (SEC7,
+  ADR-0072): no APERF/MPERF, temperatures in whole degrees and times in
+  whole milliseconds, since fine-grained values can be used as side
+  channels. The event counters stay exact, so this narrows the leak but
+  does not close it. The Task Manager still gets the exact values.
 - An AI agent that has read a file, a web page, the system's events or what
   other devices say now asks before every change, even with full control on,
   and the question names the file or the page (ADR-0100). Hidden
@@ -676,11 +681,6 @@ Settings. Experimental: try it in a virtual machine.
   Security > Security log.
 
 ### Changed
-- Programs without system control get a coarse performance record (SEC7,
-  ADR-0072): no APERF/MPERF, temperatures in whole degrees and times in
-  whole milliseconds, since fine-grained values can be used as side
-  channels. The event counters stay exact, so this narrows the leak but
-  does not close it. The Task Manager still gets the exact values.
 - Buttons and segmented controls drawn by the shared toolkit
   (`ui::button`, `ui::segmented`) are pills (ADR-0080, step 2).
 - Settings has a layout of its own (ADR-0080): the menu and the window
