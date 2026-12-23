@@ -1,0 +1,13 @@
+[package]
+name = "mcpd"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS's tools for other AI programs of this computer (Model Context Protocol on 127.0.0.1)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-http = { path = "../../../libc/http" }
+foddi-json = { path = "../../../libc/json" }
+foddi-chatapi = { path = "../../../libc/chatapi" }
+foddi-mcp = { path = "../../../libc/mcp" }

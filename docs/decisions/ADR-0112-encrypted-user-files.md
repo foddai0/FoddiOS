@@ -54,12 +54,16 @@ password is known only after the shell runs, while many services read
 - Turning it off changes every encrypted file of the volume back.
 
 ## What this does not protect
-Settings says the first, second and fourth points in short.
+Settings says the first four points in short, and that other systems can
+damage the files.
 
 - **Names, folders, sizes and dates** can be read, and so can everything
-  outside `Users/`: the profile, logs, calendar and mail data in `FoddiOS/`,
-  installed programs, virtual machines, folders the user makes elsewhere on
-  the disk and the other volumes. A copy of a file placed there is not
+  outside `Users/`: the profile, logs, the calendar and mail data in
+  `FoddiOS/` (their passwords, tokens and private addresses are sealed
+  apart, ADR-0096), `Downloads` with the attachments Mail saves,
+  `Calendars` with exported calendars, `Restored backups`, installed
+  programs, virtual machines, folders the user makes elsewhere on the disk
+  and the other volumes. A copy of a file placed there is not
   encrypted; one that is moved there stays encrypted.
 - **Traces.** Files deleted before, blocks that a flash disk keeps aside and
   clusters left by a power cut can still hold old contents.

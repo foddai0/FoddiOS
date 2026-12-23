@@ -48,6 +48,8 @@ members = [
     "servers/backupd",
     "servers/vmmd",
     "servers/llmapi",
+    "servers/mcpd",
+    "servers/consentd",
     "servers/llmd",
     "servers/containersd",
     "apps/claude",

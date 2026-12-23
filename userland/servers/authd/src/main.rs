@@ -369,6 +369,10 @@ impl Authd {
         if name.0.is_empty() {
             return Err(EINVAL);
         }
+        // Without a disk nothing lasts, and the app has to say so.
+        if self.vault.files.mount.statfs().is_err() {
+            return Err(ENODEV);
+        }
         let app = badge & !BADGE_APP;
         let mut device = self.vault.key().map_err(errno)?;
         let key = Secret(app_key(&device, app).to_vec());

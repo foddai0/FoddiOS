@@ -326,6 +326,10 @@ fn main() -> i32 {
     let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
     let containersd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
+    // The container host's port on netd's switch: machine 30, which vmmd
+    // never uses (its machines start at 32).
+    let containersd_vm =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 0x100 + 30).expect("init: mint");
     let llmd_claude = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     // claude-d reads the state of the backups (and may do nothing else).
     let backupd_claude =
@@ -379,6 +383,21 @@ fn main() -> i32 {
             .expect("init: mint");
     let optimd_claude =
         ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
+    // Other AI programs (ADR-0101): mcpd hands their requests to claude-d;
+    // consentd puts claude-d's questions about them on the desktop.
+    let mcpd_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 59).expect("init: mint");
+    let mcpd_claude =
+        ipc::cap_mint(claude_ep, rights::SEND | rights::GRANT, libfoddi::claude::BADGE_MCP)
+            .expect("init: mint");
+    let mcp_check_net =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 60).expect("init: mint");
+    let consentd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let consent_asker =
+        ipc::cap_mint(consentd_ep, rights::SEND | rights::GRANT, libfoddi::consent::BADGE_ASKER)
+            .expect("init: mint");
+    let consent_shell =
+        ipc::cap_mint(consentd_ep, rights::SEND | rights::GRANT, libfoddi::consent::BADGE_SHELL)
+            .expect("init: mint");
     // The shell's endpoint for Claude's app and window tools: the shell
     // receives on it, claude-d calls it.
     let shell_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -694,6 +713,7 @@ fn main() -> i32 {
                 Grant::only(backupd_claude, rights::SEND),
                 Grant::only(llmd_claude, rights::SEND),
                 Grant::only(authd_claude, rights::SEND),
+                Grant::only(consent_asker, rights::SEND),
             ],
             [0; 4],
             false,
@@ -806,13 +826,26 @@ fn main() -> i32 {
         // Their API for programs of this computer, off until the user
         // turns it on.
         Service::new("llmapi", &[Grant::all(llmapi_net), Grant::all(llmapi_llmd)], [0; 4], true),
-        // Containers (ADR-0056): the image store and image pulls.
+        // The tools of the system for other AI programs of this computer,
+        // off until the user turns them on (ADR-0101).
+        Service::new(
+            "mcpd",
+            &[Grant::all(mcpd_net), Grant::only(mcpd_claude, rights::SEND)],
+            [0; 4],
+            true,
+        ),
+        Service::new("consentd", &[Grant::only(consentd_ep, rights::RECV)], [0; 4], true),
+        // Containers (ADR-0056): the image store, image pulls, and the
+        // container host it runs as a virtual machine (one vmm).
         Service::new(
             "containersd",
             &[
-                Grant::only(vfs_ep, rights::SEND),
+                // Passed on to the container host's monitor.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
                 Grant::only(containersd_ep, rights::RECV),
                 Grant::all(containersd_net),
+                Grant::all(HYPERVISOR),
+                Grant::all(containersd_vm),
             ],
             [0; 4],
             true,
@@ -873,6 +906,11 @@ fn main() -> i32 {
                 // Both passed on to Mail.
                 Grant::all(claude_mail),
                 Grant::all(shell_mail),
+                // Questions about other AI programs; passed on to nobody.
+                Grant::only(consent_shell, rights::SEND),
+                // Containers, unbadged: the shell mints a badge for each
+                // Terminal (ADR-0056).
+                Grant::only(containersd_ep, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,
@@ -934,6 +972,14 @@ fn main() -> i32 {
         Service::new(
             "llm-check",
             &[Grant::only(vfs_ep, rights::SEND), Grant::all(llmd_check), Grant::all(llm_check_net)],
+            [0; 4],
+            false,
+        ),
+        // Acts as another AI program (ADR-0101), when the disk has its
+        // token (only tests put it there).
+        Service::new(
+            "mcp-check",
+            &[Grant::only(vfs_ep, rights::SEND), Grant::all(mcp_check_net)],
             [0; 4],
             false,
         ),
@@ -1444,7 +1490,13 @@ fn main() -> i32 {
         if RELEASE
             && matches!(
                 s.name,
-                "fs-check" | "disk-check" | "sys-check" | "winrun" | "net-check" | "llm-check"
+                "fs-check"
+                    | "disk-check"
+                    | "sys-check"
+                    | "winrun"
+                    | "net-check"
+                    | "llm-check"
+                    | "mcp-check"
             )
         {
             continue;

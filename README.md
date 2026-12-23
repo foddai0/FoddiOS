@@ -150,22 +150,25 @@ network. Claude gets it as a message batch, which Anthropic keeps for up to 29
 days unless it is deleted: FoddiOS deletes it after reading the answer and
 tries again if that fails, but it cannot if you disconnect Claude first.
 FoddiOS does not send your name or settings anywhere by itself. Your name is
-also the name of your folder in `Users`, so the assistant you chose for the chat
-(Claude or another AI service) sees it when it lists or opens files there, and
-backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services are encrypted with it on the disk. The backup passphrase and the passwords, keys and sign-in tokens
-of backup destinations, cloud accounts included, are encrypted the same way.
-Your files are not, unless you turn that on in Settings > Accounts for the
-files in your folder. Their names, sizes and dates stay readable, and so does
-everything outside `Users`, such as the calendar and the logs. From the
-sign-in until the next restart, every program, AI agents and network shares
-included, can open them, also while the screen is locked. If you lose both the
-password and the recovery code, these files are lost, so keep a backup. Older
-FoddiOS versions and other systems cannot open them and can damage them. With
-a password,
-after a restart scheduled backups, and the AI work FoddiOS does in the
-background, wait until you have signed in. Without a
-password, whoever has the disk can read all of these too and open your backups.
+also the name of your folder in `Users`, so the assistant you chose for the
+chat (Claude or another AI service) sees it when it lists or opens files
+there, and backups include it, encrypted. If you set a password, the keys of
+Claude and other AI services, the sign-ins of Calendar and Mail, the backup
+passphrase and the passwords, keys and sign-in tokens of backup destinations,
+cloud accounts included, are encrypted with it on the disk. After a restart
+scheduled backups, and the AI work FoddiOS does in the background, then wait
+until you have signed in. Without a password, whoever has the disk can read
+all of these and open your backups.
+The password alone does not encrypt your files. You can turn that on in
+Settings > Accounts for the files in your folder in `Users`; it is off by
+default. The names, sizes and dates of these files stay readable, and so do
+the files outside `Users`, such as `Downloads`, calendar events, the names and
+addresses of your mail accounts and the logs. From the sign-in until the next
+restart, every program, AI agents and network shares included, can open the
+encrypted files, also while the screen is locked. If you lose both the
+password and the recovery code, the encrypted files are lost, so keep a
+backup. If you remove the password, whoever has the disk can open them. Older
+FoddiOS versions and other systems cannot open them and can damage them.
 FoddiOS keeps a local record of how many tokens each AI feature used
 (Mail's questions count as chat) and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
@@ -211,9 +214,18 @@ delete and your internet address, under its own privacy policy
 [Apple](https://www.apple.com/legal/privacy/en-ww/)). The site of a published
 calendar (for example Google's) gets the calendar's address and your internet
 address. FoddiOS sends your calendars to nobody else, except inside your own
-encrypted backups if you set them up. The copies on your disk are not
-encrypted; passwords, sign-in tokens and the private addresses of published
-calendars are not written to it. Disconnecting a Microsoft account here does
+encrypted backups if you set them up. A calendar you export (to `Calendars`)
+and an attachment you save (to `Downloads`) are ordinary files: the assistant
+can read them when it works for you, and so can another AI program if you
+allow it that folder. Through FoddiOS's tools neither can open your mailboxes
+or the calendars kept in the `FoddiOS` folder. None of these copies on your
+disk is encrypted, even when you encrypt the files in your folder:
+`Calendars`, `Downloads` and the `FoddiOS` folder are outside it. Passwords,
+sign-in tokens and the private addresses of published calendars are kept there
+encrypted, so that you stay signed in, until you remove the account in the
+app. If you have not set a FoddiOS password, the
+key that opens them is on the same disk: whoever takes the disk, or a
+program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
 [account.live.com](https://account.live.com/consent/Manage) or, for a work
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
@@ -231,7 +243,7 @@ FoddiOS loads nothing from the internet that a message points to and answers
 no read receipts. Messages are not written to your disk, except the
 attachments you save and the events you make out of a message, which Calendar
 keeps there. Your accounts' names, addresses and servers are kept on the disk,
-not encrypted; passwords and sign-in tokens are not written to it. If you
+not encrypted; passwords and sign-in tokens are kept as Calendar's are. If you
 choose "Ask Claude" to make an event out of a message, and only then, the
 subject, the date and the text of that one message (up to its first 6,000
 bytes) are sent to Anthropic, a US company, also when you chose another agent
@@ -256,6 +268,21 @@ taskbar shows a red microphone while anything records, and Settings > System >
 Sound takes the permission back or turns the microphone off for every program.
 FoddiOS itself does not send recordings anywhere, but a program you allow can
 also use the network, and what it does with a recording is up to that program.
+
+You can let other AI programs on this computer use FoddiOS's tools through the
+Model Context Protocol (Settings > AI agents > Other AI programs, off by
+default, at 127.0.0.1:11436, which cannot be reached from the network). Each
+program needs its own access key and gets only what you allow: the state of the
+computer and of your network's devices, the files in the folders you choose,
+the titles of the open windows. These limits hold for what it asks FoddiOS
+through this protocol: a program that runs on this computer can also open files
+by itself, like any other program, so install only programs you trust. If those folders are in `Users`, it also sees
+your name, which is the name of your folder there. FoddiOS does not know who
+makes such a program or where it sends what it receives; many send it to a service on the internet, under their own terms.
+Every change waits for your answer, and before you sign in or while the screen
+is locked these tools neither read nor change anything. The actions they run or ask you to allow, and
+their attempts to leave those folders, are recorded in
+`FoddiOS/claude-activity.log`.
 
 ## Security
 
@@ -302,6 +329,9 @@ Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; 
 endorsed by them and uses them only to name the services it can connect to.
 Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
 LLC. OneDrive is a trademark of the Microsoft group of companies.
+Model Context Protocol (MCP) is a project of LF Projects, LLC; FoddiOS
+implements its public specification and is not affiliated with, endorsed or
+certified by it.
 
 Outlook and Microsoft 365 are trademarks of the Microsoft group of companies.
 Apple and iCloud are trademarks of Apple Inc. Google Calendar and Gmail are

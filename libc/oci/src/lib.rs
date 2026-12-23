@@ -66,6 +66,9 @@ pub enum Error {
     BadLink,
     /// More entries or bytes than the caller allows.
     TooLarge,
+    /// The tree a layer is applied to could not be changed (a full disk,
+    /// a failed system call).
+    Write,
 }
 
 #[cfg(test)]

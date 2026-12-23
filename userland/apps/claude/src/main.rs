@@ -22,6 +22,7 @@ mod text;
 
 use core::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
+use foddi_agents::origin;
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect};
@@ -194,10 +195,18 @@ struct App<'f> {
     scroll: i32,
     qr: Option<QrCode>,
     /// The question of a pending confirmation, and the user's answer.
-    confirm: Option<Text<600>>,
+    confirm: Option<Question>,
     decision: Option<bool>,
     /// The assistant's panel, when this is it and not a window.
     panel: Option<panel::Panel>,
+}
+
+/// A change that waits for the user.
+struct Question {
+    /// What the agent wants to do.
+    action: Text<600>,
+    /// The outside text it read before (ADR-0100); empty: none.
+    origin: Text<600>,
 }
 
 /// `template` with its first `{}` replaced by `a` and the second by `b`.
@@ -293,13 +302,22 @@ mod chat_layout {
     const QUESTION_LINE: i32 = 19;
 
     /// Sets [`bottom_h`] for what is shown now.
-    pub fn measure(f: &Fonts, lang: Lang, question: Option<&str>) {
+    pub fn measure(f: &Fonts, lang: Lang, question: Option<&Question>) {
         let h = question.map_or(BOTTOM_H, |q| {
-            let lines = f.medium14.line_count(q, question_place(f, lang).w);
+            let w = question_place(f, lang).w;
+            let mut lines = 0;
+            f.medium14.wrap(q.action.as_str(), w, |_| lines += 1);
+            f.regular14.wrap(q.origin.as_str(), w, |_| lines += 1);
             let buttons = if in_panel() { size::CONTROL_HEIGHT + 12 } else { 0 };
             (lines * QUESTION_LINE + 36 + buttons).max(BOTTOM_H)
         });
         BOTTOM.store(h, Ordering::Relaxed);
+    }
+
+    /// Whether the whole question is in sight: one that is not cannot be
+    /// allowed.
+    pub fn question_fits() -> bool {
+        bottom_h() <= win_h() - TOP_H
     }
 
     /// Where the question goes: above the buttons in the panel, beside
@@ -312,11 +330,22 @@ mod chat_layout {
         };
         Rect::new(x, win_h() - bottom_h() + 18, w, bottom_h() - 36)
     }
-    pub fn draw_question(c: &mut Canvas, f: &Fonts, lang: Lang, q: &str) {
+
+    /// Draws what the agent wants to do, then the outside text it read
+    /// before (ADR-0100). Names are shown letter by letter, without the
+    /// marks an answer may carry.
+    pub fn draw_question(c: &mut Canvas, f: &Fonts, lang: Lang, q: &Question) {
         let r = question_place(f, lang);
         let ink = color::foreground();
-        f.medium14.draw_wrapped(c, r.x, r.y + 14, r.w, QUESTION_LINE, q, ink);
+        let mut y = r.y + 14;
+        for (font, text) in [(&f.medium14, &q.action), (&f.regular14, &q.origin)] {
+            font.wrap(text.as_str(), r.w, |line| {
+                font.draw(c, r.x, y, line, ink);
+                y += QUESTION_LINE;
+            });
+        }
     }
+
     /// The widest column of text in the panel.
     const COLUMN_W: i32 = 760;
 
@@ -437,7 +466,9 @@ impl<'f> App<'f> {
                 .or_else(|| hit(connect_layout::button(self.f, self.lang), Target::Connect)),
             Screen::Chat if self.confirm.is_some() => {
                 let (allow, deny) = chat_layout::confirm_buttons(self.f, self.lang);
-                hit(allow, Target::Allow).or_else(|| hit(deny, Target::Deny))
+                hit(allow, Target::Allow)
+                    .filter(|_| chat_layout::question_fits())
+                    .or_else(|| hit(deny, Target::Deny))
             }
             Screen::Chat => {
                 let (new, disconnect) =
@@ -638,13 +669,17 @@ impl<'f> App<'f> {
                     self.busy = Busy::Thinking;
                     false
                 }
-                Ok(Piece::Confirm(code, a, b)) => {
-                    let key = if code == ACTION_OVERWRITE {
-                        "claude.confirm.overwrite"
+                Ok(Piece::Confirm(code, a, b, origins)) => {
+                    let a = if code == ACTION_OPEN_APP { app_title(self.lang, a) } else { a };
+                    let mut read = Text::<400>::new();
+                    let _ = origin::describe(origins, |key| tr(self.lang, key), &mut read);
+                    let origin = if read.as_str().is_empty() {
+                        Text::new()
                     } else {
-                        "claude.confirm.delete"
+                        fill(tr(self.lang, "claude.confirm.origin"), read.as_str(), "")
                     };
-                    self.confirm = Some(fill(tr_key(self.lang, key), a, b));
+                    let action = fill(tr(self.lang, confirm_key(code)), a, b);
+                    self.confirm = Some(Question { action, origin });
                     self.decision = None;
                     self.hover = None;
                     println!("claude: asking to confirm {a}");
@@ -993,7 +1028,7 @@ fn draw_connect(c: &mut Canvas, f: &Fonts, app: &App) {
 fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
     use chat_layout::*;
     let lang = app.lang;
-    measure(f, lang, app.confirm.as_ref().map(|q| q.as_str()));
+    measure(f, lang, app.confirm.as_ref());
 
     // Messages, bottom-aligned, scrolled.
     let old = c.set_clip(list());
@@ -1068,11 +1103,24 @@ fn draw_chat(c: &mut Canvas, f: &Fonts, app: &App) {
             c.fill_rect(r, color::surface());
         }
         let (allow, deny) = confirm_buttons(f, lang);
-        draw_question(c, f, lang, q.as_str());
+        let fits = question_fits();
+        if fits {
+            draw_question(c, f, lang, q);
+        } else {
+            let r = question_place(f, lang);
+            let (y, text) = (win_h() - 100, tr(lang, "consent.too_long"));
+            f.medium14.draw_wrapped(c, r.x, y, r.w, 19, text, color::foreground());
+        }
+        // After outside text the careful answer is the highlighted one.
+        let (no, yes) = if !q.origin.as_str().is_empty() {
+            (ButtonKind::Primary, ButtonKind::Secondary)
+        } else {
+            (ButtonKind::Secondary, ButtonKind::Primary)
+        };
         let s = app.state(Target::Deny, true);
-        ui::button(c, &f.medium14, deny, tr(lang, "claude.confirm.deny"), ButtonKind::Secondary, s);
-        let s = app.state(Target::Allow, true);
-        ui::button(c, &f.medium14, allow, tr(lang, "claude.confirm.allow"), ButtonKind::Primary, s);
+        ui::button(c, &f.medium14, deny, tr(lang, "claude.confirm.deny"), no, s);
+        let s = app.state(Target::Allow, fits);
+        ui::button(c, &f.medium14, allow, tr(lang, "claude.confirm.allow"), yes, s);
         return;
     }
     if app.panel.is_some() {

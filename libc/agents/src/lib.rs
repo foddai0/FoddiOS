@@ -8,6 +8,8 @@
 //! - [`budget`]: daily and monthly caps for the system's own work;
 //! - [`route`]: providers and the tasks assigned to them
 //!   (`FoddiOS/agents.conf`);
+//! - [`origin`]: the outside text an agent read, which decides when an
+//!   action needs the user (ADR-0100);
 //! - [`seen`]: remembers what was already asked, so the same question is
 //!   not paid for twice.
 //!
@@ -18,6 +20,7 @@
 
 pub mod budget;
 pub mod keys;
+pub mod origin;
 pub mod pricing;
 pub mod route;
 pub mod seen;

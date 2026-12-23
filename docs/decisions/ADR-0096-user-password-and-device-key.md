@@ -42,7 +42,8 @@ hidden behind having one.
 
 ### Apps' secrets
 Apps and services that sign in somewhere can keep their passwords and tokens
-with `authd` too (mail and calendar later; Wi-Fi does not use it yet, see
+with `authd` too (Calendar and Mail do, ADR-0092 and
+ADR-0093; Wi-Fi does not use it yet, see
 ADR-0097): `FoddiOS/secrets/<app>.bin`, sealed
 under a key derived from the device key and the app. The badge of the
 capability says which app is asking, so an app reaches its own secrets and
@@ -55,7 +56,8 @@ no others.
 - The **display server enforces it** (`SCREEN_LOCK`): only the lock's
   surface is shown, every other screen is black, and no other program gets
   keys or the pointer. If the shell ends, the screens stay locked.
-- While the screen is locked, Claude cannot open or list windows.
+- While the screen is locked, Claude cannot open or list windows, and other
+  AI programs can use no tool at all (ADR-0101).
 - After five wrong passwords there is a pause of 30 seconds, which doubles
   up to five minutes. The count starts again when the machine restarts;
   against somebody with the disk Argon2id is what counts, not the pause.
@@ -79,9 +81,13 @@ the arrangement of the screens in `FoddiOS/screens`; the shell puts it back
 at the start, and when screens of the same number and sizes come back.
 
 ## What this does not protect
-The interface says the first point before the password is set; the rest is
-documented here.
+The interface says before the password is set that files are not encrypted by
+it; the rest is documented here.
 
+- **Programs that can read the whole disk.** `authd` keeps apps apart by
+  their capability, but the file system does not guard `FoddiOS/` from a
+  native program that was given the disk. Without a password such a program
+  can read the device key, and with it every app's secrets.
 - **Files are not encrypted by the password alone.** Whoever holds the disk
   can read documents, the profile and the logs. The files in the user's
   folder can be encrypted since ADR-0112, when the user turns that on.
@@ -96,10 +102,11 @@ documented here.
   leaves the user's hands.
 - **Somebody who can change the disk** can delete `user-keys`: FoddiOS then
   starts without a password. The secrets stay closed, since their key is
-  gone with the file and its copy (ADR-0112). The same happens when both
-  are damaged beyond
-  reading: an unreadable file is not a reason to lock the user out of files
-  that are readable on the disk anyway.
+  gone with the file and its copy (ADR-0112). The same happens when both are
+  damaged beyond reading: an unreadable file is not a reason to lock the
+  user out of files that are readable on the disk anyway. Files encrypted
+  under ADR-0112 are the exception: without both copies nobody can open
+  them, and only a backup brings them back.
 - **Backups made before this version** can contain the device key and the
   sealed keys. After setting a password, replace the API keys at the
   provider or delete those backups. From this version a backup of the

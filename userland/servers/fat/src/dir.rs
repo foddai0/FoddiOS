@@ -700,20 +700,43 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
         node.cluster = vol.alloc(None)?;
         update_entry(vol, node)?;
     }
+    // Clusters needed for the bytes still to write, from a cluster's start.
+    let clusters = |bytes: usize| bytes.div_ceil(csize);
     let mut c = node.cluster;
     for _ in 0..offset / csize as u64 {
         c = match vol.next(c)? {
             Some(n) => n,
-            None => vol.alloc(Some(c))?,
+            None => vol.extend(c, clusters(data.len()))?,
         };
     }
     let mut done = 0;
     let mut within = (offset % csize as u64) as usize;
     loop {
-        let n = (csize - within).min(data.len() - done);
-        if within == 0 && n == csize && !node.encrypted {
-            vol.write_cluster(c, &data[done..done + n])?;
+        let left = data.len() - done;
+        // The cluster after `c`, when the run below already looked it up.
+        let mut after = None;
+        if within == 0 && left >= csize {
+            // Whole clusters that follow each other on the disk are written
+            // with one request.
+            let most = (left / csize).min(vol.max_run());
+            let (mut count, mut last) = (1, c);
+            while clusters(left) > count {
+                let next = match vol.next(last)? {
+                    Some(next) => next,
+                    None => vol.extend(last, clusters(left) - count)?,
+                };
+                if count == most || next != last + 1 {
+                    after = Some(next);
+                    break;
+                }
+                last = next;
+                count += 1;
+            }
+            let n = count * csize;
+            vol.write_run(c, &data[done..done + n], node.encrypted)?;
+            done += n;
         } else {
+            let n = (csize - within).min(left);
             let buf = cluster_buf();
             if n < csize {
                 vol.read_cluster(c, buf)?;
@@ -726,15 +749,18 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
                 vol.crypt(c, &mut buf[..csize], true)?;
             }
             vol.write_cluster(c, &buf[..csize])?;
+            done += n;
+            within = 0;
         }
-        done += n;
-        within = 0;
         if done == data.len() {
             break;
         }
-        c = match vol.next(c)? {
+        c = match after {
             Some(next) => next,
-            None => vol.alloc(Some(c))?,
+            None => match vol.next(c)? {
+                Some(next) => next,
+                None => vol.extend(c, clusters(data.len() - done))?,
+            },
         };
     }
     node.size = node.size.max((offset + done as u64) as u32);
