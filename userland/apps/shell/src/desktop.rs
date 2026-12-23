@@ -230,7 +230,9 @@ impl BarGeom {
             let len = (FLOAT_PAD + centre + FLOAT_SPLIT + tray + FLOAT_PAD).min(along);
             (len, (along - len) / 2, FLOAT_PAD, len - FLOAT_PAD)
         } else {
-            (along, 0, (along - centre) / 2, along - 8)
+            // In the middle, or as far before it as the tray needs.
+            let end = along - 8;
+            (along, 0, ((along - centre) / 2).min(end - tray - centre).max(0), end)
         };
         let margin = if cfg.floating { Taskbar::FLOAT_MARGIN } else { 0 };
         // The surface: along the edge it is the bar (a floating one with

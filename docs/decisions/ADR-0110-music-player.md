@@ -44,8 +44,8 @@ streaming services are for later.
   AI programs (ADR-0101) do not get these tools.
 - **The look.** Next to a floating horizontal taskbar the player is a glass
   of its own, as tall as the bar, at most 212 px wide and only the cover
-  when there is less room. With a docked or vertical bar it is a button
-  among the system icons. It shows only when there is a sound card and at
+  when there is less room. With a docked, vertical or thin bar (the one at
+  the top) it is a button among the system icons. It shows only when there is a sound card and at
   least one song. Songs without a cover get one drawn from their album's
   name: a disc and waves in one of eight pairs of colours.
 
