@@ -404,6 +404,9 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- Two backups made in the same second, or around a small clock correction,
+  keep their order. Before, the newer one could be listed as the older, and
+  a plan that keeps only the last backups could delete it.
 - When the assistant brought a window to the front that was already in front,
   the desktop hid it instead.
 - The Start menu fits the screen again: with Mail and Calendar in it, its top
