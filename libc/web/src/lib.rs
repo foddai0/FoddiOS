@@ -28,6 +28,7 @@ extern crate alloc;
 pub mod cookie;
 pub mod css;
 pub mod entity;
+pub mod fetch;
 pub mod form;
 pub mod html;
 pub mod layout;

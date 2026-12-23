@@ -96,8 +96,15 @@ release moves it under its version when `develop` is merged into `main`.
 - JavaScript in the built-in browser (D10, ADR-0103), first part: our own
   JavaScript engine (no JIT, with time and memory limits) runs the page's
   scripts, which can build and change the page, react to clicks on links
-  and buttons, and use timers. Many sites still need more (modules, network
-  requests from scripts, full CSS selectors).
+  and buttons, and use timers. Many sites still need more (full CSS
+  selectors, input events).
+- JavaScript in the built-in browser, second part: ES modules (`import`,
+  `export`, `import()`, import maps), `fetch` and `XMLHttpRequest`, and the
+  CSS `height`, `min-height`, `max-height` and `box-sizing` properties.
+  Requests from scripts follow the same-origin rules: to another site they
+  never carry cookies, are limited to the simple kinds that need no
+  preflight, and can be read only when that site allows it; a secure page
+  cannot make insecure requests.
 - System volume (ADR-0090): a speaker button in the taskbar with a slider
   and mute, and Settings > System > Sound with the volume, the outputs and
   inputs, and the microphone.

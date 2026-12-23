@@ -20,6 +20,7 @@ pub mod str;
 pub mod value;
 pub mod vm;
 
+pub use compiler::ModuleInfo;
 pub use vm::{Engine, Host, NoHost};
 
 #[cfg(test)]

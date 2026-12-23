@@ -206,6 +206,15 @@ pub struct Style {
     pub border_color: u32,
     pub width: Option<Width>,
     pub max_width: Option<Width>,
+    /// `height`, `min-height` and `max-height` in pixels. Percentages
+    /// need a containing block of known height, which the flow layout
+    /// does not have, so they count as `auto` (CSS 2.1 section 10.5).
+    pub height: Option<i32>,
+    pub min_height: Option<i32>,
+    pub max_height: Option<i32>,
+    /// `box-sizing: border-box`: `width` and `height` include padding and
+    /// border.
+    pub border_box: bool,
     pub float: Float,
     pub flex: FlexBox,
     pub item: FlexItem,
@@ -237,6 +246,10 @@ impl Style {
             border_color: 0,
             width: None,
             max_width: None,
+            height: None,
+            min_height: None,
+            max_height: None,
+            border_box: false,
             float: Float::None,
             flex: FlexBox::INITIAL,
             item: FlexItem::INITIAL,
@@ -257,6 +270,10 @@ impl Style {
             border_color: self.color,
             width: None,
             max_width: None,
+            height: None,
+            min_height: None,
+            max_height: None,
+            border_box: false,
             float: Float::None,
             flex: FlexBox::INITIAL,
             item: FlexItem::INITIAL,
@@ -423,6 +440,9 @@ pub fn parse_length(v: &str, font: i32) -> Option<i32> {
         num(n)? * 4.0 / 3.0
     } else if let Some(n) = v.strip_suffix('%') {
         num(n)? * font as f32 / 100.0
+    } else if let Some(n) = v.strip_suffix("vh") {
+        // The browser's page area is about 600 pixels high.
+        num(n)? * 6.0
     } else {
         let n = v.strip_suffix("vw")?;
         num(n)? * 10.0
@@ -451,6 +471,20 @@ fn parse_width(v: &str, font: i32) -> Option<Option<Width>> {
         return Some(Some(Width::Percent(p.trim().parse::<f32>().ok()? as i32)));
     }
     parse_length(v, font).map(|px| Some(Width::Px(px)))
+}
+
+/// A `height`-like value: `Some(None)` for `auto`, `none` and
+/// percentages (see [`Style::height`]), `None` when it does not parse.
+fn parse_height(v: &str, font: i32) -> Option<Option<i32>> {
+    let v = v.trim();
+    if matches!(
+        v,
+        "auto" | "none" | "initial" | "unset" | "fit-content" | "min-content" | "max-content"
+    ) || v.ends_with('%')
+    {
+        return Some(None);
+    }
+    parse_length(v, font).map(|px| Some(px.clamp(0, 100_000)))
 }
 
 /// An alignment keyword on the cross axis (flex lines, table cells).
@@ -790,6 +824,20 @@ fn apply(s: &mut Style, parent: &Style, d: &Decl) {
                 s.spacing = px.clamp(0, 100);
             }
         }
+        "height" | "min-height" | "max-height" => {
+            if let Some(h) = parse_height(v, f) {
+                match d.name.as_str() {
+                    "height" => s.height = h,
+                    "min-height" => s.min_height = h,
+                    _ => s.max_height = h,
+                }
+            }
+        }
+        "box-sizing" => match lower.trim() {
+            "border-box" => s.border_box = true,
+            "content-box" | "initial" | "unset" => s.border_box = false,
+            _ => {}
+        },
         "max-width" => {
             if let Some(w) = parse_width(v, f) {
                 s.max_width = w;

@@ -668,7 +668,9 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
   ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash s c r i p t dot h t m l ret \
   until:browser:_loaded_https://foddios.test:8443/web/script.html wait:1 dump:build/screen-browser-script-$$fw.ppm \
   move:-2000,-2000 move:80,150 press release until:browser:_console_log:_clicked until:browser:_console_log:_timer_fired \
-  wait:1 dump:build/screen-browser-script2-$$fw.ppm
+  wait:1 dump:build/screen-browser-script2-$$fw.ppm \
+  ctrl-l h t t p s shift-semicolon slash slash f o d d i o s dot t e s t shift-semicolon 8 4 4 3 slash w e b slash a p p dot h t m l ret \
+  until:browser:_loaded_https://foddios.test:8443/web/app.html wait:1 dump:build/screen-browser-app-$$fw.ppm
 
 # Second boot on the same disk: the saved profile brings up the lock
 # screen, a click the sign-in screen and Enter the desktop; the folder made
@@ -1166,6 +1168,12 @@ test-boot-desktop: test-deps
 	      "browser: console log: menu built 1 2,4,6" "browser: console log: microtask ok" "browser: ran 2 scripts (1 fetched)" \
 	      "browser: loaded https://foddios.test:8443/web/script.html (status 200" \
 	      "browser: console log: clicked Cambia il colore del riquadro" "browser: console log: timer fired" \
+	      "browser: module https://foddios.test:8443/web/app.js (" "browser: module https://foddios.test:8443/web/ui.js (" \
+	      "browser: script request GET https://foddios.test:8443/web/items.json" \
+	      "browser: console log: module fetched 200 2 application/json" \
+	      "browser: script request GET http://foddios.test/x failed: insecure request from a secure page" \
+	      "browser: console log: refused TypeError" "browser: console log: xhr 200 pong" \
+	      "browser: loaded https://foddios.test:8443/web/app.html (status 200" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
 	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
@@ -1437,6 +1445,7 @@ test-boot-desktop: test-deps
 	  python3 tools/check-screen.py build/screen-browser-layout-$$fw.ppm 100,160=dc2626 900,160=16a34a 100,250=2563eb 1000,250=f59e0b 1000,325=7c3aed || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-script-$$fw.ppm 500,150=1e3a8a 500,230=16a34a || exit 1; \
 	  python3 tools/check-screen.py build/screen-browser-script2-$$fw.ppm 500,230=be185d 500,330=0891b2 || exit 1; \
+	  python3 tools/check-screen.py build/screen-browser-app-$$fw.ppm 500,160=7c3aed 500,210=16a34a 500,250=dc2626 || exit 1; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/claude-key >/dev/null 2>&1 || { echo "FAIL: the Claude key is on the disk as text"; exit 1; }; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | head -c 4 | grep -qx "FAK1" || { echo "FAIL: no key store"; exit 1; }; \
 	  ! mtype -i build/disk-$$fw.img ::/FoddiOS/agent-keys.bin | grep -qa "foddios-test-key" || { echo "FAIL: the key is readable in the key store"; exit 1; }; \

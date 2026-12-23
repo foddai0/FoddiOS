@@ -240,6 +240,10 @@ enum Bind {
     Let,
     Const,
     Hidden,
+    /// A module's named import: the slot holds the namespace object of the
+    /// module imported from; the index is in `Compiler::imports` (the
+    /// imported name). Reads are live: `ns.name` every time.
+    Import(u32),
 }
 
 struct Scope {
@@ -286,18 +290,151 @@ pub struct Compiler {
     /// Private names of the classes being compiled: name -> (fn level, depth marker).
     /// Jumps of the optional chains being compiled, to their end.
     chains: Vec<Vec<usize>>,
+    /// The imported names of `Bind::Import` bindings.
+    imports: Vec<JsStr>,
+    /// The module being compiled, until its function body starts.
+    module: Option<Rc<Vec<Stmt>>>,
+}
+
+/// What a module needs from and gives to other modules: the static part
+/// of its record (ECMA-262 section 16.2.1.6).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct ModuleInfo {
+    /// Module specifiers, in source order, without repeats.
+    pub requests: Vec<JsStr>,
+    /// (specifier, imported name): what the module expects others to
+    /// export (`*` is a namespace import).
+    pub imports: Vec<(JsStr, JsStr)>,
+    /// Names the module exports from its own bindings.
+    pub local_exports: Vec<JsStr>,
+    /// (exported name, specifier, imported name or `*`): re-exports.
+    pub indirect_exports: Vec<(JsStr, JsStr, JsStr)>,
+    /// `export * from` specifiers.
+    pub star_exports: Vec<JsStr>,
+}
+
+/// The name of a module function's one parameter: the object through
+/// which it reaches other modules (`ns`, `export`, `dynamic`, `meta`). The
+/// `%` keeps it apart from every name a program can write.
+const MODULE_PARAM: &str = "%module";
+
+impl ModuleInfo {
+    fn request(&mut self, spec: &JsStr) {
+        if !self.requests.contains(spec) {
+            self.requests.push(spec.clone());
+        }
+    }
+}
+
+/// The module's local exports as (exported name, local binding).
+fn local_exports(body: &[Stmt]) -> Vec<(JsStr, JsStr)> {
+    let mut out = Vec::new();
+    for s in body {
+        match s {
+            Stmt::Export(Export::Decl(d)) => {
+                let mut names = Vec::new();
+                match &**d {
+                    Stmt::Var(_, list) => {
+                        for (p, _) in list {
+                            pat_names(p, &mut |n| names.push(n.clone()));
+                        }
+                    }
+                    Stmt::Func(f) => names.extend(f.name.clone()),
+                    Stmt::Class(c) => names.extend(c.name.clone()),
+                    _ => {}
+                }
+                out.extend(names.into_iter().map(|n| (n.clone(), n)));
+            }
+            Stmt::Export(Export::Default(d)) => {
+                let local = match &**d {
+                    Stmt::Func(f) => f.name.clone(),
+                    Stmt::Class(c) => c.name.clone(),
+                    _ => None,
+                };
+                out.push((JsStr::from("default"), local.unwrap_or_else(|| JsStr::from("default"))));
+            }
+            Stmt::Export(Export::Names(list, None)) => {
+                out.extend(list.iter().map(|(local, exported)| (exported.clone(), local.clone())));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Compiles a parsed module. The code, run as a script, gives an async
+/// function of one argument (see `MODULE_PARAM`) that evaluates the
+/// module; the embedding program links modules through that argument.
+pub fn compile_module(s: &Script, source: &str) -> R<(Rc<Code>, ModuleInfo)> {
+    let mut info = ModuleInfo::default();
+    for st in &s.body {
+        match st {
+            Stmt::Import(i) => {
+                info.request(&i.from);
+                for (imported, _) in &i.names {
+                    let name = imported.clone().unwrap_or_else(|| JsStr::from("*"));
+                    info.imports.push((i.from.clone(), name));
+                }
+            }
+            Stmt::Export(Export::Names(list, Some(from))) => {
+                info.request(from);
+                for (imported, exported) in list {
+                    info.indirect_exports.push((exported.clone(), from.clone(), imported.clone()));
+                }
+            }
+            Stmt::Export(Export::All(ns, from)) => {
+                info.request(from);
+                match ns {
+                    Some(n) => {
+                        info.indirect_exports.push((n.clone(), from.clone(), JsStr::from("*")))
+                    }
+                    None => info.star_exports.push(from.clone()),
+                }
+            }
+            _ => {}
+        }
+    }
+    info.local_exports = local_exports(&s.body).into_iter().map(|(e, _)| e).collect();
+    let f = Func {
+        name: None,
+        params: vec![Pat::Ident(JsStr::from(MODULE_PARAM))],
+        rest: None,
+        body: s.body.clone(),
+        expr_body: None,
+        kind: FuncKind::Normal,
+        is_async: true,
+        is_gen: false,
+        strict: true,
+        simple_params: true,
+        uses_arguments: false,
+        src: (0, source.len()),
+        is_expr: true,
+    };
+    let wrapper = Script {
+        body: vec![Stmt::Expr(Expr::Function(Rc::new(f)))],
+        strict: true,
+        is_module: false,
+    };
+    let code = compile(&wrapper, source, Some(Rc::new(s.body.clone())))?;
+    Ok((code, info))
 }
 
 type R<T> = Result<T, String>;
 
 /// Compiles a parsed script (or the body of `new Function` / indirect eval).
 pub fn compile_script(s: &Script, source: &str) -> R<Rc<Code>> {
+    compile(s, source, None)
+}
+
+fn compile(s: &Script, source: &str, module: Option<Rc<Vec<Stmt>>>) -> R<Rc<Code>> {
     let mut c = Compiler {
         fns: Vec::new(),
         source: Rc::from(source),
         line_starts: Vec::new(),
         char_offsets: true,
         chains: Vec::new(),
+        imports: Vec::new(),
+        module,
     };
     let _ = c.char_offsets;
     c.line_starts.push(0);
@@ -932,8 +1069,20 @@ impl Compiler {
             }
             Stmt::Empty | Stmt::Debugger => {}
             Stmt::Line(pos) => self.mark_line(*pos as usize),
+            Stmt::Import(_) | Stmt::Export(Export::Names(..) | Export::All(..))
+                if self.in_module() => {}
+            Stmt::Export(Export::Decl(d)) if self.in_module() => self.stmt(d)?,
+            Stmt::Export(Export::Default(d)) if self.in_module() => match &**d {
+                Stmt::Expr(e) => {
+                    let name = JsStr::from("default");
+                    self.expr_with_name(e, &name)?;
+                    self.assign_name(&name, true)?;
+                    self.emit(Op::Pop);
+                }
+                other => self.stmt(other)?,
+            },
             Stmt::Import(_) | Stmt::Export(_) => {
-                return Err("modules are not supported here".into());
+                return Err("import and export may only appear at the top level of a module".into());
             }
         }
         Ok(())
@@ -1345,7 +1494,7 @@ impl Compiler {
     fn assign_name(&mut self, name: &JsStr, init: bool) -> R<()> {
         match self.resolve(name) {
             Target::Local(h, s, b) => {
-                if b == Bind::Const && !init {
+                if (b == Bind::Const || matches!(b, Bind::Import(_))) && !init {
                     let k = self.str_const(&JsStr::from(
                         format!("Assignment to constant variable '{}'.", name).as_str(),
                     ));
@@ -1558,6 +1707,12 @@ impl Compiler {
                     self.emit(Op::Undef);
                 } else {
                     match self.resolve(n) {
+                        Target::Local(h, s, Bind::Import(i)) => {
+                            self.emit(Op::GetVar(h, s));
+                            let name = self.imports[i as usize].clone();
+                            let k = self.str_const(&name);
+                            self.emit(Op::GetProp(k));
+                        }
                         Target::Local(h, s, _) => {
                             self.emit(Op::GetVar(h, s));
                         }
@@ -1741,6 +1896,14 @@ impl Compiler {
             }
             Expr::NewTarget => {
                 self.lexical_slot(SLOT_NEW_TARGET, Op::NewTarget)?;
+            }
+            Expr::ImportMeta if self.in_module() => {
+                let e = self.module_call("meta", None);
+                self.expr(&e)?;
+            }
+            Expr::Import(a) if self.in_module() => {
+                let e = self.module_call("dynamic", Some((**a).clone()));
+                self.expr(&e)?;
             }
             Expr::ImportMeta => {
                 self.emit(Op::ImportMeta);
@@ -2415,6 +2578,10 @@ impl Compiler {
         for (n, b) in lexical_names(&f.body) {
             self.declare(&n, b);
         }
+        let module = self.module.take();
+        if let Some(body) = &module {
+            self.module_imports(body)?;
+        }
         // A named function expression sees its own name.
         if f.is_expr && f.name.is_some() && !name.is_empty() {
             let known = self.f().scopes[0].names.iter().any(|(n, _, _)| n == name);
@@ -2433,6 +2600,9 @@ impl Compiler {
             self.field_inits(fields)?;
         }
         self.hoist_functions(&f.body, false)?;
+        if let Some(body) = &module {
+            self.module_exports(body)?;
+        }
         if let Some(e) = &f.expr_body {
             self.expr(e)?;
             self.emit(Op::Return);
@@ -2443,6 +2613,107 @@ impl Compiler {
         }
         self.emit(Op::Undef);
         self.emit(Op::Return);
+        Ok(())
+    }
+
+    /// Whether a module's code is being compiled (its parameter is in scope).
+    fn in_module(&mut self) -> bool {
+        let n = JsStr::from(MODULE_PARAM);
+        matches!(self.resolve(&n), Target::Local(..))
+    }
+
+    /// `%module.<method>(arg)`, or `%module.meta` without an argument.
+    fn module_call(&self, method: &str, arg: Option<Expr>) -> Expr {
+        let m = Expr::Member(
+            Box::new(Expr::Ident(JsStr::from(MODULE_PARAM))),
+            JsStr::from(method),
+            false,
+        );
+        match arg {
+            Some(a) => Expr::Call(Box::new(m), vec![ArrayItem::Item(a)], false),
+            None => m,
+        }
+    }
+
+    /// Declares a module's imports and fills them with the namespaces of
+    /// the modules they come from (`%module.ns(specifier)`).
+    fn module_imports(&mut self, body: &[Stmt]) -> R<()> {
+        // `export default <expression>` and anonymous default functions
+        // and classes bind the local name "default" (not writable in code).
+        let default = JsStr::from("default");
+        for s in body {
+            if let Stmt::Export(Export::Default(d)) = s {
+                let local = match &**d {
+                    Stmt::Func(f) => f.name.clone(),
+                    Stmt::Class(c) => c.name.clone(),
+                    _ => None,
+                };
+                self.declare(&local.unwrap_or_else(|| default.clone()), Bind::Let);
+            }
+        }
+        for s in body {
+            let Stmt::Import(i) = s else { continue };
+            if i.names.is_empty() {
+                continue;
+            }
+            let e = self.module_call("ns", Some(Expr::Str(i.from.clone())));
+            for (imported, local) in &i.names {
+                let bind = match imported {
+                    Some(name) => {
+                        self.imports.push(name.clone());
+                        Bind::Import(self.imports.len() as u32 - 1)
+                    }
+                    None => Bind::Const,
+                };
+                self.declare(local, bind);
+            }
+            self.expr(&e)?;
+            for (_, local) in &i.names {
+                let Target::Local(h, slot, _) = self.resolve(local) else {
+                    return Err("module import binding".into());
+                };
+                self.emit(Op::SetVar(h, slot));
+            }
+            self.emit(Op::Pop);
+        }
+        Ok(())
+    }
+
+    /// Gives the embedding program a getter for each local export
+    /// (`%module.export(name, () => binding)`), so imports stay live.
+    fn module_exports(&mut self, body: &[Stmt]) -> R<()> {
+        for (exported, local) in local_exports(body) {
+            let getter = Func {
+                name: None,
+                params: Vec::new(),
+                rest: None,
+                body: Vec::new(),
+                expr_body: Some(Expr::Ident(local)),
+                kind: FuncKind::Arrow,
+                is_async: false,
+                is_gen: false,
+                strict: true,
+                simple_params: true,
+                uses_arguments: false,
+                src: (0, 0),
+                is_expr: true,
+            };
+            let m = Expr::Member(
+                Box::new(Expr::Ident(JsStr::from(MODULE_PARAM))),
+                JsStr::from("export"),
+                false,
+            );
+            let call = Expr::Call(
+                Box::new(m),
+                vec![
+                    ArrayItem::Item(Expr::Str(exported)),
+                    ArrayItem::Item(Expr::Function(Rc::new(getter))),
+                ],
+                false,
+            );
+            self.expr(&call)?;
+            self.emit(Op::Pop);
+        }
         Ok(())
     }
 
