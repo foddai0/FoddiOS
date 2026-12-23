@@ -447,6 +447,8 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The network boot test gets 640 MiB, like the desktop one: with every
+  Windows test program running at once, UEFI's 407 usable MiB ran out.
 - Boot tests no longer click beside their target on a busy machine: after
   moving the pointer to the top left corner they wait until the display
   server says it is there, since QEMU adds motion it has not sent yet to
