@@ -821,8 +821,8 @@ USB_SCRIPT = until:backup-check:_done wait:1 $(SETUP_DISK_KEYS) \
 # with the arrow keys (ADR-0072), then choose "Shut down" in the Start menu:
 # the machine must turn itself off.
 POWER_SCRIPT = wait:1 $(SETUP_KEYS) \
-  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:367,764 press release wait:1 dump:build/screen-startmenu-$$fw.ppm \
-  esc wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:3 dump:build/screen-taskmgr-$$fw.ppm \
+  until:shell:_desktop_ready wait:2 move:-2000,-2000 move:367,764 press release until:shell:_start_menu_open wait:1 dump:build/screen-startmenu-$$fw.ppm \
+  esc until:shell:_start_menu_closed wait:0.5 app:taskmgr until:taskmgr:_ready wait:2.5 w e l wait:3 dump:build/screen-taskmgr-$$fw.ppm \
   delete until:taskmgr:_ended_'welcome' wait:1.5 tab until:taskmgr:_showing_performance wait:3.5 \
   dump:build/screen-taskmgr-perf-$$fw.ppm down down until:taskmgr:_performance_page_Network wait:2.5 \
   dump:build/screen-taskmgr-net-$$fw.ppm move:-2000,-2000 move:367,764 press release until:shell:_start_menu_open wait:1 \
@@ -1769,14 +1769,19 @@ test-boot-health: test-deps
 	      "backupd: access to dropbox closed" "backupd: access to gdrive closed" "backupd: the access to onedrive is the user's to close" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
-	  QEMU_SETTLE=10 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=10 QEMU_IDLE_TIMEOUT=$$(( $${QEMU_IDLE_TIMEOUT:-0} > 360 ? $${QEMU_IDLE_TIMEOUT:-0} : 360 )) QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
-	      "eventd: recorded error from init: ps2 (pid" "shell: name 'hi' language en" || exit 1; \
-	  QEMU_SETTLE=10 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
-	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" || exit 1; \
-	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 || exit 1; \
-	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" || exit 1; \
-	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " || exit 1; \
+	      "eventd: recorded error from init: ps2 (pid" "eventd: saved the error from init" "shell: name 'hi' language en" \
+	      || { echo "FAIL: crash test boot $$fw"; exit 1; }; \
+	  QEMU_SETTLE=10 QEMU_IDLE_TIMEOUT=$$(( $${QEMU_IDLE_TIMEOUT:-0} > 360 ? $${QEMU_IDLE_TIMEOUT:-0} : 360 )) QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" "eventd: saved the error from init" \
+	      || { echo "FAIL: crash test second boot $$fw"; exit 1; }; \
+	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 \
+	    || { echo "FAIL: the crash journal does not have both boots ($$fw)"; exit 1; }; \
+	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error init: ps2 (pid [0-9]*) exited with code -1" \
+	    || { echo "FAIL: the crash journal lacks init's ps2 error ($$fw)"; exit 1; }; \
+	  mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -q " error kernel: process [0-9]* (ps2) killed: " \
+	    || { echo "FAIL: the crash journal lacks the kernel's ps2 error ($$fw)"; exit 1; }; \
 	  cp $(DISK) build/disk-health-$$fw.img; $(call classic-bar,build/disk-health-$$fw.img); mmd -i build/disk-health-$$fw.img ::/FoddiOS 2>/dev/null; \
 	  printf 'memory-growth=auto\ncpu-hog=ask\nidle-memory=auto\ndiagnose=on\nexplain-fixes=on\n' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/repair-rules; \
 	  echo stand-in | mcopy -o -i build/disk-health-$$fw.img - ::/claude-test-server; \
@@ -2091,7 +2096,9 @@ test-readonly: $(DISK)
 
 # FoddiFS (ADR-0091): disk-check makes volumes on empty disks, checks them
 # and writes a file until QEMU is killed in the middle of it; the next
-# boot must find everything that was synced, whole. Two boots a firmware.
+# boot must find everything that was synced, whole. A third boot shares a
+# folder of the volume and checks from the host that the permissions of the
+# folders in it hold over the web panel, SMB and NFS.
 FODDIFS_DISKS = QEMU_DISK_RW=1 QEMU_DISK2=build/journal-$$fw.img QEMU_DISK2_MODEL="FoddiOS journal" \
 	QEMU_DISK3=build/journal2-$$fw.img QEMU_DISK3_MODEL="FoddiOS second journal" QEMU_IDLE_TIMEOUT=180
 test-foddifs:
@@ -2110,6 +2117,14 @@ test-foddifs:
 	  found=$$(sed -n 's/.*journal: found \([0-9]*\) whole.*/\1/p' build/test/foddifs-$$fw.log | tail -1); \
 	  [ "$$found" -ge "$$cut" ] || { echo "FAIL: $$cut chunks were synced, $$found found after the cut"; exit 1; }; \
 	  echo "    $$fw: power cut after $$cut synced chunks, $$found found whole"; \
+	  cp $(DISK) build/disk-permissions-$$fw.img; mmd -i build/disk-permissions-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  echo on | mcopy -i build/disk-permissions-$$fw.img - ::/FoddiOS/sharing || exit 1; \
+	  $(FODDIFS_DISKS) QEMU_SATA=1 QEMU_DISK=build/disk-permissions-$$fw.img QEMU_NET=1 \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/permissions-check.py "$$SERIAL_LOG" 18080 18445 18111 12049' \
+	    tools/qemu-test.sh build/test/foddifs.iso $$fw timeout "disk-check: journal: done" \
+	    "webadmin: sharing 'Casa' on Archivio as 'Casa'" "webadmin: a folder of share 'Casa' has its own permissions" \
+	    "webadmin: a folder of share 'Casa' follows the folder above" || exit 1; \
 	done
 
 # The same with one file of 5 GiB, cut at about 3.2 GiB, finished on the

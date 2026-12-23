@@ -446,14 +446,90 @@ fn permissions() {
     let mut v = Volume::mount(m, 1).unwrap();
     let i = v.stat(h).unwrap();
     assert_eq!((i.mode(), i.owner, i.group), (0o640, 10, 20));
-    let may =
-        |id, groups: &[u32], rights| i.allows(&User { id, groups, administrator: false }, rights);
+    let may = |id, groups: &[u32], rights| {
+        i.rights(&User { id, groups, administrator: false }) & rights == rights
+    };
     assert!(may(10, &[], 6) && !may(10, &[], 1));
     assert!(may(11, &[20], 4) && !may(11, &[20], 2) && !may(11, &[], 4));
     assert!(may(30, &[], 6) && may(12, &[40], 4) && !may(12, &[40], 2));
     // Named with no rights: kept out though the group may read.
     assert!(!may(31, &[20, 40], 4));
-    assert!(i.allows(&User { id: 99, groups: &[], administrator: true }, 7));
+    assert_eq!(i.rights(&User { id: 99, groups: &[], administrator: true }), 7);
+}
+
+#[test]
+fn permissions_along_a_path() {
+    const AS_ABOVE: Attributes =
+        Attributes { owner: None, group: None, mode: Some(0o777), modified: None, access: None };
+    let own = |access: Vec<Access>| Attributes {
+        mode: Some(OWN | 0o700),
+        access: Some(access),
+        ..Default::default()
+    };
+    let user = |id| User { id, groups: &[], administrator: false };
+    let (anna, bruno) = (user(10), user(11));
+    let may = |id, rights| Access { group: false, id, rights };
+    let (_, mut v) = volume(4096);
+    for d in ["family", "family/anna", "family/anna/letters", "open"] {
+        v.create(d, true, 0o755, 0, 0).unwrap();
+    }
+    v.create("family/anna/letters/one", false, 0o644, 0, 0).unwrap();
+    v.create("open/two", false, 0o600, 0, 0).unwrap();
+    let rights = |v: &mut Volume<Mem>, p: &str, u: &User| v.walk(p, Some(u)).map(|(_, r)| r);
+
+    // As made, nothing has permissions of its own: all open.
+    assert_eq!(rights(&mut v, "open/two", &bruno), Ok(7));
+    assert_eq!(rights(&mut v, "family/anna/letters/one", &bruno), Ok(7));
+    v.create_snapshot("before").unwrap();
+
+    // Bruno may only look into `family`, and `anna` in it is Anna's.
+    let family = v.lookup("family").unwrap();
+    v.set_attributes(family, &own(vec![may(10, 5), may(11, 5)])).unwrap();
+    let hers = v.lookup("family/anna").unwrap();
+    v.set_attributes(hers, &own(vec![may(10, 7)])).unwrap();
+    assert_eq!(rights(&mut v, "family", &bruno), Ok(5));
+    assert_eq!(rights(&mut v, "family/anna", &bruno), Ok(0));
+    assert_eq!(rights(&mut v, "family/anna/letters", &bruno), Err(Error::Denied));
+    assert_eq!(rights(&mut v, "family/anna/missing", &bruno), Err(Error::Denied));
+    assert_eq!(rights(&mut v, "family/anna/letters/one", &anna), Ok(7));
+    assert_eq!(rights(&mut v, "family", &user(12)), Ok(0));
+    let boss = User { administrator: true, ..bruno };
+    assert_eq!(rights(&mut v, "family/anna/letters/one", &boss), Ok(7));
+    assert!(v.lookup("family/anna/letters/one").is_ok());
+
+    // Changing names takes the directory and the thing itself.
+    assert_eq!(v.may_change("family/new", &anna), Err(Error::Denied));
+    assert_eq!(v.may_change("family/anna", &anna), Err(Error::Denied));
+    assert_eq!(v.may_change("family/anna/new", &anna), Ok(()));
+    assert_eq!(v.may_change("family/anna/letters", &bruno), Err(Error::Denied));
+    assert_eq!(v.may_change("open/two", &bruno), Ok(()));
+    let two = v.lookup("open/two").unwrap();
+    v.set_attributes(two, &own(vec![may(11, 4)])).unwrap();
+    assert_eq!(v.may_change("open/two", &bruno), Err(Error::Denied));
+    assert_eq!(v.may_change("family", &bruno), Err(Error::Denied));
+
+    // What was closed since is closed in the snapshot too.
+    assert_eq!(rights(&mut v, ".snapshots/before/family/anna", &bruno), Ok(0));
+    let old = ".snapshots/before/family/anna/letters/one";
+    assert_eq!(rights(&mut v, old, &bruno), Err(Error::Denied));
+    // `family` lets Anna only read, then as now.
+    assert_eq!(rights(&mut v, old, &anna), Ok(5));
+    assert_eq!(rights(&mut v, ".snapshots/before/open/two", &anna), Ok(0));
+
+    // Permissions kept by a mount, opened again, and closed in a snapshot
+    // although open today.
+    v.create_snapshot("closed").unwrap();
+    let m = v.unmount().unwrap();
+    let mut v = Volume::mount(m, 1).unwrap();
+    assert_eq!(rights(&mut v, "family/anna/letters", &bruno), Err(Error::Denied));
+    v.set_attributes(hers, &AS_ABOVE).unwrap();
+    v.set_attributes(family, &AS_ABOVE).unwrap();
+    assert_eq!(rights(&mut v, "family/anna/letters/one", &bruno), Ok(7));
+    assert_eq!(
+        rights(&mut v, ".snapshots/closed/family/anna/letters/one", &bruno),
+        Err(Error::Denied)
+    );
+    assert_eq!(rights(&mut v, old, &bruno), Ok(7));
 }
 
 /// A deterministic mix of operations; calls `synced` after each sync.

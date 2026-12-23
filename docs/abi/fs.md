@@ -47,10 +47,20 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 16 `SHARE` | `data[0]` file id, `data[1]` what this open does, `data[2]` what it lets other opens do (bits 1 read, 2 write, 4 delete) | – (`EBUSY` when it conflicts with another open's claim) |
 | 17 `LOCK` | `data[0]` file id, `data[1]` offset, `data[2]` length, `data[3]` flags (1 exclusive, 2 unlock) | – (`EAGAIN` when another open holds a conflicting lock, `ENOENT` when unlocking a range that is not locked) |
 | 18 `SYNC` | – | – (every change so far survives a power cut; `EIO` when earlier changes were lost; `fat` writes through and answers `EINVAL`) |
-| 19 `ATTRIBUTES` | `data[0]` file id | `data[1]` mode (9 bits), `data[2]` owner \| group << 32, `data[3]` last change, `data[4]` creation (milliseconds since 1970), `data[5]` entries of the access list, which is in the buffer (`fs::Access`, 8 bytes each: 1 for a group, rights, 2 zeros, id) |
+| 19 `ATTRIBUTES` | `data[0]` file id | `data[1]` mode (9 bits, and 0o1000 when the file's own permissions count and not those of the folder it is in), `data[2]` owner \| group << 32, `data[3]` last change, `data[4]` creation (milliseconds since 1970), `data[5]` entries of the access list, which is in the buffer (`fs::Access`, 8 bytes each: 1 for a group, rights, 2 zeros, id) |
 | 20 `SET_ATTRIBUTES` | `data[0]` file id \| what to set << 32 (1 mode, 2 owner, 4 group, 8 last change, 16 access list), the rest as above | – |
 | 21 `SNAPSHOT` | `data[0]` 0 list, 1 make, 2 delete, 3 go back to; `data[1]` position (list) or length of the name in the buffer | list: name in the buffer, `data[0]` its length, `data[1]` when it was made; `ENOENT` past the last |
 | 22 `CHECK` | – | `data[0]` problems, `data[1]` files, `data[2]` folders, `data[3]` blocks in use, `data[4]` blocks lost (the volume is read in full and not changed) |
+| 23 `IDENTITY` | `data[0]` user number, `data[1]` 1, `data[2]` groups (at most 16), whose numbers are in the buffer (4 bytes each); `data[1]` 0: for itself again | – (`EINVAL` from servers without permissions, which refuse nothing) |
+
+`IDENTITY` says for whom a client asks from then on. A client that never
+sends it asks for itself and is not limited; it is for the file servers of
+the network (`smbd`, `nfsd`, `webadmin`), and it is not a sign-in: the server
+believes its client. What the permissions refuse answers `EACCES`
+(ADR-0091), and so do `TRIM`, `SET_ATTRIBUTES`, `SNAPSHOT` and `CHECK` for
+anybody but the client itself. The rights on a file are settled when it is
+opened: `OPEN` and `CREATE` also reply `data[4]`, what the user may *not* do
+with it (4 read, 2 write, 1 enter; 0 without permissions).
 
 File ids belong to the client (badge) that opened them. "Last change" is
 a FAT date and time: date in bits 16–31 (year − 1980 << 9 | month << 5 |

@@ -5,7 +5,7 @@ use crate::fs::{self, Fs};
 use crate::handles::{self, HANDLE_LEN, PATH_MAX};
 use crate::xdr::{Reader, Writer};
 use crate::{MAX_IO, Server};
-use libfoddi::fs::FileInfo;
+use libfoddi::fs::{FileInfo, RIGHT_ENTER, RIGHT_READ, RIGHT_WRITE};
 use libfoddi::println;
 use libfoddi::syscall::*;
 
@@ -44,6 +44,9 @@ const ERR_BADHANDLE: u32 = 10001;
 const ERR_NOTSUPP: u32 = 10004;
 const ERR_SERVERFAULT: u32 = 10006;
 
+/// How long files stay open between requests at most.
+const OPEN_MS: u64 = 3000;
+
 /// FAT32 files end before 4 GiB.
 const MAX_FILE: u64 = 0xffff_ffff;
 
@@ -60,6 +63,7 @@ fn nfs_error(e: i64) -> u32 {
         ENOTDIR => ERR_NOTDIR,
         EISDIR => ERR_ISDIR,
         EROFS => ERR_ROFS,
+        EACCES => ERR_ACCES,
         ENAMETOOLONG => ERR_NAMETOOLONG,
         EINVAL => ERR_INVAL,
         _ => ERR_IO,
@@ -73,6 +77,8 @@ pub struct Attr {
     pub size: u64,
     pub modified: u32,
     pub fileid: u64,
+    /// What NFS clients may not do ([`FileInfo::denied`]).
+    pub denied: u8,
 }
 
 impl Attr {
@@ -82,6 +88,7 @@ impl Attr {
             size: if f.is_dir { 0 } else { f.size },
             modified: f.modified,
             fileid: handles::hash(path),
+            denied: f.denied,
         }
     }
 }
@@ -207,13 +214,15 @@ impl Server {
         Ok(Attr::of(&f, path))
     }
 
-    fn cached(&self, path: &str) -> Option<FileInfo> {
+    fn cached(&mut self, path: &str) -> Option<FileInfo> {
+        self.close_old();
         let h = handles::hash(path);
         self.open.iter().flatten().find(|o| o.0 == h).map(|o| o.1)
     }
 
     /// An open file for reads and writes, kept open between requests.
     fn file(&mut self, path: &str) -> Res<(usize, FileInfo)> {
+        self.close_old();
         let h = handles::hash(path);
         if let Some(i) = self.open.iter().position(|o| o.is_some_and(|o| o.0 == h)) {
             return Ok((i, self.open[i].map(|o| o.1).unwrap_or_else(|| unreachable!())));
@@ -226,6 +235,17 @@ impl Server {
         }
         self.open[i] = Some((h, f));
         Ok((i, f))
+    }
+
+    /// Closes the cached files every [`OPEN_MS`]: an open file keeps the
+    /// rights it was opened with, and a client that goes on reading must
+    /// notice that its permissions changed.
+    fn close_old(&mut self) {
+        let now = uptime_ms();
+        if now.saturating_sub(self.opened) > OPEN_MS {
+            self.close_all();
+            self.opened = now;
+        }
     }
 
     /// Closes every cached open file (before names change).
@@ -481,7 +501,14 @@ impl Server {
         let want = r.u32().ok_or(u32::MAX)?;
         let a = self.stat(path)?;
         post_attr(w, Some(&a));
-        w.u32(want & 0x3f);
+        // READ; MODIFY, EXTEND and DELETE; LOOKUP and EXECUTE.
+        let mut refused = 0;
+        for (right, bits) in [(RIGHT_READ, 0x01), (RIGHT_WRITE, 0x1c), (RIGHT_ENTER, 0x22)] {
+            if a.denied & right != 0 {
+                refused |= bits;
+            }
+        }
+        w.u32(want & 0x3f & !refused);
         Ok(())
     }
 
@@ -696,6 +723,7 @@ impl Server {
                     size: if entry.is_dir { 0 } else { entry.size },
                     modified: entry.modified,
                     fileid: handles::hash(full),
+                    denied: 0,
                 };
                 let mark = w.len;
                 w.bool(true);

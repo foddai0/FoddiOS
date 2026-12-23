@@ -9,6 +9,11 @@
 //! came after; the volume stays consistent, though a file being written may
 //! be part new and part old.
 //!
+//! Who may do what is asked of the volume for each request that takes a
+//! path, for the user a client says it acts for (`FS_IDENTITY`: the file
+//! servers of the network do). A client that says nothing is a program of
+//! this computer and may do everything.
+//!
 //! Capabilities: 0 = the endpoint to serve (receive), 1 = the block
 //! endpoint. Start arguments (from `storaged`): the disk (from 1), the
 //! volume's first sector and its sectors.
@@ -20,13 +25,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 use foddi_foddifs::{
-    Access, Attributes, BLOCK, Cursor, Device, Error, Handle as File, Inode, SNAPSHOT_DIR, Volume,
+    Access, Attributes, BLOCK, Cursor, Device, ENTER, Error, Handle as File, Inode, READ,
+    SNAPSHOT_DIR, User, Volume, WRITE,
 };
-use libfoddi::fs::{self, BUF_SIZE, Clients, SECTOR};
+use libfoddi::fs::{self, ActingFor, BUF_SIZE, Clients, MAX_CLIENTS, SECTOR};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::openfiles::{OpenFiles, OpenNode};
 use libfoddi::syscall::{
-    self, EAGAIN, EBUSY, EEXIST, EINVAL, EIO, EISDIR, ENAMETOOLONG, ENODEV, ENOENT, ENOSPC,
+    self, EACCES, EAGAIN, EBUSY, EEXIST, EINVAL, EIO, EISDIR, ENAMETOOLONG, ENODEV, ENOENT, ENOSPC,
     ENOTDIR, ENOTEMPTY, EROFS,
 };
 use libfoddi::{print, println};
@@ -40,9 +46,12 @@ const BLK_BUF_ADDR: u64 = 0x1000_0000;
 const CLIENTS_BASE: u64 = 0x4000_0000;
 /// Changes wait at most this long to be made permanent.
 const COMMIT_MS: u64 = 1000;
+/// Every right on a file.
+const ALL: u8 = READ | WRITE | ENTER;
 const PER_BLOCK: u64 = (BLOCK / SECTOR) as u64;
-/// Owner and permissions of what is made here: the system's, readable by
-/// all, until clients say otherwise (`FS_SET_ATTRIBUTES`).
+/// Owner and permissions of what is made here: the system's, and not its
+/// own ones but those of the directory it is in count, until a client
+/// says otherwise (`FS_SET_ATTRIBUTES`).
 const FILE_MODE: u32 = 0o644;
 const DIR_MODE: u32 = 0o755;
 
@@ -108,6 +117,8 @@ struct Node {
     file: Option<File>,
     is_dir: bool,
     root: bool,
+    /// What whoever opened it may do with it.
+    rights: u8,
     /// Written since it was opened.
     written: bool,
     /// Where the listing of a directory stands: the next entry's index.
@@ -144,6 +155,7 @@ fn code(e: Error) -> i64 {
         Error::Invalid | Error::TooBig => EINVAL,
         Error::NameTooLong => ENAMETOOLONG,
         Error::ReadOnly => EROFS,
+        Error::Denied => EACCES,
     }
 }
 
@@ -165,24 +177,35 @@ fn size_of(inode: &Inode) -> u64 {
     if inode.is_dir() { 0 } else { inode.size }
 }
 
-fn node(file: File, inode: &Inode) -> Node {
+fn node(file: File, inode: &Inode, rights: u8) -> Node {
     Node {
         file: Some(file),
         is_dir: inode.is_dir(),
         root: file.ino == foddi_foddifs::ROOT_INO,
+        rights,
         written: false,
         index: 0,
         cursor: Cursor::default(),
     }
 }
 
-fn describe(reply: &mut Message, id: u64, inode: &Inode) {
-    reply.data[..4].copy_from_slice(&[
+fn describe(reply: &mut Message, id: u64, inode: &Inode, rights: u8) {
+    reply.data[..5].copy_from_slice(&[
         id,
         size_of(inode),
         inode.is_dir() as u64,
         stamp(inode.modified) as u64,
+        (ALL & !rights) as u64,
     ]);
+}
+
+fn user(who: &ActingFor) -> User<'_> {
+    User { id: who.user, groups: who.groups(), administrator: false }
+}
+
+/// Refuses what is not for the users of the network to do.
+fn system_only(who: Option<&ActingFor>) -> Result<(), i64> {
+    if who.is_some() { Err(EACCES) } else { Ok(()) }
 }
 
 fn is_snapshot_dir(path: &str) -> bool {
@@ -221,6 +244,22 @@ struct Server {
 }
 
 impl Server {
+    /// The open file or directory `id` of the client, if whoever opened it
+    /// may do `rights` with it.
+    fn file(&mut self, badge: u64, id: u64, rights: u8) -> Result<File, i64> {
+        let n = self.open.get(badge, id)?;
+        let file = n.file.ok_or(EISDIR)?;
+        if n.rights & rights != rights { Err(EACCES) } else { Ok(file) }
+    }
+
+    /// Whether `who` may add, remove or rename `path`.
+    fn may_change(&mut self, path: &str, who: Option<&ActingFor>) -> Result<(), i64> {
+        match who {
+            Some(who) => self.vol.may_change(path, &user(who)).map_err(code),
+            None => Ok(()),
+        }
+    }
+
     /// The next entry of an open directory at `index`.
     fn entry(
         &mut self,
@@ -282,6 +321,7 @@ impl Server {
     fn request(
         &mut self,
         badge: u64,
+        who: Option<&ActingFor>,
         msg: &Message,
         reply: &mut Message,
         buf: &mut [u8],
@@ -296,28 +336,31 @@ impl Server {
                         file: None,
                         is_dir: true,
                         root: true,
+                        rights: READ | ENTER,
                         written: false,
                         index: 0,
                         cursor: Cursor::default(),
                     };
-                    reply.data[..4].copy_from_slice(&[self.open.add(badge, n)?, 0, 1, 0]);
+                    reply.data[..3].copy_from_slice(&[self.open.add(badge, n)?, 0, 1]);
+                    reply.data[4] = if who.is_some() { WRITE as u64 } else { 0 };
                     return Ok(());
                 }
-                let file = self.vol.lookup(path).map_err(code)?;
+                let (file, rights) = self.vol.walk(path, who.map(user).as_ref()).map_err(code)?;
                 let inode = self.vol.stat(file).map_err(code)?;
-                let id = self.open.add(badge, node(file, &inode))?;
-                describe(reply, id, &inode);
+                let id = self.open.add(badge, node(file, &inode, rights))?;
+                describe(reply, id, &inode, rights);
             }
             fs::FS_CREATE => {
                 let path = text(buf, d[0])?;
+                self.may_change(path, who)?;
                 let mode = if d[1] != 0 { DIR_MODE } else { FILE_MODE };
                 let file = self.vol.create(path, d[1] != 0, mode, 0, 0).map_err(code)?;
                 let inode = self.vol.stat(file).map_err(code)?;
-                let id = self.open.add(badge, Node { written: true, ..node(file, &inode) })?;
-                describe(reply, id, &inode);
+                let id = self.open.add(badge, Node { written: true, ..node(file, &inode, ALL) })?;
+                describe(reply, id, &inode, ALL);
             }
             fs::FS_READ => {
-                let file = self.open.get(badge, d[0])?.file.ok_or(EISDIR)?;
+                let file = self.file(badge, d[0], READ)?;
                 let len = (d[2] as usize).min(buf.len());
                 if !self.open.may_access(d[0] as usize, d[1], len as u64, false) {
                     return Err(EAGAIN);
@@ -329,6 +372,9 @@ impl Server {
                 if !n.is_dir {
                     return Err(ENOTDIR);
                 }
+                if n.rights & READ == 0 {
+                    return Err(EACCES);
+                }
                 self.entry(d[0], n, d[1], reply, buf)?;
             }
             fs::FS_CLOSE => {
@@ -339,7 +385,7 @@ impl Server {
                 }
             }
             fs::FS_WRITE => {
-                let file = self.open.get(badge, d[0])?.file.ok_or(EISDIR)?;
+                let file = self.file(badge, d[0], WRITE)?;
                 let len = (d[2] as usize).min(buf.len());
                 if !self.open.may_access(d[0] as usize, d[1], len as u64, true) {
                     return Err(EAGAIN);
@@ -349,18 +395,21 @@ impl Server {
                 reply.data[..2].copy_from_slice(&[n as u64, size]);
             }
             fs::FS_TRUNCATE => {
-                let file = self.open.get(badge, d[0])?.file.ok_or(EISDIR)?;
+                let file = self.file(badge, d[0], WRITE)?;
                 self.vol.truncate(file, d[1]).map_err(code)?;
                 self.open.edit_one(d[0], |n| n.written = true);
             }
             fs::FS_RENAME => {
                 let both = text(buf, d[0].checked_add(d[1]).ok_or(EINVAL)?)?;
                 let (old, new) = both.split_at_checked(d[0] as usize).ok_or(EINVAL)?;
+                self.may_change(old, who)?;
+                self.may_change(new, who)?;
                 self.may_go(old)?;
                 self.vol.rename(old, new).map_err(code)?;
             }
             fs::FS_REMOVE => {
                 let path = text(buf, d[0])?;
+                self.may_change(path, who)?;
                 self.may_go(path)?;
                 let file = self.vol.remove(path).map_err(code)?;
                 self.open.update(file, None);
@@ -391,6 +440,7 @@ impl Server {
                 ];
             }
             fs::FS_TRIM => {
+                system_only(who)?;
                 let blocks = self.vol.trim().map_err(code)?;
                 reply.data[0] = blocks * PER_BLOCK;
                 println!("foddifs: trimmed {} MiB of free space", (blocks * BLOCK as u64) >> 20);
@@ -414,6 +464,7 @@ impl Server {
                 .encode(reply);
             }
             fs::FS_SET_ATTRIBUTES => {
+                system_only(who)?;
                 let (id, what) = (d[0] & 0xffff_ffff, d[0] >> 32);
                 let file = self.open.get(badge, id)?.file.ok_or(EINVAL)?;
                 let a = fs::Attributes::decode(msg);
@@ -434,8 +485,12 @@ impl Server {
                 };
                 self.vol.set_attributes(file, &set).map_err(code)?;
             }
-            fs::FS_SNAPSHOT => self.snapshot(msg, reply, buf)?,
+            fs::FS_SNAPSHOT => {
+                system_only(who)?;
+                self.snapshot(msg, reply, buf)?;
+            }
             fs::FS_CHECK => {
+                system_only(who)?;
                 let r = self.vol.check(true).map_err(code)?;
                 for p in &r.problems {
                     println!("foddifs: problem: {p}");
@@ -487,6 +542,8 @@ fn main() -> i32 {
     let mut armed = false;
     let mut failed = s.vol.is_failed();
     let mut clients = Clients::new(CLIENTS_BASE);
+    // Whom each client acts for, by its slot.
+    let mut acting: [Option<ActingFor>; MAX_CLIENTS] = [None; MAX_CLIENTS];
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {
@@ -497,16 +554,27 @@ fn main() -> i32 {
         } else {
             let mut reply = Message::new(0);
             let result = match msg.label {
-                fs::FS_ATTACH if msg.cap != NO_CAP => clients.attach(badge, msg.cap as Handle),
+                fs::FS_ATTACH if msg.cap != NO_CAP => {
+                    let r = clients.attach(badge, msg.cap as Handle);
+                    if let Some(i) = clients.index(badge) {
+                        acting[i] = None;
+                    }
+                    r
+                }
                 fs::FS_DETACH => {
                     s.open.detach(badge);
                     clients.detach(badge);
                     s.vol.commit_quietly();
                     Ok(())
                 }
-                _ => match clients.buffer(badge) {
-                    Some(buf) => s.request(badge, &msg, &mut reply, buf),
-                    None => Err(EINVAL),
+                _ => match (clients.index(badge), clients.buffer(badge)) {
+                    (Some(i), Some(buf)) if msg.label == fs::FS_IDENTITY => {
+                        ActingFor::decode(&msg, buf).map(|who| acting[i] = who)
+                    }
+                    (Some(i), Some(buf)) => {
+                        s.request(badge, acting[i].as_ref(), &msg, &mut reply, buf)
+                    }
+                    _ => Err(EINVAL),
                 },
             };
             if let Err(e) = result {
