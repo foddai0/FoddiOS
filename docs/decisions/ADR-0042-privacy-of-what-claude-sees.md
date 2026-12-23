@@ -36,6 +36,12 @@ data be reduced before it leaves the computer, and that the consent texts say wh
     with an apostrophe (`'Mario's notes.pdf'`) goes whole, and a quote right after a letter
     (`it's`) opens nothing. Not covered, since nothing logs them today: `//host/share`, `smb://`
     and `file://` addresses, and volume roots in capitals (`/DISK/`).
+  - (2026-12-23, backlog LEG16) an apostrophe before a space no longer ends a quoted file
+    name: in a path or a file-sharing line the name ends at the last quote of the same kind on
+    the line that follows text and is not followed by a letter or digit, unless a quote after a
+    space (the opening of another name) comes first. So `'Downloads/Mario' notes.pdf'` goes
+    whole, and two names on one line stay two. A line with such a name and a later quote may
+    lose a little more text than the name; that errs on the side of privacy.
 - claude-d applies it to the results of the system tools above and to the whole diagnosis
   question. Every quoted name in the
   Security Center's lines goes too (2026-12-21): it is a file, also when it has no folder. Files the user asks Claude to read (`read_file`, `list_folder`) are not changed: the

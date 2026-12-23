@@ -190,6 +190,9 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- What goes to Claude also loses file names with an apostrophe before a
+  space, such as `'Downloads/Mario' notes.pdf'`: the filter used to see the
+  name end at that apostrophe and kept the rest (LEG16, ADR-0042).
 - The assistant uses Claude Opus 5.6, which requires Anthropic to keep
   requests and answers for 30 days; the storage optimization uses Claude Sonnet 5.6.
 - A moving wallpaper stays still while the desktop is on remote screens:
