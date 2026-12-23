@@ -138,7 +138,9 @@ impl Containers {
 
     /// Starts a pull: `Ok(None)`. `Ok(Some(host))`: nothing started; show
     /// the notice for registry `host` first, then call again with
-    /// `accepted`.
+    /// `accepted`. `accepted` may be set only after the user answered the
+    /// notice in this program's own UI; agent tools (ADR-0012) never set
+    /// it and show the notice to the user instead.
     pub fn pull(&mut self, name: &str, accepted: bool) -> Result<Option<&str>, i64> {
         let mut msg = Message::new(CT_PULL);
         msg.data[0] = self.put(&[name])?;

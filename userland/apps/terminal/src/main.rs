@@ -1017,7 +1017,7 @@ impl<'a> Term<'a> {
             Err(e) => return self.print(ct_error(lang, e)),
         }
         if !host.as_str().is_empty() {
-            let mut t = Text::<900>::new();
+            let mut t = Text::<1400>::new();
             let _ = write!(t, "{}", tr(lang, "term.ct.notice").replace_host(host.as_str()));
             self.print(t.as_str());
             let mut q = Text::<120>::new();
