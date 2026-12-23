@@ -292,6 +292,9 @@ pub fn run(
         image.manifest.layers.len(),
         size
     );
+    // Every container host has the same MAC: a port left from an earlier
+    // run must never reach this one.
+    crate::http::unpublish_all();
     for &(outer, inner) in ports {
         if let Err(e) = crate::http::publish(outer, inner, HOST_MAC) {
             crate::http::unpublish_all();
@@ -306,9 +309,7 @@ pub fn run(
     LIVE.store(size, Ordering::Release);
     let monitor = run_host();
     LIVE.store(0, Ordering::Release);
-    if !ports.is_empty() {
-        crate::http::unpublish_all();
-    }
+    crate::http::unpublish_all();
     let (outcome, output) = read_outcome(disk, size);
     let _ = disk.remove(&format!("{HOST}/disk.img"));
     // The monitor saves the guest's screen; the host has none.

@@ -1346,7 +1346,10 @@ impl Stack {
                 }
             }
             proto::NET_UNPUBLISH => {
-                let n = self.unpublish(badge, msg.data[0] as u16);
+                let Ok(outer) = u16::try_from(msg.data[0]) else {
+                    return reply_err(pending, EINVAL);
+                };
+                let n = self.unpublish(badge, outer);
                 reply_ok(pending, &[n as u64])
             }
             proto::PORT_OPEN => {

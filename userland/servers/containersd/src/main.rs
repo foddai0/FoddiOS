@@ -243,6 +243,8 @@ fn answer(
 }
 
 fn main() -> i32 {
+    // Ports an earlier containersd left published (it ended mid-run).
+    http::unpublish_all();
     let mut disk = match Mount::connect(VFS, "disk", DISK_BUF) {
         Ok(mut disk) => match store::prepare(&mut disk) {
             Ok(()) => {

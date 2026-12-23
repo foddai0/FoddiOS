@@ -97,6 +97,11 @@ impl Nat {
         Nat { map: [FREE; MAPPINGS], published: [NO_PUBLISH; PUBLISHED], told: [0; 2] }
     }
 
+    /// Whether TCP port `outer` is published to a machine.
+    pub fn is_published(&self, outer: u16) -> bool {
+        self.published_to(outer).is_some()
+    }
+
     fn published_to(&self, outer: u16) -> Option<Publish> {
         self.published.iter().find(|p| p.outer != 0 && p.outer == outer).copied()
     }
@@ -214,6 +219,7 @@ impl Stack {
                 } else if kind == Kind::Nat
                     && dst & MASK != gw_ip & MASK
                     && src & MASK == gw_ip & MASK
+                    && routable(dst)
                 {
                     self.nat_out(from, src, dst, proto, payload);
                 }
@@ -395,8 +401,11 @@ impl Stack {
             }
             None => return,
         };
-        // A published port's packets leave from its outer port.
+        // A published port's answers to the local network leave from its
+        // outer port; other flows from that port are translated as usual.
+        let local_dst = self.mask != 0 && dst & self.mask == self.ip & self.mask;
         if proto == PROTO_TCP
+            && local_dst
             && let Some(pb) = self.nat.published_from(src, inner_port)
             && pb.inner_mac == mac
         {
@@ -439,7 +448,16 @@ impl Stack {
         let mut ports = [0u8; 256];
         let n = crate::tcp::listening(self, &mut ports);
         let own = ports[..n * 2].chunks(2).any(|c| c == outer.to_le_bytes());
-        if own || self.nat.published_to(outer).is_some() {
+        // Never a port a FoddiOS service owns, even while it is off (the
+        // models API, MCP, a named firewall rule's port).
+        let reserved =
+            self.port_reserved(libfoddi::net::APP_BADGE_BASE, foddi_netfilter::Proto::Tcp, outer);
+        let same_inner = self
+            .nat
+            .published
+            .iter()
+            .any(|p| p.outer != 0 && p.inner_mac == mac && p.inner_port == inner);
+        if own || reserved || same_inner || self.nat.published_to(outer).is_some() {
             return Err(EBUSY);
         }
         let inner_ip = lease_for(NAT_NET | 1, &mac);
@@ -489,7 +507,14 @@ impl Stack {
             && let Some(p) = self.nat.published_to(be16(payload, 2))
         {
             // Only from the local network; dropped otherwise.
-            let local = self.mask != 0 && src & self.mask == self.ip & self.mask && src != self.ip;
+            // Not FoddiOS itself, nor the subnet's network or broadcast
+            // address.
+            let host = src & !self.mask;
+            let local = self.mask != 0
+                && src & self.mask == self.ip & self.mask
+                && src != self.ip
+                && host != 0
+                && host != !self.mask;
             if valid && local {
                 let mut buf = [0u8; MTU];
                 let b = &mut buf[..payload.len()];
@@ -525,4 +550,11 @@ impl Stack {
         }
         true
     }
+}
+
+/// Whether a NAT machine may send to `dst` through FoddiOS: never to a
+/// loopback, "this network" (0/8), multicast or broadcast address.
+fn routable(dst: u32) -> bool {
+    let first = dst >> 24;
+    first != 0 && first != 127 && dst < 0xe000_0000
 }

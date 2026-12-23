@@ -1111,7 +1111,7 @@ impl<'a> Term<'a> {
             return self.print(t.as_str());
         }
         if !ports.is_empty() {
-            let mut t = Text::<240>::new();
+            let mut t = Text::<400>::new();
             let _ = write!(t, "{}", tr(lang, "term.ct.published"));
             for p in ports {
                 let _ = write!(t, " {p}");
