@@ -23,11 +23,15 @@ pub const DEFAULT_PACK_SIZE: u32 = 16 << 20;
 /// credentials, and the keys that only make sense on this machine (the AI
 /// agents' keys and the apps' secrets with the key that opens them, sealed or
 /// not (ADR-0096), the web panel's and the remote desktop's).
-pub const NEVER: [&str; 10] = [
+pub const NEVER: [&str; 14] = [
     "FoddiOS/backup",
     "FoddiOS/device-key",
     "FoddiOS/user-keys",
     "FoddiOS/user-keys.new",
+    "FoddiOS/user-keys.copy",
+    "FoddiOS/files-key",
+    "FoddiOS/files-key.new",
+    "FoddiOS/files-key.copy",
     "FoddiOS/secrets",
     "FoddiOS/agent-keys.bin",
     "FoddiOS/agent-keys",

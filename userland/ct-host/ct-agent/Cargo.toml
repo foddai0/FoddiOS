@@ -1,0 +1,11 @@
+[package]
+name = "ct-agent"
+version = "0.1.0"
+edition = "2024"
+description = "The guest agent of the FoddiOS container host: /init of the small Linux VM that unpacks an image and runs one container (ADR-0056)"
+publish = false
+
+[dependencies]
+linux-rt = { path = "../linux-rt" }
+foddi-ctjob = { path = "../../../libc/ctjob" }
+foddi-oci = { path = "../../../libc/oci" }

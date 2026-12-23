@@ -48,6 +48,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bnx2"
+version = "0.1.0"
+dependencies = [
+ "foddi-bnx2",
+ "libfoddi",
+]
+
+[[package]]
 name = "browser"
 version = "0.1.0"
 dependencies = [
@@ -120,6 +128,7 @@ dependencies = [
 name = "containersd"
 version = "0.1.0"
 dependencies = [
+ "foddi-ctjob",
  "foddi-oci",
  "foddi-tls",
  "libfoddi",
@@ -170,6 +179,7 @@ dependencies = [
 name = "fat"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-locale",
  "foddi-part",
  "libfoddi",
@@ -204,6 +214,10 @@ dependencies = [
  "foddi-json",
  "foddi-smb",
 ]
+
+[[package]]
+name = "foddi-bnx2"
+version = "0.1.0"
 
 [[package]]
 name = "foddi-calc"
@@ -242,6 +256,10 @@ name = "foddi-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-ctjob"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-efiboot"
 version = "0.1.0"
 
@@ -260,6 +278,14 @@ version = "0.1.0"
 [[package]]
 name = "foddi-frd"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-frd-client"
+version = "0.1.0"
+dependencies = [
+ "foddi-frd",
+ "foddi-tls",
+]
 
 [[package]]
 name = "foddi-games"
@@ -336,6 +362,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-music"
+version = "0.1.0"
+dependencies = [
+ "foddi-math",
+]
+
+[[package]]
 name = "foddi-netfilter"
 version = "0.1.0"
 
@@ -403,6 +436,13 @@ dependencies = [
 [[package]]
 name = "foddi-sound"
 version = "0.1.0"
+
+[[package]]
+name = "foddi-speech"
+version = "0.1.0"
+dependencies = [
+ "foddi-llm",
+]
 
 [[package]]
 name = "foddi-tls"
@@ -585,6 +625,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "musicd"
+version = "0.1.0"
+dependencies = [
+ "foddi-image",
+ "foddi-music",
+ "libfoddi",
+]
+
+[[package]]
 name = "netd"
 version = "0.1.0"
 dependencies = [
@@ -650,6 +699,19 @@ dependencies = [
 name = "r8169"
 version = "0.1.0"
 dependencies = [
+ "libfoddi",
+]
+
+[[package]]
+name = "remote"
+version = "1.0.0"
+dependencies = [
+ "foddi-frd",
+ "foddi-frd-client",
+ "foddi-gfx",
+ "foddi-keymap",
+ "foddi-locale",
+ "foddi-tls",
  "libfoddi",
 ]
 
@@ -795,6 +857,7 @@ dependencies = [
  "foddi-llm",
  "foddi-math",
  "foddi-smb",
+ "foddi-speech",
  "foddi-tls",
  "foddi-wifi",
  "libfoddi",

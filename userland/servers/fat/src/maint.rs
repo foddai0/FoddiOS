@@ -6,11 +6,14 @@
 //! enough, links the run into a chain, points the directory entry at it,
 //! and only then frees the old chain: a crash in between leaves at worst
 //! clusters that belong to no file (which `fsck.fat` reclaims), never a
-//! damaged file. Directories are not moved.
+//! damaged file. Directories are not moved. An encrypted file is encrypted
+//! anew on the way, since the cipher depends on the sector; before the
+//! sign-in it stays where it is.
 
 use crate::cluster_buf;
 use crate::dir::{self, Node, Slot};
 use crate::volume::Volume;
+use alloc::vec::Vec;
 use libfoddi::fs::Fragmentation;
 use libfoddi::syscall::EIO;
 
@@ -24,6 +27,7 @@ const BATCH: usize = 32;
 pub struct File {
     pub first: u32,
     pub entry: Slot,
+    pub encrypted: bool,
 }
 
 /// The run structure of a file's chain: (clusters, runs). `EIO` for a
@@ -77,7 +81,7 @@ pub fn walk(vol: &mut Volume, mut visit: impl FnMut(&mut Volume, File) -> bool) 
                     }
                 } else if node.cluster != 0 && node.size > 0 {
                     let Some(entry) = node.entry else { continue };
-                    if !visit(vol, File { first: node.cluster, entry }) {
+                    if !visit(vol, File { first: node.cluster, entry, encrypted: node.encrypted }) {
                         return Ok(());
                     }
                 }
@@ -86,6 +90,37 @@ pub fn walk(vol: &mut Volume, mut visit: impl FnMut(&mut Volume, File) -> bool) 
                 break;
             }
             skip += BATCH;
+        }
+    }
+    Ok(())
+}
+
+/// Calls `visit` for every file, also empty ones, of the directory at
+/// `first` and all below it, until it returns false.
+pub fn each_file(
+    vol: &mut Volume,
+    first: u32,
+    visit: &mut dyn FnMut(&Node) -> bool,
+) -> Result<(), i64> {
+    let mut pending = Vec::new();
+    pending.push(first);
+    let mut seen = 0;
+    while let Some(dir) = pending.pop() {
+        seen += 1;
+        if seen > vol.cluster_count {
+            return Err(EIO); // a loop
+        }
+        let stopped = dir::scan_dir(vol, dir, |f| {
+            if f.node.is_dir {
+                if f.node.cluster != 0 {
+                    pending.push(f.node.cluster);
+                }
+                return false;
+            }
+            !visit(&f.node)
+        })?;
+        if stopped.is_some() {
+            break;
         }
     }
     Ok(())
@@ -122,6 +157,10 @@ fn move_file(vol: &mut Volume, file: File, clusters: u32) -> Result<Option<u32>,
             return Err(EIO);
         }
         vol.read_cluster(cur, buf)?;
+        if file.encrypted {
+            vol.crypt(cur, &mut buf[..n], false)?;
+            vol.crypt(target + i, &mut buf[..n], true)?;
+        }
         vol.write_cluster(target + i, &buf[..n])?;
         i += 1;
         c = vol.next(cur)?;
@@ -147,7 +186,7 @@ pub fn defrag(vol: &mut Volume, limit: u64, mut moved: impl FnMut(Slot, u32)) ->
     let mut error = None;
     walk(vol, |vol, file| {
         let Ok((clusters, runs)) = runs(vol, file.first) else { return true };
-        if runs <= 1 {
+        if runs <= 1 || (file.encrypted && vol.key.is_none()) {
             return true;
         }
         if step.moved >= limit {

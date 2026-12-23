@@ -36,6 +36,7 @@ mod datetime;
 mod device;
 mod devices;
 mod events;
+mod frd;
 mod graphics;
 mod health;
 mod programs;
@@ -253,8 +254,10 @@ pub const LIST_ROW_H: i32 = 30;
 const BLOCKED_SHOWN: usize = 3;
 /// The row that opens the Firewall page.
 const RULES_ROW: Rect = Rect::new(CONTENT_X, 340, CONTENT_W, ROW_H);
-/// The row that opens the Devices page.
-const DEVICES_ROW: Rect = Rect::new(CONTENT_X, 416, CONTENT_W, ROW_H);
+/// The tile that opens the Devices page: the left half of a row.
+const DEVICES_ROW: Rect = Rect::new(CONTENT_X, 416, (CONTENT_W - 12) / 2, ROW_H);
+/// The tile that opens the Remote desktop page: the right half.
+const FRD_ROW: Rect = Rect::new(CONTENT_X + (CONTENT_W + 12) / 2, 416, (CONTENT_W - 12) / 2, ROW_H);
 const BLOCKED_CARD: Rect =
     Rect::new(CONTENT_X, 488, CONTENT_W, 44 + BLOCKED_SHOWN as i32 * LIST_ROW_H + 4);
 /// The Firewall page: a card to add a rule, then the list of rules.
@@ -328,6 +331,9 @@ enum Page {
     Sound,
     /// Network > Firewall: the allow rules.
     Firewall,
+    /// Network > Remote desktop: FoddiOS Remote Desktop's switch and
+    /// status (ADR-0063).
+    RemoteDesktop,
     /// Network > Connection: IPv4 and IPv6 in detail.
     Connection,
     /// Network > Devices: the home network map (A5).
@@ -366,6 +372,10 @@ enum Page {
 enum Target {
     Nav(usize),
     Row(usize),
+    /// The Remote desktop tile of the Network page.
+    FrdLink,
+    /// A part of the Remote desktop page.
+    Frd(frd::Part),
     /// A shortcut tile on Home.
     HomeRow(usize),
     /// The button of the Claude card on Home.
@@ -629,6 +639,8 @@ struct Settings<'a> {
     sound: sound::Page,
     security: security::Page,
     backup: backup::Page,
+    /// Network > Remote desktop.
+    frd: frd::Page,
     accounts: accounts::Page,
 }
 
@@ -706,9 +718,12 @@ impl Settings<'_> {
     /// The section a sub-page belongs to (shown before it in the title).
     fn parent(&self) -> usize {
         match self.page {
-            Page::Firewall | Page::Connection | Page::Devices | Page::Device | Page::Wifi => {
-                NAV_NETWORK
-            }
+            Page::Firewall
+            | Page::Connection
+            | Page::Devices
+            | Page::Device
+            | Page::RemoteDesktop
+            | Page::Wifi => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -794,6 +809,9 @@ impl Settings<'_> {
                 if self.net_rect(DEVICES_ROW).contains(x, y) {
                     return Some(Target::Devices);
                 }
+                if self.net_rect(FRD_ROW).contains(x, y) {
+                    return Some(Target::FrdLink);
+                }
                 self.net_rect(RULES_ROW).contains(x, y).then_some(Target::FirewallRules)
             }
             Page::Connection => {
@@ -822,6 +840,9 @@ impl Settings<'_> {
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Device => self
                 .device_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
+            Page::RemoteDesktop => self
+                .frd_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Firewall => {
                 if self.crumb_rect().contains(x, y) {
@@ -1008,6 +1029,7 @@ impl Settings<'_> {
             Page::Section(NAV_CLAUDE) => self.draw_claude(c),
             Page::Section(NAV_NETWORK) => self.draw_network(c),
             Page::Firewall => self.draw_firewall(c),
+            Page::RemoteDesktop => self.draw_frd(c),
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
             Page::Device => self.draw_device(c),
@@ -1069,9 +1091,12 @@ impl Settings<'_> {
 
         let current = match self.page {
             Page::Section(i) => i,
-            Page::Firewall | Page::Connection | Page::Devices | Page::Device | Page::Wifi => {
-                NAV_NETWORK
-            }
+            Page::Firewall
+            | Page::Connection
+            | Page::Devices
+            | Page::Device
+            | Page::RemoteDesktop
+            | Page::Wifi => NAV_NETWORK,
             Page::Displays
             | Page::Sound
             | Page::Storage
@@ -1446,7 +1471,14 @@ impl Settings<'_> {
         Self::card(c, r, self.state(Target::Devices));
         self.icon(c, r.x + 18, r.y + 16, icons::NETWORK, true);
         f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.devices"), color::foreground());
-        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.desc"), color::muted());
+        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.tile"), color::muted());
+        ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
+        // FoddiOS Remote Desktop.
+        let r = self.net_rect(FRD_ROW);
+        Self::card(c, r, self.state(Target::FrdLink));
+        self.icon(c, r.x + 18, r.y + 16, icons::MONITOR, true);
+        f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.frd"), color::foreground());
+        f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.frd.desc"), color::muted());
         ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // Blocked senders. With a Wi-Fi card there is no room for them: the
         // security log lists them too.
@@ -2630,6 +2662,11 @@ impl Settings<'_> {
                 self.load_network();
                 "firewall"
             }
+            Page::RemoteDesktop => {
+                self.frd.reload(self.sharing_disk.as_mut());
+                self.frd.report();
+                "remote desktop"
+            }
             Page::Device => {
                 self.load_device();
                 "device"
@@ -2846,6 +2883,8 @@ impl Settings<'_> {
             Target::Program(a) => self.programs_click(d, a),
             Target::BudgetStep(i) => self.step_budget(i),
             Target::FirewallRules => self.open(Page::Firewall),
+            Target::FrdLink => self.open(Page::RemoteDesktop),
+            Target::Frd(part) => self.frd_click(part),
             Target::SecurityLog => self.open(Page::SecurityLog),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
@@ -3211,6 +3250,7 @@ fn main() -> i32 {
         winapps: winapps::Page::new(),
         sound: sound::Page::new(),
         security: security::Page::new(),
+        frd: frd::Page::new(),
         backup: backup::Page::new(),
         accounts: accounts::Page::new(),
         update_status: None,
@@ -3258,6 +3298,7 @@ fn main() -> i32 {
         s.storage.storage.watch(d.notification, DISKS_CHANGED, libfoddi::storage::WATCH_SETTINGS);
 
     let mut wifi_followed = false;
+    let mut files_followed = false;
     loop {
         let Ok(bits) = d.wait() else { return 1 };
         let mut dirty = false;
@@ -3278,8 +3319,19 @@ fn main() -> i32 {
             // Without the page, the next question waits until it is back.
             dirty |= s.backup_poll();
         }
+        if bits & frd::TICK != 0 {
+            s.frd.armed = false;
+            if s.page == Page::RemoteDesktop && s.frd.reload(s.sharing_disk.as_mut()) {
+                s.frd.report();
+                dirty = true;
+            }
+        }
         if bits & wifi::WIFI_TICK != 0 {
             wifi_followed = false;
+        }
+        if bits & accounts::FILES_TICK != 0 {
+            files_followed = false;
+            dirty |= s.accounts_files_tick();
         }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
@@ -3315,10 +3367,19 @@ fn main() -> i32 {
         if s.page == Page::Graphics && s.gpu.busy() && (dirty || bits & GPU_TICK != 0) {
             let _ = libfoddi::ipc::notify_after(d.notification, GPU_TICK, 500);
         }
+        // The server's status is read again once a second while its page
+        // is open.
+        if s.page == Page::RemoteDesktop && !s.frd.armed {
+            s.frd.armed =
+                libfoddi::ipc::notify_after(d.notification, frd::TICK, frd::TICK_MS).is_ok();
+        }
         // The Wi-Fi page follows the networks as they come and go.
         if s.page == Page::Wifi && !wifi_followed {
             wifi_followed = true;
             dirty |= s.wifi_tick(&d);
+        }
+        if !files_followed {
+            files_followed = s.accounts_follow(d.notification);
         }
         if dirty {
             redraw(s, &mut win, &d);

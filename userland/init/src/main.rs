@@ -163,6 +163,10 @@ fn main() -> i32 {
     // `wifitest`: Wi-Fi with a stand-in card (ADR-0097).
     let wifi_test = shifts >> 47 & 1 != 0 && !RELEASE;
     let shifts = shifts & !(0x1ffff << 47);
+    // The display server's: the colour shifts, and in server mode the
+    // flag that keeps the desktop off this machine's screens.
+    let display_shifts =
+        (shifts & 0xff_ffff) | if server_mode { display::START_CONSOLE } else { 0 };
     println!("init: starting system services{}", if RELEASE { " (release image)" } else { "" });
 
     // Graphics: the PS/2 driver and the desktop shell both talk to the
@@ -178,6 +182,11 @@ fn main() -> i32 {
             .expect("init: mint");
     let display_gpu = ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_GPU)
         .expect("init: mint");
+    // The server console draws on this machine's screens, apart from the
+    // desktop (ADR-0063).
+    let display_console =
+        ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_CONSOLE)
+            .expect("init: mint");
     let display_shell =
         ipc::cap_mint(display_ep, rights::SEND | rights::GRANT, display::BADGE_SHELL)
             .expect("init: mint");
@@ -231,6 +240,14 @@ fn main() -> i32 {
     // What a program without any permission has.
     let audio_plain =
         ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
+
+    // The music player's service (ADR-0110), under its own audiod badge.
+    let musicd_ep = ipc::endpoint_create().expect("init: endpoint");
+    let musicd_audio =
+        ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
+    let musicd_claude =
+        ipc::cap_mint(musicd_ep, rights::SEND | rights::GRANT, libfoddi::music::BADGE_CLAUDE)
+            .expect("init: mint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -301,6 +318,9 @@ fn main() -> i32 {
     let authd_claude =
         ipc::cap_mint(authd_ep, rights::SEND | rights::GRANT, libfoddi::auth::BADGE_CLAUDE)
             .expect("init: mint");
+    // authd hands the key of the encrypted files to the server of /disk.
+    let authd_fat =
+        ipc::cap_mint(fat_ep, rights::SEND | rights::GRANT, fs::KEYS_BADGE).expect("init: mint");
     // vmmd's endpoint: the Virtual machines app (through the shell) lists,
     // creates, starts and stops machines.
     let vmmd_ep = ipc::endpoint_create().expect("init: endpoint");
@@ -323,6 +343,10 @@ fn main() -> i32 {
     let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
     let containersd_net =
         ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
+    // The container host's port on netd's switch: machine 30, which vmmd
+    // never uses (its machines start at 32).
+    let containersd_vm =
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 0x100 + 30).expect("init: mint");
     let llmd_claude = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 3).expect("init: mint");
     // claude-d reads the state of the backups (and may do nothing else).
     let backupd_claude =
@@ -565,7 +589,7 @@ fn main() -> i32 {
                 Grant::all(display_ep),
                 Grant::only(FRAMEBUFFER, rights::READ | rights::WRITE),
             ],
-            [width, height, pitch, shifts],
+            [width, height, pitch, display_shifts],
             true,
         )
         .interactive(),
@@ -689,7 +713,11 @@ fn main() -> i32 {
         // The user's password and the key it protects (ADR-0096).
         Service::new(
             "authd",
-            &[Grant::only(authd_ep, rights::RECV), Grant::only(vfs_ep, rights::SEND)],
+            &[
+                Grant::only(authd_ep, rights::RECV),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(authd_fat, rights::SEND),
+            ],
             [0; 4],
             true,
         ),
@@ -729,6 +757,7 @@ fn main() -> i32 {
                 Grant::only(llmd_claude, rights::SEND),
                 Grant::only(authd_claude, rights::SEND),
                 Grant::only(consent_asker, rights::SEND),
+                Grant::only(musicd_claude, rights::SEND),
             ],
             [0; 4],
             false,
@@ -850,13 +879,17 @@ fn main() -> i32 {
             true,
         ),
         Service::new("consentd", &[Grant::only(consentd_ep, rights::RECV)], [0; 4], true),
-        // Containers (ADR-0056): the image store and image pulls.
+        // Containers (ADR-0056): the image store, image pulls, and the
+        // container host it runs as a virtual machine (one vmm).
         Service::new(
             "containersd",
             &[
-                Grant::only(vfs_ep, rights::SEND),
+                // Passed on to the container host's monitor.
+                Grant::only(vfs_ep, rights::SEND | rights::GRANT),
                 Grant::only(containersd_ep, rights::RECV),
                 Grant::all(containersd_net),
+                Grant::all(HYPERVISOR),
+                Grant::all(containersd_vm),
             ],
             [0; 4],
             true,
@@ -919,6 +952,11 @@ fn main() -> i32 {
                 Grant::all(shell_mail),
                 // Questions about other AI programs; passed on to nobody.
                 Grant::only(consent_shell, rights::SEND),
+                // Containers, unbadged: the shell mints a badge for each
+                // Terminal (ADR-0056).
+                Grant::only(containersd_ep, rights::SEND | rights::GRANT),
+                // The music player next to the taskbar.
+                Grant::only(musicd_ep, rights::SEND),
             ],
             [slot, 0, 0, 0],
             true,
@@ -927,7 +965,7 @@ fn main() -> i32 {
         // shell with `server` on the command line).
         Service::new(
             "srvcon",
-            &[Grant::only(display_shell, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
+            &[Grant::only(display_console, rights::SEND), Grant::only(vfs_ep, rights::SEND)],
             [0; 4],
             true,
         ),
@@ -959,6 +997,17 @@ fn main() -> i32 {
         Service::new(
             "audiod",
             &[Grant::only(audio_dev_client, rights::SEND), Grant::only(audiod_ep, rights::RECV)],
+            [0; 4],
+            true,
+        ),
+        // The music player's service: library, queue and playback.
+        Service::new(
+            "musicd",
+            &[
+                Grant::only(musicd_ep, rights::RECV),
+                Grant::only(vfs_ep, rights::SEND),
+                Grant::only(musicd_audio, rights::SEND),
+            ],
             [0; 4],
             true,
         ),
@@ -1533,10 +1582,10 @@ fn main() -> i32 {
             false,
         ),
     ];
-    // Without a framebuffer there is nothing to draw on.
-    let graphical = |name: &str| name == "display" || name == "shell" || name == "srvcon";
     for (i, s) in services.iter_mut().enumerate() {
-        if width == 0 && graphical(s.name) {
+        // Without a framebuffer the console has nothing to draw on; the
+        // desktop still runs, for remote sessions (ADR-0063).
+        if width == 0 && s.name == "srvcon" {
             s.keep_alive = false;
             continue;
         }
@@ -1600,8 +1649,10 @@ fn main() -> i32 {
         {
             continue;
         }
-        // One of the two takes the screen; a server runs no Windows demos.
-        if (server_mode && matches!(s.name, "shell" | "winrun"))
+        // A server's screen shows the console and its desktop is for
+        // remote sessions only (ADR-0063); it runs no Windows demos and
+        // plays no music.
+        if (server_mode && matches!(s.name, "winrun" | "musicd"))
             || (!server_mode && s.name == "srvcon")
         {
             s.keep_alive = false;

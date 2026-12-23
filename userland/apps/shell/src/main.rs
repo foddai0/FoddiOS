@@ -23,7 +23,8 @@
 //! Settings only, ADR-0049), 19 = `audiod` (SEND and GRANT), 20 = `authd` (the password,
 //! ADR-0096), 21 = the Wi-Fi service (passed on to Settings only, ADR-0097),
 //! 22 = `claude-d` and 23 = the shell itself with the badges of Mail (passed on
-//! to Mail), 24 = `consentd` (passed on to nobody, ADR-0101).
+//! to Mail), 24 = `consentd` (passed on to nobody, ADR-0101),
+//! 25 = the music service (ADR-0110).
 //! Start argument 0: the system slot (0
 //! when running live from the ISO, which offers the installer).
 //!
@@ -42,6 +43,7 @@ mod desktop;
 mod health_card;
 mod input;
 mod lock;
+mod music;
 mod notify;
 mod profile;
 mod quick;
@@ -110,6 +112,11 @@ pub const SHELL_MAIL: ipc::Handle = 23;
 /// Questions about other AI programs (`consentd`): kept here, so that no
 /// app can answer them.
 pub const CONSENT: ipc::Handle = 24;
+/// The container service (`containersd`), unbadged: the shell mints a
+/// badge for each Terminal (ADR-0056).
+pub const CONTAINERS: ipc::Handle = 25;
+/// The music service (`musicd`): the player next to the taskbar.
+pub const MUSIC: ipc::Handle = 26;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {
@@ -143,6 +150,10 @@ pub const APP_EXIT_SHIFT: u32 = 8;
 /// The next frame of the quick panel's opening (above the running apps
 /// and the two bits of the sound control).
 pub const TIMER_QUICK: u64 = 1 << 18;
+/// musicd signals it when another song plays, or the songs change.
+pub const MUSIC_CHANGED: u64 = 1 << 19;
+/// The next frame of the music player.
+pub const TIMER_MUSIC: u64 = 1 << 20;
 
 fn main() -> i32 {
     // Nobody is signed in yet, also when the shell starts again after a

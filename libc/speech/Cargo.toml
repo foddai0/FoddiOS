@@ -1,0 +1,9 @@
+[package]
+name = "foddi-speech"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS speech to text: log-mel front end and Whisper-type encoder-decoder inference on the CPU (ADR-0109)"
+publish = false
+
+[dependencies]
+foddi-llm = { path = "../llm" }

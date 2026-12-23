@@ -45,4 +45,7 @@ has "$kept" "anna.serra@foddios.test" "the Microsoft account was not kept"
 for secret in "$password" "Ecco la foto" "Ricevuto."; do
     ! grep -qF -- "$secret" <<<"$kept" || fail "a password or a message is on the disk: ${secret:0:3}…"
 done
+# Sealed by authd, and nowhere else on the disk.
+[[ -n "$(mdir -b -i "$img" ::/FoddiOS/secrets)" ]] || fail "the accounts will not stay signed in"
+! grep -qaF -- "$password" "$img" || fail "the password can be read on the disk"
 echo "mail: the servers and the disk have what they should"

@@ -1,0 +1,16 @@
+[package]
+name = "remote"
+version = "1.0.0"
+edition = "2024"
+description = "FoddiOS app: use another FoddiOS computer from this one (FoddiOS Remote Desktop client)"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }
+foddi-tls = { path = "../../libc/tls" }
+foddi-frd = { path = "../../libc/frd" }
+foddi-frd-client = { path = "../../clients/core" }
+foddi-keymap = { path = "../../libc/keymap" }

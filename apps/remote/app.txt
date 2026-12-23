@@ -1,0 +1,9 @@
+id remote
+version 1.0.0
+name.en Remote
+name.it Remote
+icon MONITOR_SMARTPHONE
+color 4f46e5
+service netfiles
+order 68
+pinned no

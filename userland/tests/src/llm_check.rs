@@ -19,6 +19,10 @@
 //! With AVX2 it first checks that the kernel keeps the wide registers of
 //! two threads that compute at the same time.
 //!
+//! It also runs the speech-to-text engine (ADR-0109) on the tiny speech
+//! models and the test sound of `tools/speech/mktiny.py`, when the folder
+//! has them, and compares the greedy tokens with the reference's.
+//!
 //! Capabilities: 0 = the vfs endpoint, 1 = llmd (badge 1), 2 = netd.
 
 #![no_std]
@@ -51,6 +55,7 @@ const NETD: Handle = 2;
 const LLMD_BUF: u64 = 0x3000_0000;
 const NET_BUF: u64 = 0x4000_0000;
 const MODELS: [&str; 3] = ["tiny-llama-f32", "tiny-llama-mixed", "tiny-qwen2-k"];
+const SPEECH: [&str; 2] = ["tiny-whisper-f32", "tiny-whisper-mixed"];
 
 /// A stack for the second thread of [`wide_registers`].
 const STACK: u64 = 0x5800_0000;
@@ -200,6 +205,33 @@ fn check(name: &str, data: &[u8], expect: &str) -> Result<(usize, u64), String> 
         }
     }
     Ok((texts, ms))
+}
+
+/// Transcribes the test sound with one tiny speech model and compares the
+/// greedy tokens and the text with the reference's; returns the time taken.
+fn check_speech(data: &[u8], sound: &[u8], expect: &str) -> Result<u64, String> {
+    let file = Gguf::parse(data).map_err(|e| alloc::format!("{e:?}"))?;
+    let model = foddi_speech::model::Model::load(&file).map_err(|e| alloc::format!("{e:?}"))?;
+    let samples: Vec<f32> =
+        sound.chunks_exact(4).map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
+    let start = libfoddi::syscall::uptime_ms();
+    let mel = foddi_speech::mel::log_mel(&samples, model.config.n_mels);
+    let audio = model.encode(&mel);
+    let got = model.transcribe(&audio, "it", 10).map_err(|e| alloc::format!("{e:?}"))?;
+    let ms = libfoddi::syscall::uptime_ms() - start;
+    for line in expect.lines() {
+        if let Some(want) = line.strip_prefix("greedy ")
+            && got != ids(want)
+        {
+            return Err(alloc::format!("greedy tokens {got:?}"));
+        }
+        if let Some(want) = line.strip_prefix("text ")
+            && model.vocab.text(&got) != unhex(want)
+        {
+            return Err("text".into());
+        }
+    }
+    Ok(ms)
 }
 
 /// The reference's greedy answer as text, up to the first token that ends
@@ -538,6 +570,25 @@ fn main() -> i32 {
             Err(e) => {
                 println!("llm-check: {name}: differs from the reference: {e}");
                 failed += 1;
+            }
+        }
+    }
+    if let Some(sound) = read(&mut disk, "FoddiOS/llm-test/sound.f32") {
+        for name in SPEECH {
+            let (Some(data), Some(expect)) = (
+                read(&mut disk, &alloc::format!("FoddiOS/llm-test/{name}.gguf")),
+                read(&mut disk, &alloc::format!("FoddiOS/llm-test/{name}.expect")),
+            ) else {
+                println!("llm-check: {name}: cannot read the test files");
+                failed += 1;
+                continue;
+            };
+            match check_speech(&data, &sound, &String::from_utf8_lossy(&expect)) {
+                Ok(ms) => println!("llm-check: {name}: transcribed as the reference ({ms} ms)"),
+                Err(e) => {
+                    println!("llm-check: {name}: differs from the reference: {e}");
+                    failed += 1;
+                }
             }
         }
     }

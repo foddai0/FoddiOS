@@ -3,12 +3,15 @@
 //! Capabilities: 0 = display server endpoint (SEND, client badge), 1 = vfs
 //! endpoint (SEND), 2 = system control (the process list, ending
 //! processes), 3 = claude-d (SEND), 4 = netd with a badge of its own
-//! (SEND; absent when the shell could not make one). Start argument 0:
-//! the language.
+//! (SEND; absent when the shell could not make one), 5 = containersd with
+//! a badge of its own (SEND; absent with 4). Start argument 0: the
+//! language.
 //!
 //! Paths start at `/`, whose entries are the mounted file systems
 //! (`/disk`, `/boot`, `/vol1`...). Commands: `help`, `ls`, `cd`, `pwd`,
-//! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`, and
+//! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`,
+//! `containers` (`images`, `pull`, `run`, `rmi`, `stop`: ADR-0056; what a
+//! container prints is logged only as a count), and
 //! `ask <question>`: anything else that reads like a sentence (two words
 //! or more) goes to Claude as well, which answers in the terminal and may
 //! use its tools (files, apps, system state); a destructive step waits
@@ -38,6 +41,7 @@ use foddi_locale::{Lang, Text, tr};
 use libfoddi::claude::{
     AGENT_CLAUDE, AgentName, Claude, Piece, STOP_MAX_TOKENS, STOP_REFUSAL, confirm_key,
 };
+use libfoddi::containers::{self as ct, Containers};
 use libfoddi::display::Surface;
 use libfoddi::display::{Display, EventKind, FLAG_DECORATED, LAYER_NORMAL, PLACE_AUTO, key};
 use libfoddi::fs::{self, Mount};
@@ -52,6 +56,7 @@ const VFS: Handle = 1;
 const SYSTEM: Handle = 2;
 const CLAUDE: Handle = 3;
 const NETD: Handle = 4;
+const CONTAINERS: Handle = 5;
 
 static MONO: &[u8] = include_bytes!("../../../../assets/fonts/geist-mono-regular-14.ffnt");
 
@@ -69,9 +74,22 @@ const KEEP: usize = 120;
 const VISIBLE: usize = ((H - 2 * PAD) / LINE_H) as usize;
 const HISTORY: usize = 16;
 /// Commands whose whole line may go to the log.
-const KNOWN: [&str; 14] = [
-    "help", "clear", "cls", "pwd", "cd", "ls", "dir", "cat", "type", "ps", "kill", "ping",
-    "uptime", "exit",
+const KNOWN: [&str; 15] = [
+    "help",
+    "clear",
+    "cls",
+    "pwd",
+    "cd",
+    "ls",
+    "dir",
+    "cat",
+    "type",
+    "ps",
+    "kill",
+    "ping",
+    "uptime",
+    "exit",
+    "containers",
 ];
 /// Commands whose argument is a path: logged without it.
 const PATH_ARGS: [&str; 5] = ["cd", "ls", "dir", "cat", "type"];
@@ -83,6 +101,7 @@ const MOUNTS: usize = 6;
 const MOUNT_BUF: u64 = 0x1000_0000;
 const NET_BUF: u64 = 0x1800_0000;
 const CLAUDE_BUF: u64 = 0x1900_0000;
+const CONTAINERS_BUF: u64 = 0x1a00_0000;
 /// The most bytes `cat` shows.
 const CAT_MAX: usize = 16 * 1024;
 
@@ -159,6 +178,9 @@ struct Term<'a> {
     sentences_ok: Option<AgentName>,
     /// While set, printed text stays out of the log; counts the lines.
     private: Option<usize>,
+    containers: Option<Containers>,
+    /// A `containers` command, done after the next redraw.
+    containers_cmd: Option<Line>,
     done: bool,
 }
 
@@ -332,6 +354,13 @@ impl<'a> Term<'a> {
             "echo" | "ask" | "claude" => {
                 println!("terminal: $ {name} ({} characters)", command.chars().count())
             }
+            // The image name is logged, the arguments only counted: they
+            // may hold anything.
+            "containers" => {
+                let mut w = command.split_whitespace().skip(1);
+                let (sub, image) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+                println!("terminal: $ containers {sub} {image} ({} arguments)", w.count())
+            }
             _ if PATH_ARGS.contains(&name) && command.split_whitespace().nth(1).is_some() => {
                 println!("terminal: $ {name} (a path)")
             }
@@ -406,6 +435,11 @@ impl<'a> Term<'a> {
             },
             "uptime" => self.uptime(),
             "exit" => self.done = true,
+            "containers" => {
+                let mut c = Line::EMPTY;
+                c.set(command[name.len()..].trim_start());
+                self.containers_cmd = Some(c);
+            }
             "ask" | "claude" => {
                 let rest = command[name.len()..].trim_start();
                 if rest.is_empty() {
@@ -878,6 +912,206 @@ impl<'a> Term<'a> {
         }
     }
 
+    /// `containers ...`: the container service (ADR-0056).
+    fn containers(&mut self, d: &mut Display, win: &mut Surface, args: &str) {
+        let lang = self.lang;
+        if self.containers.is_none() {
+            self.containers = Containers::connect(CONTAINERS, CONTAINERS_BUF).ok();
+        }
+        if self.containers.is_none() {
+            return self.print(tr(lang, "term.ct.unavailable"));
+        }
+        let mut words = args.split_whitespace();
+        let sub = words.next().unwrap_or("");
+        let name = words.next();
+        let mut rest = [""; 32];
+        let mut n_rest = 0;
+        for w in words.take(32) {
+            rest[n_rest] = w;
+            n_rest += 1;
+        }
+        match (sub, name) {
+            ("images" | "ls", _) => self.ct_images(),
+            ("pull", Some(image)) => self.ct_pull(d, win, image),
+            ("run", Some(image)) => self.ct_run(d, win, image, &rest[..n_rest]),
+            ("rmi", Some(image)) => {
+                let r = self.containers.as_mut().map(|c| c.remove(image));
+                let mut t = Text::<240>::new();
+                let _ = match r {
+                    Some(Ok(blobs)) => write!(
+                        t,
+                        "{} {image} ({blobs} {})",
+                        tr(lang, "term.ct.removed"),
+                        tr(lang, "term.ct.blobs")
+                    ),
+                    Some(Err(e)) => write!(t, "{image}: {}", ct_error(lang, e)),
+                    None => Ok(()),
+                };
+                self.print(t.as_str());
+            }
+            ("stop", _) => {
+                let r = self.containers.as_mut().map(|c| c.stop());
+                let key = if matches!(r, Some(Ok(()))) {
+                    "term.ct.stopped"
+                } else {
+                    "term.ct.none_running"
+                };
+                self.print(tr(lang, key));
+            }
+            _ => self.print(tr(lang, "term.ct.usage")),
+        }
+    }
+
+    fn ct_images(&mut self) {
+        let lang = self.lang;
+        let Some(c) = self.containers.as_mut() else { return };
+        match c.images() {
+            Ok((0, _)) => self.print(tr(lang, "term.ct.no_images")),
+            Ok((_, list)) => {
+                // Copied out: printing needs `self`.
+                let mut text = Text::<4096>::new();
+                for l in list.lines() {
+                    let (name, digest) = l.split_once('\t').unwrap_or((l, ""));
+                    let short = digest.get(..19).unwrap_or(digest);
+                    let _ = writeln!(text, "{name}  {short}");
+                }
+                let shown = text.as_str().trim_end_matches('\n');
+                let mut copy = Text::<4096>::new();
+                let _ = copy.write_str(shown);
+                self.print(copy.as_str());
+            }
+            Err(e) => self.print(ct_error(lang, e)),
+        }
+    }
+
+    /// Waits for the job to finish, keeping the window drawn; Escape stops
+    /// a running container.
+    fn ct_wait(&mut self, d: &mut Display, win: &mut Surface) -> Option<ct::Job> {
+        loop {
+            self.present(d, win);
+            while let Some(e) = d.next_event() {
+                if e.is(EventKind::Close) {
+                    syscall::exit(0);
+                }
+                if e.is(EventKind::Key) && e.code == key::ESCAPE {
+                    let _ = self.containers.as_mut().map(|c| c.stop());
+                }
+            }
+            let job = self.containers.as_mut()?.job().ok()?;
+            if job.state != ct::JOB_RUNNING {
+                return Some(job);
+            }
+            syscall::sleep_ms(200);
+        }
+    }
+
+    fn ct_pull(&mut self, d: &mut Display, win: &mut Surface, image: &str) {
+        let lang = self.lang;
+        let Some(c) = self.containers.as_mut() else { return };
+        let mut host = Text::<128>::new();
+        match c.pull(image, false) {
+            Ok(None) => {}
+            Ok(Some(h)) => {
+                let _ = host.write_str(h);
+            }
+            Err(e) => return self.print(ct_error(lang, e)),
+        }
+        if !host.as_str().is_empty() {
+            let mut t = Text::<1400>::new();
+            let _ = write!(t, "{}", tr(lang, "term.ct.notice").replace_host(host.as_str()));
+            self.print(t.as_str());
+            let mut q = Text::<120>::new();
+            let _ = write!(q, "{} {}", tr(lang, "term.ct.notice_ask"), tr(lang, "term.yes_no"));
+            self.print(q.as_str());
+            self.present(d, win);
+            let yes = wait_yes_no(d, lang);
+            println!(
+                "terminal: the user {} the registry notice",
+                if yes { "accepted" } else { "declined" }
+            );
+            if !yes {
+                return self.print(tr(lang, "term.ct.not_pulled"));
+            }
+            let r = self.containers.as_mut().map(|c| c.pull(image, true));
+            if let Some(Err(e)) = r {
+                return self.print(ct_error(lang, e));
+            }
+        }
+        let mut t = Text::<240>::new();
+        let _ = write!(t, "{} {image}", tr(lang, "term.ct.pulling"));
+        self.print(t.as_str());
+        let Some(job) = self.ct_wait(d, win) else { return };
+        let mut t = Text::<400>::new();
+        let msg = self.containers.as_ref().map(|c| c.message(&job)).unwrap_or("");
+        let key = if job.state == ct::JOB_DONE { "term.ct.pulled" } else { "term.ct.pull_failed" };
+        let _ = write!(t, "{}: {msg}", tr(lang, key));
+        self.print(t.as_str());
+    }
+
+    fn ct_run(&mut self, d: &mut Display, win: &mut Surface, image: &str, args: &[&str]) {
+        let lang = self.lang;
+        let Some(c) = self.containers.as_mut() else { return };
+        if let Err(e) = c.run(image, args) {
+            let mut t = Text::<240>::new();
+            let _ = write!(t, "{image}: {}", ct_error(lang, e));
+            return self.print(t.as_str());
+        }
+        let mut t = Text::<240>::new();
+        let _ =
+            write!(t, "{} {image} {}", tr(lang, "term.ct.starting"), tr(lang, "term.ct.escape"));
+        self.print(t.as_str());
+        let Some(job) = self.ct_wait(d, win) else { return };
+        if job.state == ct::JOB_FAILED {
+            let mut t = Text::<400>::new();
+            let msg = self.containers.as_ref().map(|c| c.message(&job)).unwrap_or("");
+            let _ = write!(t, "{}: {msg}", tr(lang, "term.ct.run_failed"));
+            return self.print(t.as_str());
+        }
+        // The container's output: shown, logged only as a count.
+        self.private = Some(0);
+        self.new_line();
+        let mut at = 0;
+        let mut chunk = [0u8; 4096];
+        while at < job.log_len {
+            let n = match self.containers.as_mut().map(|c| c.log(at)) {
+                Some(Ok(b)) if !b.is_empty() => {
+                    let n = b.len().min(chunk.len());
+                    chunk[..n].copy_from_slice(&b[..n]);
+                    n
+                }
+                _ => break,
+            };
+            // Whole UTF-8 characters only.
+            let text = match core::str::from_utf8(&chunk[..n]) {
+                Ok(t) => t,
+                Err(e) if e.valid_up_to() > 0 => {
+                    core::str::from_utf8(&chunk[..e.valid_up_to()]).unwrap_or("")
+                }
+                Err(_) => "?",
+            };
+            let used = text.len().max(1);
+            self.append(text);
+            at += used;
+        }
+        // The line after the output's last newline stays out.
+        let last = (self.first + self.count - 1) % KEEP;
+        if self.lines[last].as_str().is_empty() {
+            self.count -= 1;
+        } else {
+            self.log_last();
+        }
+        let lines = self.private.take().unwrap_or(0);
+        println!("terminal: the container printed {lines} line(s)");
+        let mut t = Text::<200>::new();
+        let _ = match job.ran {
+            ct::RAN_EXITED => write!(t, "{} {}", tr(lang, "term.ct.exited"), job.code),
+            ct::RAN_NOT_STARTED => write!(t, "{} ({})", tr(lang, "term.ct.not_started"), job.code),
+            ct::RAN_NOT_PREPARED => write!(t, "{}", tr(lang, "term.ct.not_prepared")),
+            _ => write!(t, "{}", tr(lang, "term.ct.stopped")),
+        };
+        self.print(t.as_str());
+    }
+
     fn present(&self, d: &Display, win: &mut Surface) {
         let mut c = Canvas::new(win.pixels(), W, H, W as usize);
         self.draw(&mut c);
@@ -939,6 +1173,46 @@ fn wait_yes_no(d: &mut Display, lang: Lang) -> bool {
                 }
             }
         }
+    }
+}
+
+/// What an error from containersd means, in the user's language.
+fn ct_error(lang: Lang, e: i64) -> &'static str {
+    tr(
+        lang,
+        match e {
+            syscall::ENOENT => "term.ct.not_pulled_yet",
+            syscall::EBUSY => "term.ct.busy",
+            syscall::EINVAL => "term.ct.bad_name",
+            _ => "term.ct.error",
+        },
+    )
+}
+
+/// `{host}` in a catalog text replaced by a registry host.
+trait ReplaceHost {
+    fn replace_host<'a>(&'a self, host: &'a str) -> HostText<'a>;
+}
+
+impl ReplaceHost for str {
+    fn replace_host<'a>(&'a self, host: &'a str) -> HostText<'a> {
+        HostText(self, host)
+    }
+}
+
+struct HostText<'a>(&'a str, &'a str);
+
+impl core::fmt::Display for HostText<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        let mut parts = self.0.split("{host}");
+        if let Some(p) = parts.next() {
+            f.write_str(p)?;
+        }
+        for p in parts {
+            f.write_str(self.1)?;
+            f.write_str(p)?;
+        }
+        Ok(())
     }
 }
 
@@ -1011,6 +1285,8 @@ fn main() -> i32 {
         implicit: false,
         sentences_ok: None,
         private: None,
+        containers: None,
+        containers_cmd: None,
         done: false,
     };
     if term.mount_of("/disk").is_err() {
@@ -1051,6 +1327,10 @@ fn main() -> i32 {
         }
         if term.question.is_some() {
             term.ask(&mut d, &mut win);
+            term.present(&d, &mut win);
+        }
+        if let Some(c) = term.containers_cmd.take() {
+            term.containers(&mut d, &mut win, c.as_str());
             term.present(&d, &mut win);
         }
     }

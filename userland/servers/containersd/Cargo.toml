@@ -7,5 +7,6 @@ publish = false
 
 [dependencies]
 libfoddi = { path = "../../../libc/libfoddi" }
+foddi-ctjob = { path = "../../../libc/ctjob" }
 foddi-oci = { path = "../../../libc/oci" }
 foddi-tls = { path = "../../../libc/tls" }

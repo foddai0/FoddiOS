@@ -137,6 +137,9 @@ pub const WM_DISPLAYCHANGE: u32 = 0x007e;
 pub const WM_SYSCOMMAND: u32 = 0x0112;
 pub const WM_TIMER: u32 = 0x0113;
 pub const WM_DPICHANGED: u32 = 0x02e0;
+pub const WM_CLIPBOARDUPDATE: u32 = 0x031d;
+pub const CF_UNICODETEXT: u32 = 13;
+pub const GMEM_MOVEABLE: u32 = 2;
 pub const BM_SETCHECK: u32 = 0x00f1;
 
 pub const SIZE_MINIMIZED: usize = 1;
@@ -179,6 +182,7 @@ pub const SW_SHOWNOACTIVATE: i32 = 4;
 pub const SW_MINIMIZE: i32 = 6;
 pub const MF_STRING: u32 = 0x0000;
 pub const MF_SEPARATOR: u32 = 0x0800;
+pub const MF_CHECKED: u32 = 0x0008;
 pub const MONITORINFOF_PRIMARY: u32 = 1;
 pub const MDT_EFFECTIVE_DPI: u32 = 0;
 pub const DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2: isize = -4;
@@ -207,6 +211,11 @@ pub const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 2;
 #[link(name = "kernel32")]
 unsafe extern "system" {
     pub fn GetModuleHandleW(name: *const u16) -> HANDLE;
+    pub fn GlobalAlloc(flags: u32, bytes: usize) -> HANDLE;
+    pub fn GlobalFree(mem: HANDLE) -> HANDLE;
+    pub fn GlobalLock(mem: HANDLE) -> *mut core::ffi::c_void;
+    pub fn GlobalUnlock(mem: HANDLE) -> i32;
+    pub fn GlobalSize(mem: HANDLE) -> usize;
     pub fn GetUserDefaultUILanguage() -> u16;
 }
 
@@ -256,6 +265,12 @@ unsafe extern "system" {
     pub fn SetCapture(hwnd: HWND) -> HWND;
     pub fn ReleaseCapture() -> i32;
     pub fn GetCapture() -> HWND;
+    pub fn AddClipboardFormatListener(hwnd: HWND) -> i32;
+    pub fn OpenClipboard(owner: HWND) -> i32;
+    pub fn CloseClipboard() -> i32;
+    pub fn EmptyClipboard() -> i32;
+    pub fn GetClipboardData(format: u32) -> HANDLE;
+    pub fn SetClipboardData(format: u32, mem: HANDLE) -> HANDLE;
     pub fn MoveWindow(hwnd: HWND, x: i32, y: i32, w: i32, h: i32, repaint: i32) -> i32;
     pub fn AdjustWindowRectEx(rect: *mut RECT, style: u32, menu: i32, ex_style: u32) -> i32;
     pub fn SetProcessDpiAwarenessContext(context: isize) -> i32;
@@ -287,6 +302,9 @@ unsafe extern "system" {
     pub fn GetAsyncKeyState(key: i32) -> i16;
     pub fn GetSystemMenu(hwnd: HWND, revert: i32) -> HANDLE;
     pub fn AppendMenuW(menu: HANDLE, flags: u32, id: usize, text: *const u16) -> i32;
+    pub fn CheckMenuItem(menu: HANDLE, id: u32, flags: u32) -> u32;
+    pub fn RegisterClipboardFormatW(name: *const u16) -> u32;
+    pub fn IsClipboardFormatAvailable(format: u32) -> i32;
 }
 
 #[link(name = "shcore")]

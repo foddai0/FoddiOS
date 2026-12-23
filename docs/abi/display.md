@@ -21,6 +21,7 @@ badge identifies it:
 | 2 | Desktop shell (from init) | `WINDOW_*`, `CLIENT_*`, `OUTPUT_CONFIGURE`, `POINTER_EASE`, `SCREEN_LOCK`, `INPUT_IDLE` |
 | 3 | GPU driver (from init through devmgr) | `GPU_REGISTER` |
 | 4 | Remote desktop server (from init; its test `remote-check` until the server exists) | `REMOTE_*`, `INPUT_POINTER`, `INPUT_KEY`, `INPUT_CODE` |
+| 5 | Server console `srvcon` (from init) | its one surface is shown on the machine's screens in server mode, apart from the desktop |
 | 16+ | Apps, minted by the server on `CLIENT_NEW` and handed to the app by the shell | – |
 | 16+ with bit 32 | System apps (Settings), minted with `CLIENT_NEW` bit 0 | `OUTPUT_CONFIGURE`, `POINTER_EASE` |
 
@@ -162,7 +163,7 @@ Coordinates travel packed as `x << 32 | y` (each an `i32`).
 | 17 | `WINDOW_ACTIVATE` | `data[0]` id | – (shows, raises and focuses; minimizes if already focused) |
 | 18 | `CLIENT_NEW` | `data[0]` bit 0: system client | `cap` = new client capability, `data[0]` its badge |
 | 19 | `CLIENT_GONE` | `data[0]` badge | – (its surfaces are destroyed) |
-| 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer, bit 2 not a screen of this machine (a remote session's) |
+| 20 | `OUTPUT_LIST` | `data[0]` index | `data[0]` 1 if it exists, `data[1]` x,y, `data[2]` w,h, `data[3]` bit 0 main screen, bit 1 eased pointer, bit 2 not a screen of this machine (a remote session's, or the parked one) |
 | 29 | `DISPLAY_STATS` | – | `data[0]` frames composed since start, `data[1]` pixels composed, `data[2]` time spent composing (time-stamp counter ticks), `data[3]` 1 when a GPU driver drives the screens, `data[4]` number of screens (any client, ADR-0072) |
 | 30 | `SCREEN_LOCK` | `data[0]` surface, 0 to unlock (shell only, ADR-0096). While locked, only that surface is shown and gets input; the other screens are black, also after the surface or the shell is gone | – |
 | 31 | `INPUT_IDLE` | – (shell only) | `data[0]` ms since the last key, pointer movement or remote input |
@@ -254,8 +255,35 @@ gives the memory and polls, so a slow network cannot hold up the desktop.
 in the order they were listed, with one primary (the first marked, else
 the first). The pointer goes to the middle of the primary screen, windows
 left on no screen move to it, and every client gets `OutputsChanged`. A
-commit during a session replaces the session's screens. `REMOTE_END`
-brings back the machine's own screens.
+commit during a session replaces the session's screens: the previous
+ones stay the desktop until the commit, so the desktop does not pass
+through the machine's own screens. Maximized windows take the size of
+the screen they are on now. `REMOTE_END` brings back the machine's own
+screens.
+
+While the desktop is on remote screens the machine's own screens show a
+padlock on a dark background, and its keyboard and mouse do nothing (a
+key that was down when the session began may still come up). There is
+no way yet to take the desktop back from the machine itself.
+
+**Server mode, and a machine without a screen.** With bit 24 of the
+fourth start argument (`START_CONSOLE`, set by init for the `server`
+boot entry), or with no framebuffer at all, the desktop is never on the
+machine's own screens. It starts on a *parked screen*, 1024x768 of
+memory that nobody sees; `REMOTE_COMMIT` moves it to the session's
+screens and `REMOTE_END` back to the parked one. The machine's keyboard
+and mouse never reach it (the power button still shuts the machine
+down). Nothing locks or signs out when a session ends: programs keep
+running, and the next administrator who signs in gets the desktop as it
+was left, open windows included. The machine's screens, if any, show what the
+client with badge 5 (`BADGE_CONSOLE`, the server console `srvcon`)
+draws: its `DISPLAY_HELLO` answers with the size of the machine's first
+screen, and its one surface is copied to the top left of each of them
+whenever it is shown or presented; it is no part of the desktop (no
+stacking, no focus, no events for it). The padlock is not used.
+`OUTPUT_LIST` sets bit 2 of the flags while the desktop is on remote
+screens or parked: the shell then keeps a moving wallpaper still, since
+each of its frames would redraw every remote screen.
 
 The server draws each remote screen into its memory exactly as into a
 scanout buffer, pointer included, and notes every rectangle it changed in
@@ -277,6 +305,6 @@ pointer at a point of the desktop (clamped to the screens) and reports
 buttons and the wheel as `INPUT_MOUSE` does. Keys come as `INPUT_KEY`.
 
 Not yet: telling the server when the process holding badge 4 dies during
-a session (the remote screens then stay until the next `REMOTE_END`), a
-lock picture on the machine's own screens during a session, and a machine
-with no screen of its own at boot.
+a session (the remote screens then stay until the next `REMOTE_END`),
+taking the desktop back at the machine after signing in there, and a
+machine with no screen of its own at boot.

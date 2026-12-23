@@ -39,3 +39,4 @@ stable, versioned interface the apps move to a repository of their own
 | Calendar | `calendar/` | 1.0.0 |
 | Mail | `mail/` | 1.0.0 |
 | Games | `games/` | 1.0.0 |
+| Remote | `remote/` | 1.0.0 |

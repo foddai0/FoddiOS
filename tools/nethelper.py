@@ -615,6 +615,15 @@ OPT_STEPS = [
 ]
 
 
+# Music by name (ADR-0110): it looks at the playlists, starts one and, when
+# asked for the next song, goes on.
+MUSIC_STEPS = [("list_music", {"kind": "playlists"}), ("play_music", {"name": "inesistente"}),
+               ("play_music", {"name": "serata"})]
+NEXT_SONG_STEPS = [("music_control", {"action": "next"})]
+# After it has read a file, it must ask before it starts anything.
+READ_MUSIC_STEPS = [("read_file", {"path": "nota.txt"}), ("play_music", {"name": "serata"})]
+
+
 def agent_round_blocks(k, steps=AGENT_STEPS):
     """The content blocks the stand-in sends in tool round k."""
     name, args = steps[k]
@@ -925,6 +934,10 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return self.agent(request, k, [], rounds)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
             return self.agent(request, k, APP_STEPS if "apri" in question else AGENT_STEPS)
+        if "play_music" in tools and ("musica" in question or "prossima" in question):
+            return self.agent(request, k, MUSIC_STEPS if "musica" in question else NEXT_SONG_STEPS)
+        if "play_music" in tools and "ascolta" in question:
+            return self.agent(request, k, READ_MUSIC_STEPS)
         question = messages[-1]["content"]
         if isinstance(question, list):
             question = " ".join(b.get("text", "") for b in question)
@@ -1800,8 +1813,9 @@ def registry_layer(members):
             elif kind == "link":
                 info.type, info.linkname = tarfile.SYMTYPE, data
             else:
-                info.size, info.mode = len(data), 0o755 if name.startswith("bin/") else 0o644
-            t.addfile(info, io.BytesIO(data) if kind == "file" else None)
+                executable = kind == "exec" or name.startswith("bin/")
+                info.size, info.mode = len(data), 0o755 if executable else 0o644
+            t.addfile(info, io.BytesIO(data) if kind in ("file", "exec") else None)
     raw = buf.getvalue()
     return raw, gzip.compress(raw, mtime=0)
 
@@ -1810,7 +1824,7 @@ def sha(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def registry_image(layers, cmd):
+def registry_image(layers, cmd, user=""):
     """Blobs and the manifest of an image made of `layers` (lists of tar
     members). Returns (blobs by digest, manifest bytes)."""
     blobs = {}
@@ -1822,7 +1836,8 @@ def registry_image(layers, cmd):
         descs.append({"mediaType": "application/vnd.oci.image.layer.v1.tar+gzip", "digest": sha(gz), "size": len(gz)})
     config = json.dumps({
         "architecture": "amd64", "os": "linux",
-        "config": {"Env": ["PATH=/bin"], "Entrypoint": ["/app/hello"], "Cmd": cmd, "WorkingDir": "/app"},
+        "config": {"Env": ["PATH=/bin", "GREETING=hello"], "Entrypoint": ["/app/hello"], "Cmd": cmd,
+                   "WorkingDir": "/app", "User": user},
         "rootfs": {"type": "layers", "diff_ids": diff_ids},
     }, sort_keys=True).encode()
     blobs[sha(config)] = config
@@ -1834,13 +1849,25 @@ def registry_image(layers, cmd):
     return blobs, manifest
 
 
+# The program of test/hello is our own test program, built for Linux
+# (userland/ct-host/ct-hello): the container test runs it.
+CT_HELLO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "userland", "ct-host", "target",
+                        "x86_64-unknown-none", "release", "ct-hello")
+
+
 def registry_content():
+    try:
+        with open(CT_HELLO, "rb") as f:
+            hello = f.read()
+    except OSError:
+        hello = b"#!test\n"
     base = [("bin", "dir", b""), ("bin/sh", "file", b"#!test\n"), ("bin/ash", "link", "sh"),
             ("etc", "dir", b""), ("etc/hostname", "file", b"container\n"), ("etc/os-release", "file", b"NAME=test\n"),
-            ("app", "dir", b""), ("app/hello.txt", "file", b"Hello from a container\n")]
+            ("etc/passwd", "file", b"root:x:0:0:root:/:/bin/sh\nbox:x:1000:1000:box:/app:/bin/sh\n"),
+            ("app", "dir", b""), ("app/hello", "exec", hello), ("app/hello.txt", "file", b"Hello from a container\n")]
     upper = [("etc/.wh.os-release", "file", b""), ("app/greeting", "file", b"ciao\n")]
     repos = {}
-    blobs, manifest = registry_image([base, upper], ["--ciao"])
+    blobs, manifest = registry_image([base, upper], ["--ciao"], user="box")
     index = json.dumps({
         "schemaVersion": 2, "mediaType": "application/vnd.oci.image.index.v1+json",
         "manifests": [

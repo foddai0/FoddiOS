@@ -139,9 +139,13 @@ pub fn resolve(path: &str) -> Result<Resolved, u32> {
 /// programs only get the registry hives (`C:\FoddiOS\Registry`), like
 /// the file servers, which do not share the folder at all.
 fn is_private(rest: &[&str]) -> bool {
-    rest.len() >= 2
-        && rest[0].eq_ignore_ascii_case("FoddiOS")
-        && !rest[1].eq_ignore_ascii_case("Registry")
+    match rest {
+        [top, ..] if top.eq_ignore_ascii_case(".snapshots") => true,
+        [top, next, ..] => {
+            top.eq_ignore_ascii_case("FoddiOS") && !next.eq_ignore_ascii_case("Registry")
+        }
+        _ => false,
+    }
 }
 
 /// The Windows path of a FoddiOS path ("/disk/a/b" -> "C:\a\b").
@@ -570,6 +574,16 @@ fn may_change(path: &str) -> bool {
     f == l || f.strip_prefix(&l).is_some_and(|rest| rest.starts_with('\\'))
 }
 
+/// A path that a program may remove or give another name: not the system
+/// folder itself, whose name the checks of `is_private` go by.
+fn movable(path: &str) -> Result<Resolved, u32> {
+    let r = writable(path)?;
+    if r.path.eq_ignore_ascii_case("FoddiOS") {
+        return Err(werr::ACCESS_DENIED);
+    }
+    Ok(r)
+}
+
 pub fn create_dir(path: &str) -> Result<(), u32> {
     let r = writable(path)?;
     let m = mount(r.mount)?;
@@ -586,12 +600,12 @@ pub fn remove(path: &str, dir: bool) -> Result<(), u32> {
     if is_dir != dir {
         return Err(if dir { werr::DIRECTORY } else { werr::ACCESS_DENIED });
     }
-    let r = writable(path)?;
+    let r = movable(path)?;
     mount(r.mount)?.remove(&r.path).map_err(win_error)
 }
 
 pub fn rename(from: &str, to: &str, replace: bool) -> Result<(), u32> {
-    let (a, b) = (writable(from)?, writable(to)?);
+    let (a, b) = (movable(from)?, movable(to)?);
     let m = mount(a.mount)?;
     if let Ok(f) = m.open(&b.path) {
         let is_dir = f.is_dir;

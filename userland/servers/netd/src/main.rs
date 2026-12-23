@@ -6,7 +6,8 @@
 //! It talks to the network card driver through the NIC protocol and serves
 //! programs through the protocol in `libfoddi::net`. One thread: a single
 //! endpoint receives client calls and, through a bound notification, the
-//! driver's "frames waiting" signal (bit 0) and a 100 ms timer (bit 1).
+//! driver's "frames waiting" signal (bit 0), a 100 ms timer (bit 1) and a
+//! timer for waits that end before the next tick (bit 2).
 //! Calls that wait for the network keep their reply token and are answered
 //! later.
 //!
@@ -87,6 +88,8 @@ const DEFAULT_RULES: [(u16, &str); 5] =
 const EV_FRAMES: u64 = 1;
 const EV_TIMER: u64 = 2;
 const EV_LINK: u64 = proto::NIC_LINK_EVENT;
+/// A `NET_WAIT` call's time ran out before the next tick.
+const EV_WAIT: u64 = 8;
 const TICK_MS: u64 = 100;
 
 const NIC_BUF_ADDR: u64 = 0x1000_0000;
@@ -219,6 +222,8 @@ pub struct Stack {
     fw_line_second: u64,
     fw_lines: u32,
     waits: [Option<Wait>; 8],
+    /// When the timer for the waits (`EV_WAIT`) fires; 0: not armed.
+    wait_timer: u64,
     pub tcp: &'static mut tcp::Sockets,
     /// The virtual switch for virtual machines' network cards.
     sw: &'static mut switch::Switch,
@@ -936,6 +941,19 @@ impl Stack {
         }
     }
 
+    /// A wait that ends before the next tick gets a timer of its own, so
+    /// a short timeout (a remote desktop's frame time) is not stretched to
+    /// the tick. One timer serves the earliest such wait.
+    fn arm_waits(&mut self, now: u64) {
+        let Some(first) = self.waits.iter().flatten().map(|w| w.deadline).min() else { return };
+        if first >= now + TICK_MS || (self.wait_timer != 0 && self.wait_timer <= first) {
+            return;
+        }
+        if ipc::notify_after(EVENTS, EV_WAIT, first.saturating_sub(now).max(1)).is_ok() {
+            self.wait_timer = first;
+        }
+    }
+
     // ------------------------------------------------- manual IPv4 address
 
     /// Uses an address set by hand instead of DHCP.
@@ -1506,6 +1524,7 @@ impl Stack {
                 };
                 let deadline = uptime_ms().saturating_add(msg.data[1]);
                 self.waits[slot] = Some(Wait { pending, want_write: msg.data[0], deadline });
+                self.arm_waits(uptime_ms());
             }
             _ => reply_err(pending, EINVAL),
         }
@@ -1587,6 +1606,7 @@ fn main() -> i32 {
             fw_line_second: 0,
             fw_lines: 0,
             waits: [None; 8],
+            wait_timer: 0,
             // SAFETY: the only reference to SOCKETS, held by the stack.
             tcp: &mut *core::ptr::addr_of_mut!(SOCKETS),
             // SAFETY: the only reference to SWITCH, held by the stack.
@@ -1634,6 +1654,12 @@ fn main() -> i32 {
             if bits & EV_TIMER != 0 {
                 stack.tick();
                 let _ = ipc::notify_after(EVENTS, EV_TIMER, TICK_MS);
+            }
+            if bits & EV_WAIT != 0 {
+                let now = uptime_ms();
+                stack.wait_timer = 0;
+                stack.check_waits(now);
+                stack.arm_waits(now);
             }
             continue;
         }

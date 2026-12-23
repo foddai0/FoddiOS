@@ -1,15 +1,25 @@
 # Installing FoddiOS on a Dell PowerEdge R710
 
 Dell, PowerEdge, PERC and iDRAC are trademarks of Dell Inc. or its
-subsidiaries; FoddiOS is not affiliated with or endorsed by Dell.
+subsidiaries; FoddiOS is not affiliated with or endorsed by Dell. Broadcom
+and NetXtreme are trademarks of Broadcom Inc.; FoddiOS is not affiliated
+with or endorsed by Broadcom, QLogic or Marvell. Rufus and balenaEtcher
+are named only as tools to write the image.
 
 What is supported (ADR-0037, tested in an emulated R710, not yet on the
 real machine): the processors (one is used for now), the memory, disks
 behind a PERC 6/i or PERC H700 RAID controller, the screen, the keyboard and
 mouse through the BIOS's USB emulation (also the iDRAC's remote console),
-the serial console on COM2. The built-in Broadcom network ports have no driver yet: add an Intel
-gigabit PCIe card (for example an Intel I350 or 82576 server card) for
-networking.
+the serial console on COM2, and the network on the first built-in
+Broadcom port (ADR-0102: written without the hardware, so the first boot
+on the real server is its first real test). This R710 is the first real
+machine FoddiOS runs on.
+
+**Network cable: plug it into port 1** (labelled "1" or "Gb1" on the
+back panel). Only that port is used for now. If an Intel gigabit
+PCIe card (for example an I350 or 82576 server card) is installed,
+FoddiOS uses it instead: it is the safer choice if the Broadcom port does
+not work.
 
 ## 1. Prepare the RAID controller
 
@@ -34,9 +44,14 @@ anything you need first.
 
 Either:
 
-- **USB stick**: write `foddios.iso` to a stick (for example with Rufus in
-  "DD image" mode, or `dd` on Linux), plug it in and choose it with **F11**
-  (BIOS Boot Manager); or
+- **USB stick**: write `foddios.iso` to a stick of at least 1 GB (its
+  content is erased) with **balenaEtcher** (Windows, macOS, Linux: *Flash
+  from file*, pick the stick, *Flash*), with **Rufus** (Windows: when it
+  asks, choose *"Write in DD Image mode"*, not ISO mode), or with `dd` on
+  Linux. Plug it into a USB port of the server and choose it with **F11**
+  (BIOS Boot Manager; it is listed under the hard disks or as "USB"). This
+  path is tested in an emulated R710 (the ISO on a USB stick on a USB 2
+  controller, booted by the BIOS and installed onto a PERC H700); or
 - **iDRAC virtual media**: open the iDRAC web page, launch the Virtual
   Console, choose *Virtual Media > Map CD/DVD* and pick `foddios.iso`, then
   restart and press **F11** to boot from the "Virtual CD".
@@ -49,9 +64,23 @@ VD 0"...); pick one, confirm twice. **Everything on the chosen virtual disk
 is erased.** At the end remove the stick (or unmap the virtual CD) and
 restart: the server boots FoddiOS from the RAID controller.
 
+## 5. First start and updates
+
+After the restart, FoddiOS starts from the PERC's virtual disk. With the
+cable in port 1 it gets an address from your router (DHCP) and checks for
+updates by itself, at start and every six hours (Settings > Updates shows
+the state). The update package comes from the project's releases on
+GitHub, which sees the server's IP address; writing `off` in
+`/system/foddios/server` turns the checks off. An update is installed
+next to the running system and used at the next restart.
+
 ## If something does not work
 
 Boot the ISO again and choose **FoddiOS: hardware report** in the boot
-menu. It lists the controllers and what FoddiOS does with each. Take a
-photo of the screen; with serial redirection on COM2 the same log can be
-read with `ssh` to the iDRAC and the `console com2` command.
+menu. It lists the controllers and what FoddiOS does with each; the
+network driver writes every step of its start (lines beginning with
+`bnx2:`), including the one that failed and why. Take a photo of the
+screen; with serial redirection on COM2 the same log can be read with
+`ssh` to the iDRAC and the `console com2` command, and copied as text.
+Send the `devmgr:` and `bnx2:` lines (they include the network port's
+hardware (MAC) address; remove it if you post the log publicly).

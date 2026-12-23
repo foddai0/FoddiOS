@@ -30,6 +30,7 @@ pub enum T {
     Window,
     Minimize,
     Disconnect,
+    ShareClipboard,
 }
 
 pub fn text(lang: Lang, t: T) -> &'static str {
@@ -80,6 +81,7 @@ pub fn text(lang: Lang, t: T) -> &'static str {
         T::Window => ("Window", "Finestra"),
         T::Minimize => ("Minimize", "Riduci a icona"),
         T::Disconnect => ("Disconnect", "Disconnetti"),
+        T::ShareClipboard => ("Share the clipboard", "Condividi gli appunti"),
     };
     match lang {
         Lang::En => en,
@@ -128,6 +130,7 @@ mod tests {
             T::Window,
             T::Minimize,
             T::Disconnect,
+            T::ShareClipboard,
         ] {
             assert!(!text(Lang::En, t).is_empty() && !text(Lang::It, t).is_empty());
             assert_eq!(text(Lang::En, t).contains("{}"), text(Lang::It, t).contains("{}"));

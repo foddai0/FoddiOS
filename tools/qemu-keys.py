@@ -6,7 +6,7 @@ Used by tools/qemu-test.sh (QEMU_KEYS).
 Usage: qemu-keys.py <monitor-socket> <serial-log> <marker> <action>...
 Actions:
   a, shift-a, ret, spc, backspace ...  a key (QEMU `sendkey` names)
-  type:TEXT       types TEXT on the US layout: letters, digits and . , : / @ -
+  type:TEXT       types TEXT on the US layout: letters, digits and . , : / @ - =
                   (_ is a space)
   move:DX,DY      relative mouse motion (DX, DY may be negative)
   press, release  left mouse button
@@ -23,6 +23,9 @@ Actions:
                   still look after the previous until's match. For lines whose
                   order against the others depends on timing.
   wait:SECONDS    pause
+  log:PATH        from here on `until` reads the serial log PATH, from its
+                  present end (and `seen` all of it): for a test with two
+                  machines, where what this one does shows in the other's log
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
                   Start menu's search: Ctrl+Escape, waits for the menu, the
@@ -47,7 +50,7 @@ import time
 sock_path, log_path, marker, *actions = sys.argv[1:]
 
 KEY_NAMES = {"-": "minus"}
-TYPED = {"-": "minus", ".": "dot", ",": "comma", ":": "shift-semicolon", "@": "shift-2", "/": "slash", "_": "spc"}
+TYPED = {"-": "minus", ".": "dot", ",": "comma", ":": "shift-semicolon", "@": "shift-2", "/": "slash", "_": "spc", "=": "equal"}
 
 # The first-boot setup (ADR-0096), kept here because the Makefile's scripts
 # repeat it and a recipe is one argument of the shell (128 KiB at most).
@@ -232,6 +235,13 @@ def repeatable(action):
 # something that must not be repeated came after it.
 replay_from = None
 for i, action in enumerate(actions):
+    if action.startswith("log:"):
+        log_path = action[4:]
+        # Counted as `wait_for` reads it, without the terminal codes (a
+        # UEFI firmware writes many).
+        seen = len(read_log()) if os.path.exists(log_path) else 0
+        replay_from = None
+        continue
     if action.startswith("seen:"):
         text = action[5:].replace("_", " ")
         if not seen_anywhere(text, UNTIL_SECONDS):
