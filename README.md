@@ -153,9 +153,16 @@ FoddiOS does not send your name or settings anywhere by itself. Your name is
 also the name of your folder in `Users`, so the assistant you chose for the chat
 (Claude or another AI service) sees it when it lists or opens files there, and
 backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services are encrypted with it on the disk. Your
-files are not. The backup passphrase and the passwords, keys and sign-in tokens
-of backup destinations, cloud accounts included, are encrypted the same way, so
+keys of Claude and other AI services are encrypted with it on the disk. The backup passphrase and the passwords, keys and sign-in tokens
+of backup destinations, cloud accounts included, are encrypted the same way.
+Your files are not, unless you turn that on in Settings > Accounts for the
+files in your folder. Their names, sizes and dates stay readable, and so does
+everything outside `Users`, such as the calendar and the logs. From the
+sign-in until the next restart, every program, AI agents and network shares
+included, can open them, also while the screen is locked. If you lose both the
+password and the recovery code, these files are lost, so keep a backup. Older
+FoddiOS versions and other systems cannot open them and can damage them. With
+a password,
 after a restart scheduled backups, and the AI work FoddiOS does in the
 background, wait until you have signed in. Without a
 password, whoever has the disk can read all of these too and open your backups.
@@ -256,7 +263,7 @@ FoddiOS contains its own, unaudited implementations of cryptography (TLS,
 AES, ChaCha20, X25519, P-256, Ed25519 and others, and the WPA2 and WPA3
 sign-in, although no Wi-Fi card is supported yet), and the encryption of
 its backups is experimental and unaudited too. So are the user password
-(Argon2id) and the store it protects. The cryptography offered to
+(Argon2id), the store it protects and the encryption of your files. The cryptography offered to
 Windows programs (bcrypt, CryptoAPI, crypt32, DPAPI) runs on the same code;
 DPAPI's key is stored unencrypted in the user's registry hive and its data cannot
 be exchanged with Windows. Do not rely on them to

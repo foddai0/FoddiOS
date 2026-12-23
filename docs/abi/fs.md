@@ -52,6 +52,10 @@ Every request after `ATTACH` uses the client's shared buffer (64 KiB).
 | 21 `SNAPSHOT` | `data[0]` 0 list, 1 make, 2 delete, 3 go back to; `data[1]` position (list) or length of the name in the buffer | list: name in the buffer, `data[0]` its length, `data[1]` when it was made; `ENOENT` past the last |
 | 22 `CHECK` | – | `data[0]` problems, `data[1]` files, `data[2]` folders, `data[3]` blocks in use, `data[4]` blocks lost (the volume is read in full and not changed) |
 | 23 `IDENTITY` | `data[0]` user number, `data[1]` 1, `data[2]` groups (at most 16), whose numbers are in the buffer (4 bytes each); `data[1]` 0: for itself again | – (`EINVAL` from servers without permissions, which refuse nothing) |
+| 24 `ENCRYPT` | `data[0]` 1 encrypt the files under `Users/`, 0 change them back; `data[1..5]` their key; only from `authd`, on `/disk`, without `ATTACH` (ADR-0112) | – (`EPERM` from anyone else) |
+| 25 `ENCRYPTION` | – | `data[0]` bit 0 on, bit 1 encrypted files can be opened; `data[1]` files changed; `data[2]` files left out; `data[3]` 1 while there are more to change (`fat` only) |
+
+An encrypted file answers `EACCES` to `OPEN` until `authd` has sent the key.
 
 `IDENTITY` says for whom a client asks from then on. A client that never
 sends it asks for itself and is not limited; it is for the file servers of

@@ -82,8 +82,9 @@ at the start, and when screens of the same number and sizes come back.
 The interface says the first point before the password is set; the rest is
 documented here.
 
-- **Files are not encrypted.** Whoever holds the disk can read documents,
-  the profile and the logs. Encrypting the disk is separate work.
+- **Files are not encrypted by the password alone.** Whoever holds the disk
+  can read documents, the profile and the logs. The files in the user's
+  folder can be encrypted since ADR-0112, when the user turns that on.
 - **Older copies of the backup secrets.** FoddiOS 1.1.0 kept the backup
   passphrase and the credentials (passwords, keys, cloud sign-in tokens) in
   `FoddiOS/backup/` in plain text; later builds sealed them with a key of
@@ -95,7 +96,8 @@ documented here.
   leaves the user's hands.
 - **Somebody who can change the disk** can delete `user-keys`: FoddiOS then
   starts without a password. The secrets stay closed, since their key is
-  gone with the file. The same happens when the file is damaged beyond
+  gone with the file and its copy (ADR-0112). The same happens when both
+  are damaged beyond
   reading: an unreadable file is not a reason to lock the user out of files
   that are readable on the disk anyway.
 - **Backups made before this version** can contain the device key and the

@@ -157,7 +157,7 @@ a text file; with one, the device key is encrypted with it (ADR-0096). Removing 
 old text file frees its blocks but does not overwrite them, so a key that was once saved as
 text may still be found on the raw disk until those blocks are reused: replace such a key at
 the provider if the disk leaves your hands. The password does not remove old copies left
-in free blocks, and the user's files are not encrypted (ADR-0096, "What this does not protect").
+in free blocks, and the user's files are not encrypted unless the user turns that on (ADR-0112).
 An older copy of the store put back in
 place still opens: there is no rollback protection.
 

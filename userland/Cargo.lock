@@ -161,6 +161,7 @@ dependencies = [
 name = "fat"
 version = "0.1.0"
 dependencies = [
+ "foddi-crypto",
  "foddi-locale",
  "foddi-part",
  "libfoddi",

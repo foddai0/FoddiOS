@@ -141,6 +141,19 @@ pub const FS_CHECK: u64 = 22;
 /// do answers `EACCES`; a file stays open with the rights it was opened
 /// with. Servers without permissions answer `EINVAL` and refuse nothing.
 pub const FS_IDENTITY: u64 = 23;
+/// FS, `/disk` only: the key of the encrypted files, from `authd` after the
+/// sign-in (badge [`KEYS_BADGE`]; `EPERM` from anyone else). `data[0]` 1:
+/// the files under `Users/` are to be encrypted, 0: they are to be changed
+/// back; `data[1..5]` the key, little endian. It needs no `FS_ATTACH`.
+/// Until then an encrypted file answers `EACCES` when it is opened.
+pub const FS_ENCRYPT: u64 = 24;
+/// FS: how far that is. Reply: `data[0]` bit 0 on, bit 1 the files can be
+/// opened; `data[1]` files changed since the choice or the start; `data[2]`
+/// files left out (no room for a second copy, or an error); `data[3]` 1
+/// while there are more to change.
+pub const FS_ENCRYPTION: u64 = 25;
+/// `authd`'s badge on the server of `/disk`; `vfs` counts its own from 1.
+pub const KEYS_BADGE: u64 = 1 << 63;
 /// Groups of a user at most ([`FS_IDENTITY`]).
 pub const MAX_USER_GROUPS: usize = 16;
 
@@ -151,6 +164,17 @@ pub const SET_MODIFIED: u64 = 8;
 pub const SET_ACCESS: u64 = 16;
 /// Entries of an access list at most.
 pub const MAX_ACCESS: usize = 32;
+
+/// The answer to [`FS_ENCRYPTION`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Encryption {
+    pub on: bool,
+    /// Files changed since the choice or the start, and those left out.
+    pub done: u64,
+    pub left_out: u64,
+    /// There are more to change.
+    pub working: bool,
+}
 
 /// One entry of a file's access list: a user's or a group's rights.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1054,6 +1078,17 @@ impl Mount {
     pub fn statfs(&mut self) -> Result<(u64, u64), i64> {
         let reply = self.call_plain(Message::new(FS_STATFS))?;
         Ok((reply.data[0], reply.data[1]))
+    }
+
+    /// How far the encryption of the user's files is ([`FS_ENCRYPTION`]).
+    pub fn encryption(&mut self) -> Result<Encryption, i64> {
+        let r = self.call_plain(Message::new(FS_ENCRYPTION))?;
+        Ok(Encryption {
+            on: r.data[0] & 1 != 0,
+            done: r.data[1],
+            left_out: r.data[2],
+            working: r.data[3] == 1,
+        })
     }
 
     /// The volume label (FAT32: up to 11 characters), into `out`; empty

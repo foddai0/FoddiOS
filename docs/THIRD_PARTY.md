@@ -18,6 +18,13 @@ FoddiOS code is written from scratch. The following third-party components are u
 
 The local model engine (`libc/llm`, ADR-0055) reads the GGUF file format and the ggml weight formats defined by the ggml/llama.cpp project (MIT). It contains no code from that project.
 
+The bit-sliced AES S-box in `libc/crypto/src/xts.rs` is written after the
+logic circuit published by Joan Boyar and René Peralta, "A new combinational
+logic minimization technique with applications to cryptology" (SEA 2010;
+[ePrint 2009/191](https://eprint.iacr.org/2009/191), CC BY); gates were merged
+and the names of the paper kept. The expected values of its tests were made by
+running OpenSSL; no OpenSSL code is used.
+
 ### Test guest built at build time (not stored in the repository or the images)
 
 | Component | Used for | License |

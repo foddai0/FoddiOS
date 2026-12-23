@@ -51,7 +51,8 @@ services' sign-in pages. Checked on the services' own pages on 2026-12-21:
   site it was typed for, over TLS, also after a redirect.
 - **On the disk**, in `FoddiOS/calendar`: the settings, one `.ics` file per
   calendar (of online ones, the copy shown offline) and the reminders of the
-  next 400 days. They are not encrypted, like the user's other files.
+  next 400 days. They are not encrypted, also when
+  the files in the user's folder are (ADR-0112).
   Titles, names and addresses never go into the system log.
 - **Reminders while the app is closed**: the shell reads the reminders file
   once a minute and shows a notification; at the start of the desktop it

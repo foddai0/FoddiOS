@@ -4,9 +4,10 @@
 //! written to every copy of the table as soon as it changes, so a crash
 //! can lose at most the operation in progress.
 
+use foddi_crypto::xts::Xts;
 use libfoddi::fs::{self, BUF_SIZE, SECTOR};
 use libfoddi::ipc::{self, Handle, Message};
-use libfoddi::syscall::{EIO, ENOSPC};
+use libfoddi::syscall::{EACCES, EIO, ENOSPC};
 
 /// Cluster numbers at or above this end a chain.
 const END_OF_CHAIN: u32 = 0x0fff_fff8;
@@ -115,6 +116,8 @@ pub struct Volume {
     free: Option<u32>,
     /// The volume label of the boot sector (space padded).
     pub label: [u8; 11],
+    /// Opens encrypted files (ADR-0112), once `authd` sent their key.
+    pub key: Option<Xts>,
 }
 
 pub fn le16(b: &[u8], at: usize) -> u32 {
@@ -209,6 +212,7 @@ impl Volume {
             fsinfo_cleared: false,
             free: None,
             label: boot[0x47..0x52].try_into().unwrap(),
+            key: None,
         })
     }
 
@@ -408,6 +412,37 @@ impl Volume {
         let sector = self.cluster_sector(cluster);
         let spc = self.sectors_per_cluster as usize;
         self.disk.read(sector, count * spc)
+    }
+
+    /// Encrypts or decrypts whole sectors of a file in memory; they are at
+    /// the start of `cluster`.
+    pub fn crypt(&self, cluster: u32, data: &mut [u8], encrypt: bool) -> Result<(), i64> {
+        let key = self.key.as_ref().ok_or(EACCES)?;
+        let sector = self.cluster_sector(cluster);
+        if encrypt {
+            key.encrypt(sector, data);
+        } else {
+            key.decrypt(sector, data);
+        }
+        Ok(())
+    }
+
+    /// Like [`Volume::read_run`] for an encrypted file: bytes `from` up to
+    /// `to` of the run, decrypted.
+    pub fn read_run_plain(
+        &mut self,
+        cluster: u32,
+        count: usize,
+        from: usize,
+        to: usize,
+    ) -> Result<&[u8], i64> {
+        self.read_run(cluster, count)?;
+        let key = self.key.as_ref().ok_or(EACCES)?;
+        let first = from / SECTOR;
+        let sector = self.cluster_sector(cluster) + first as u64;
+        let end = to.next_multiple_of(SECTOR);
+        key.decrypt(sector, &mut self.disk.buf[first * SECTOR..end]);
+        Ok(&self.disk.buf[from..to])
     }
 
     /// The most clusters one [`Volume::read_run`] reads.

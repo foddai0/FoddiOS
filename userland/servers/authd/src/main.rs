@@ -10,7 +10,8 @@
 //! messages and who may send which.
 //!
 //! Protocol: `libfoddi::auth`. Capabilities: 0 = its endpoint (RECV),
-//! 1 = vfs (SEND). It has no network and no other service. It never logs a
+//! 1 = vfs (SEND), 2 = the server of `/disk` under a badge of its own, for
+//! the key of the encrypted files (ADR-0112). It has no network and no other service. It never logs a
 //! password, a key, a recovery code or the name of a secret.
 
 #![no_std]
@@ -23,11 +24,12 @@ use alloc::vec::Vec;
 use foddi_backup::keys::{new_recovery_code, normalize_recovery_code};
 use foddi_crypto::wipe;
 use foddi_vault::attempts::Attempts;
+use foddi_vault::files::{self, FilesKey};
 use foddi_vault::keyfile::DEFAULT_COST;
 use foddi_vault::secrets::{self, Secrets, app_key};
 use foddi_vault::{Error, Files, PASSWORD_MAX, Vault};
 use libfoddi::auth::*;
-use libfoddi::fs::Mount;
+use libfoddi::fs::{self, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::syscall::{
@@ -39,6 +41,7 @@ libfoddi::heap!();
 
 const ENDPOINT: Handle = 0;
 const VFS: Handle = 1;
+const FAT: Handle = 2;
 const DISK_BUF: u64 = 0x1000_0000;
 /// Where a request's object is mapped.
 const TEXT: u64 = 0x1100_0000;
@@ -204,6 +207,8 @@ struct Authd {
     attempts: Attempts,
     /// Who asked to hear about the sign-in: badge, notification, bits.
     watchers: Vec<(u64, Handle, u64)>,
+    /// The user's files are encrypted.
+    files_on: bool,
 }
 
 impl Authd {
@@ -235,8 +240,52 @@ impl Authd {
         result.map_err(errno)
     }
 
+    /// Gives the server of the disk the key of the encrypted files, if the
+    /// user ever turned that on.
+    fn open_files(&mut self) {
+        let Ok(mut device) = self.vault.key() else { return };
+        let found = files::load(&mut self.vault.files, &device);
+        wipe(&mut device);
+        match found {
+            Ok(Some(key)) => {
+                if let Err(e) = self.hand_over(&key) {
+                    println!("authd: the encrypted files stay closed: error {e}");
+                }
+            }
+            Ok(None) => {}
+            Err(_) => println!("authd: the key of the encrypted files does not open"),
+        }
+    }
+
+    fn hand_over(&mut self, key: &FilesKey) -> Result<(), i64> {
+        let mut msg = Message::new(fs::FS_ENCRYPT);
+        msg.data[0] = key.on as u64;
+        for (w, b) in msg.data[1..].iter_mut().zip(key.key.chunks_exact(8)) {
+            *w = u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
+        }
+        let result = ipc::call(FAT, &mut msg).and_then(|()| fs::check(&msg));
+        wipe_words(&mut msg.data);
+        result?;
+        self.files_on = key.on;
+        Ok(())
+    }
+
+    /// The user turns the encryption of files on or off.
+    fn encrypt_files(&mut self, on: bool) -> Result<(), i64> {
+        if on && !self.vault.has_password() {
+            return Err(ENOENT);
+        }
+        let mut device = self.vault.key().map_err(errno)?;
+        let key = files::switch(&mut self.vault.files, &device, on);
+        wipe(&mut device);
+        self.hand_over(&key.map_err(errno)?)?;
+        println!("authd: encryption of the user's files turned {}", if on { "on" } else { "off" });
+        Ok(())
+    }
+
     /// Tells the services that the device key can be had.
     fn opened(&mut self) {
+        self.open_files();
         for &(_, n, bits) in &self.watchers {
             let _ = ipc::notify_signal(n, bits);
         }
@@ -361,10 +410,12 @@ impl Authd {
                     | if self.vault.is_open() { OPEN } else { 0 };
                 reply.data[1] = self.attempts.wait(syscall::uptime_ms());
                 reply.data[2] = self.vault.files.mount.statfs().is_ok() as u64;
+                reply.data[3] = self.files_on as u64;
                 Ok(())
             }
             AUTH_SET if user => self.change(msg, reply),
             AUTH_REMOVE if user => self.remove(msg, reply),
+            AUTH_ENCRYPT_FILES if badge == BADGE_SETTINGS => self.encrypt_files(msg.data[0] == 1),
             AUTH_SIGN_IN | AUTH_RECOVER if badge == BADGE_SHELL => {
                 if msg.label == AUTH_SIGN_IN {
                     self.sign_in(msg, reply)
@@ -424,7 +475,11 @@ fn main() -> i32 {
         "authd: ready, {}",
         if vault.has_password() { "waiting for the password" } else { "no password" }
     );
-    let mut s = Authd { vault, attempts: Attempts::new(), watchers: Vec::new() };
+    let mut s = Authd { vault, attempts: Attempts::new(), watchers: Vec::new(), files_on: false };
+    if s.vault.is_open() && s.vault.files.read(files::FILES_KEY).is_some() {
+        // No password any more: the files open without a sign-in.
+        s.open_files();
+    }
     let mut msg = Message::new(0);
     let Ok((mut token, mut badge)) = ipc::recv_badged(ENDPOINT, &mut msg) else { return 1 };
     loop {

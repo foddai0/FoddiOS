@@ -2484,7 +2484,9 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
   move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 tab $(ACCOUNT_ERASE) slash d i s k slash shift-b a k \
   tab tab $(BACKUP_TEST_KEYS) dump@0:build/screen-account-backup.ppm ret until:settings:_backup:_set_up_to wait:1 ret wait:1 \
   move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 dump@0:build/screen-account-settings.ppm \
-  move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 tab wait:62 until:shell:_locked,_password_needed \
+  move:-3000,-2000 move:429,514 press release until:lock_after_1_minute wait:0.5 \
+  move:-3000,-2000 move:924,606 press release until:fat:_the_user's_files_are_encrypted wait:2 dump@0:build/screen-account-files.ppm \
+  tab wait:62 until:shell:_locked,_password_needed \
   wait:1 dump@0:build/screen-account-lock.ppm dump@1:build/screen-account-lock-2.ppm a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password \
   wait:1 dump@0:build/screen-account-wrong.ppm move:-3000,-2000 move:638,622 press release until:shell:_password_recovery \
   a b c ret n o t t h e o n e ret n o t t h e o n e ret until:authd:_wrong_recovery_code wait:1 dump@0:build/screen-account-recover.ppm \
@@ -2492,7 +2494,10 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
 ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
   until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
   seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
+  app:files until:files:_ready wait:1 u s e r s ret wait:1 v a l ret wait:1 d o c ret wait:1 n o t e ctrl-c until:files:_copied \
+  ctrl-v until:files:_pasted wait:1 dump@0:build/screen-account-copy.ppm \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
+  move:-3000,-2000 move:924,606 press release until:fat:_the_user's_files_are_changed_back wait:1 \
   $(ACCOUNT_KEYS) move:-3000,-2000 move:695,387 press release until:settings:_accounts:_password_removed wait:1 dump@0:build/screen-account-removed.ppm
 
 test-accounts: $(DISK)
@@ -2501,19 +2506,26 @@ test-accounts: $(DISK)
 	cp $(ISO) build/test/account2.iso
 	cp $(DISK) build/disk-account.img
 	echo stand-in | mcopy -i build/disk-account.img - ::/claude-test-server
+	@# A note of the user's, new in each run, and an empty file: encrypted
+	@# from Settings in the first boot, changed back in the second.
+	@python3 -c "import secrets; m = 'note-' + secrets.token_hex(8); open('build/account-mark', 'w').write(m); open('build/account-note.txt', 'w').write(''.join(f'{m} line {i}\n' for i in range(9000)))"
+	mmd -i build/disk-account.img ::/Users ::/Users/Valerio ::/Users/Valerio/Documents
+	mcopy -i build/disk-account.img build/account-note.txt ::/Users/Valerio/Documents/note.txt
+	mcopy -i build/disk-account.img /dev/null ::/Users/Valerio/Documents/empty.txt
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT_SCRIPT)" \
 	  tools/qemu-test.sh build/test/account1.iso bios timeout "authd: ready, no password" "shell: keyboard layout it" \
 	    "shell: folders ready in Users/Valerio" "backupd: new backup made in /disk/Bak" "authd: password set, the device key is encrypted with it" "claude-d: key saved" \
-	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "shell: no input for " "display: screens locked" \
+	    "settings: display 2 moved to 0,800" "settings: accounts: lock after 1 minute(s)" "authd: encryption of the user's files turned on" "fat: the user's files are encrypted" "shell: no input for " "display: screens locked" \
 	    "authd: wrong password" "eventd: security event: sign-in (authd)" "authd: wrong recovery code" "authd: password accepted" \
 	    "display: screens unlocked" "shell: signed in as 'Valerio'" || exit 1; \
 	python3 tools/check-screen.py build/screen-account-lock-2.ppm 100,100=000000 640,400=000000 1200,700=000000 || exit 1; \
-	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' ') $$(echo $(BACKUP_TEST_KEYS) | tr -d ' '); do \
+	for word in foddios-test-key-not-real $$(echo $(ACCOUNT_KEYS) | tr -d ' ') $$(echo $(BACKUP_TEST_KEYS) | tr -d ' ') $$(cat build/account-mark); do \
 	  if grep -aq "$$word" build/disk-account.img; then echo "a secret is readable on the disk"; exit 1; fi; \
 	done; \
 	mtype -i build/disk-account.img ::/FoddiOS/user-keys | head -c 4 | grep -q FUK1 || exit 1; \
+	mtype -i build/disk-account.img ::/FoddiOS/files-key | head -c 4 | grep -q FFK1 || exit 1; \
 	mdir -i build/disk-account.img ::/FoddiOS/agent-keys.bin ::/Users/Valerio/Desktop ::/Users/Valerio/Documents >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null 2>&1; then echo "the device key is on the disk"; exit 1; fi; \
 	mtype -i build/disk-account.img ::/FoddiOS/backup/passphrase | head -c 4 | grep -qx FBS1 || { echo "the backup passphrase is not sealed"; exit 1; }; \
@@ -2527,7 +2539,11 @@ test-accounts: $(DISK)
 	    "shell: locked, password needed" "authd: wrong password" "authd: password accepted" "claude-d: the user signed in, key opened" \
 	    "backupd: ready, plan 'System' with 1 destination(s), waiting for the user to sign in" "backupd: the user signed in, the plan can run" \
 	    "backupd: scheduled run" "backupd: backup done" \
+	    "fat: the user's files can be opened, encryption on" "fat: the user's files are changed back" \
 	    "authd: password removed" "settings: accounts: password removed" || exit 1; \
+	for note in note.txt "note (2).txt"; do \
+	  mtype -i build/disk-account.img "::/Users/Valerio/Documents/$$note" | cmp - build/account-note.txt || { echo "$$note did not come back"; exit 1; }; \
+	done; \
 	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
 
