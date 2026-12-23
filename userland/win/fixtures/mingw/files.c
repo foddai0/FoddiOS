@@ -86,6 +86,14 @@ int main(void) {
               INVALID_HANDLE_VALUE,
           "Z: is read-only");
 
+    /* The system folder keeps its name and its place. */
+    check(!MoveFileA("C:\\FoddiOS", "C:\\WinTest\\moved") && GetLastError() == ERROR_ACCESS_DENIED,
+          "the system folder cannot be moved");
+    check(!RemoveDirectoryA("C:\\foddios") && GetLastError() == ERROR_ACCESS_DENIED,
+          "the system folder cannot be removed");
+    check(!CreateDirectoryA("C:\\FoddiOS", NULL) && GetLastError() == ERROR_ALREADY_EXISTS,
+          "the system folder is there");
+
     /* FoddiOS's own system files (the API key, password hashes, keys) are
        out of reach; only the registry hives are visible. */
     check(CreateFileA("C:\\FoddiOS\\claude-key", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) ==

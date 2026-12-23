@@ -208,8 +208,8 @@ address. FoddiOS sends your calendars to nobody else, except inside your own
 encrypted backups if you set them up. A calendar you export (to `Calendars`)
 and an attachment you save (to `Downloads`) are ordinary files: the assistant
 can read them when it works for you, and so can another AI program if you
-allow it that folder. Neither can open your mailboxes or the calendars kept
-in the `FoddiOS` folder. The copies on your disk are not
+allow it that folder. Through FoddiOS's tools neither can open your mailboxes
+or the calendars kept in the `FoddiOS` folder. The copies on your disk are not
 encrypted. Passwords, sign-in tokens and the private addresses of published
 calendars are kept there encrypted, so that you stay signed in, until you
 remove the account in the app. If you have not set a FoddiOS password, the
@@ -263,11 +263,13 @@ Model Context Protocol (Settings > AI agents > Other AI programs, off by
 default, at 127.0.0.1:11436, which cannot be reached from the network). Each
 program needs its own access key and gets only what you allow: the state of the
 computer and of your network's devices, the files in the folders you choose,
-the titles of the open windows. If those folders are in `Users`, it also sees
+the titles of the open windows. These limits hold for what it asks FoddiOS
+through this protocol: a program that runs on this computer can also open files
+by itself, like any other program, so install only programs you trust. If those folders are in `Users`, it also sees
 your name, which is the name of your folder there. FoddiOS does not know who
 makes such a program or where it sends what it receives; many send it to a service on the internet, under their own terms.
 Every change waits for your answer, and before you sign in or while the screen
-is locked these programs can neither read nor change anything. The actions they run or ask you to allow, and
+is locked these tools neither read nor change anything. The actions they run or ask you to allow, and
 their attempts to leave those folders, are recorded in
 `FoddiOS/claude-activity.log`.
 
