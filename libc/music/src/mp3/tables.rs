@@ -259,6 +259,9 @@ pub static WINDOW: [i32; 257] = [
     -69679, -70590, -71420, -72169, -72835, -73415, -73908, -74313, -74630, -74856, -74992, 75038,
 ];
 
+// The bands are values of the format, not measured; the last three rows are
+// of the later extension known as MPEG-2.5, not of the ISO standards.
+
 /// Where the bands of a long block start: 44.1, 48 and 32 kHz, then their halves,
 /// then their quarters.
 pub static LONG: [[u16; 23]; 9] = [

@@ -190,13 +190,15 @@ fn list_music(kind: &str, search: &str, out: &mut Out) -> Result<(), i64> {
     Ok(())
 }
 
-/// What the journal says a tool worked on: nothing for music, as what
-/// somebody listens to is theirs (the user's own activity log has it).
+/// What somebody listens to is theirs: the journal names no music (the
+/// user's own activity log does).
+pub fn private(plan: &Plan) -> bool {
+    private_action(plan.action)
+}
+
+/// What the journal says a tool worked on.
 pub fn journal_name(plan: &Plan) -> &str {
-    match plan.action {
-        ACTION_PLAY_MUSIC | ACTION_LIST_MUSIC => "",
-        _ => plan.a.as_str(),
-    }
+    if private(plan) { "" } else { plan.a.as_str() }
 }
 
 /// Copies healthd's report into `out` (attaching a buffer the first time).

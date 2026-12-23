@@ -837,7 +837,7 @@ pub fn next_piece(
                             if confirm == Confirm::None {
                                 println!(
                                     "claude-d: asking the user to confirm {} (origin: {})",
-                                    Plain(plan.a.as_str()),
+                                    Plain(tools::journal_name(&plan)),
                                     Logged(&s.origins)
                                 );
                             }
@@ -890,11 +890,12 @@ pub fn next_piece(
                     }
                     None => tools::run(disk, shell, &call, &plan, &mut out),
                 };
+                let why = if tools::private(&plan) { "failed" } else { out.as_str() };
                 println!(
                     "claude-d: tool {} {} ({})",
                     ACTION_NAMES.get(plan.action as usize).unwrap_or(&"?"),
                     Plain(tools::journal_name(&plan)),
-                    if ok { "ok" } else { out.as_str() }
+                    if ok { "ok" } else { why }
                 );
                 if plan.effect != Effect::Reads {
                     log_action(disk, &plan, &s.origins, ran(ok));

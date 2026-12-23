@@ -21,21 +21,32 @@ streaming services are for later.
   file in small steps, and later scans read only what changed. Playlists
   are `.m3u` and `.m3u8` files. Limits: 2000 songs, 200 playlists.
 - **Our own decoders** (`libc/music`, tested on the host): WAV, FLAC from
-  RFC 9639 and MP3 from ISO/IEC 11172-3 and 13818-3. The last patents on
-  MP3 expired in 2017 and the licensing program ended that year. No code of
-  other decoders was read or used. The numbers of the MP3 standard that
+  RFC 9639 and MP3 from ISO/IEC 11172-3 and 13818-3. The
+  licensing program for the MP3 patents of Technicolor and Fraunhofer IIS
+  ended on 23 April 2017
+  (https://www.iis.fraunhofer.de/en/ff/amm/consumer-electronics/mp3.html),
+  and the patents known to cover the format are generally regarded as
+  expired. No code of other decoders was consulted or copied for this work.
+  The numbers of the MP3 standard that
   cannot be computed (the variable length codes and the synthesis window)
   were measured: frames with chosen bits were given to an existing decoder
   used as a black box, and the sound that came out tells the numbers. The
-  results were compared with two other decoders on files at every sampling
-  rate and on made-up frames with every kind of block.
+  other fixed numbers (the bands of the scale factors, how many there are
+  in each group, the pre-emphasis and the alias coefficients) are values of
+  the format, written from knowledge of it. The bands for 8, 11.025 and
+  12 kHz belong to the later extension known as MPEG-2.5, not to the ISO
+  standards. The black box was ffmpeg; the results were compared with
+  ffmpeg and miniaudio, on files at every sampling rate and on made-up
+  frames with every kind of block. Both were run as programs only; nothing
+  of them is in the repository or the ISO.
 - **Names are found loosely**: without accents and case, by words, first
   playlists, then artists, albums and songs. "Favourite" is the playlist
-  played most; the counts are in `FoddiOS/music` on the disk and nowhere
-  else.
+  played most; the counts are in `FoddiOS/music` on the disk (and
+  in backups that include that folder) and nowhere else.
 - **What somebody listens to is theirs.** The system's journal says that
-  music plays, never which. The assistant sees names of songs only when it
-  uses its music tools, that is when the user asks for music. The activity
+  music plays, never which. Names of songs reach the assistant, and the AI
+  service behind it, only through its music tools, which are meant for when
+  the user asks about music; the notices of what is sent say so. The activity
   log of the assistant, a file of the user's, has the name it was asked
   for, like every other change.
 - **The assistant's tools** are `play_music`, `music_control` and

@@ -1,6 +1,6 @@
 //! MP3: MPEG-1 and MPEG-2 audio Layer III, from ISO/IEC 11172-3 and
 //! 13818-3 (and the usual extension to 8, 11.025 and 12 kHz). The patents
-//! on it have expired (ADR-0110).
+//! known to cover it are regarded as expired (ADR-0110).
 //!
 //! A frame's bits may begin in the frames before it (the "reservoir"), so
 //! those are kept. A damaged frame is played as silence. The number of

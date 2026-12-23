@@ -2281,7 +2281,9 @@ MUSIC_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1
   press release until:shell:_music_paused wait:1 dump:build/screen-music-chip-$$fw.ppm \
   ctrl-spc until:claude:_ready wait:1 m u s i c a ret until:claude:_answer_done wait:4 \
   p r o s s i m a ret until:claude:_answer_done wait:4 dump:build/screen-music-assistant-$$fw.ppm \
-  move:-2000,-2000 move:1152,764 press release until:shell:_music_paused wait:1
+  move:-2000,-2000 move:1152,764 press release until:shell:_music_paused wait:1 \
+  a s c o l t a ret until:claude:_asking_to_confirm wait:1 dump:build/screen-music-confirm-$$fw.ppm \
+  move:-2000,-2000 move:672,632 press release until:claude:_answer_done wait:1
 
 test-music: $(DISK) $(TEST_KEYS)
 	@python3 tools/mkmusic.py build/test/Music
@@ -2291,15 +2293,15 @@ test-music: $(DISK) $(TEST_KEYS)
 	  printf 'lang=it\nname=FoddiOS\n' | mcopy -o -i $$img - ::/FoddiOS/profile; \
 	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
 	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
-	  mcopy -s -i $$img build/test/Music ::/; \
+	  mcopy -s -i $$img build/test/Music ::/; echo "Musica per la sera" | mcopy -o -i $$img - ::/nota.txt; \
 	  QEMU_AUDIO=build/test/music-$$fw.wav QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=300 QEMU_KEYS_AFTER="init: all services running" \
 	    QEMU_KEYS="$(MUSIC_SCRIPT)" \
 	    tools/qemu-test.sh $(ISO) $$fw timeout "musicd: 10 songs, 1 playlists" "shell: music player next to the taskbar, 212 px wide" \
 	    "shell: music player open, 10 songs" "musicd: song 1 of 1, 44100 Hz" "musicd: song 1 of 1, 48000 Hz" \
-	    "claude-d: tool list music  (ok)" "claude-d: tool play music  (ok)" "musicd: playing Playlist, 2 songs" "musicd: song 1 of 2, 22050 Hz" \
-	    "claude-d: tool music next (ok)" "musicd: song 2 of 2, 48000 Hz" "claude: answer done" || exit 1; \
+	    "claude-d: tool list music  (ok)" "claude-d: tool play music  (failed)" "claude-d: tool play music  (ok)" "musicd: playing Playlist, 2 songs" "musicd: song 1 of 2, 22050 Hz" \
+	    "claude-d: tool music next (ok)" "musicd: song 2 of 2, 48000 Hz" "claude-d: asking the user to confirm  (origin: file 'nota.txt')" "claude: asking to confirm music" "claude-d: the user refused the action" || exit 1; \
 	  log=build/foddios-$$fw.log; \
-	  if grep -aiq "maestrale.*vento\|vento di maestrale\|alba sul molo\|onda lunga\|serata" $$log; then echo "FAIL: the journal names what was played"; exit 1; fi; \
+	  if grep -aiq "maestrale.*vento\|vento di maestrale\|alba sul molo\|onda lunga\|serata\|inesistente" $$log; then echo "FAIL: the journal names what was played"; exit 1; fi; \
 	  python3 tools/wavcheck.py build/test/music-$$fw.wav 440 1000 880 660 || exit 1; \
 	  mcopy -n -i $$img ::/FoddiOS/claude-activity.log - | grep -q "play music serata" || { echo "FAIL: the activity log does not have the music"; exit 1; }; \
 	done

@@ -175,6 +175,12 @@ pub const ACTION_MUSIC_CONTROL: u64 = 19;
 /// List playlists, artists or songs.
 pub const ACTION_LIST_MUSIC: u64 = 20;
 
+/// Actions whose names stay out of the system's journal: what somebody
+/// listens to is theirs (ADR-0110).
+pub fn private_action(action: u64) -> bool {
+    matches!(action, ACTION_PLAY_MUSIC | ACTION_LIST_MUSIC)
+}
+
 /// The text in the system's catalog that asks the user about an action:
 /// `{}` stands for its first path, a second `{}` for the other one.
 pub fn confirm_key(action: u64) -> &'static str {

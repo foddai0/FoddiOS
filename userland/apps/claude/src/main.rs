@@ -664,11 +664,9 @@ impl<'f> App<'f> {
                     };
                     let a = if a.is_empty() { tr(self.lang, "claude.disk") } else { a };
                     let line = fill(tr_key(self.lang, key), a, b);
-                    // What somebody listens to stays out of the journal.
-                    let named = !matches!(code, ACTION_PLAY_MUSIC | ACTION_LIST_MUSIC);
                     println!(
                         "claude: action {code} {} ({})",
-                        if named { a } else { "" },
+                        if private_action(code) { "" } else { a },
                         if ok { "done" } else { "not done" }
                     );
                     self.chat.push_action(line.as_str());
@@ -688,7 +686,8 @@ impl<'f> App<'f> {
                     self.confirm = Some(Question { action, origin });
                     self.decision = None;
                     self.hover = None;
-                    println!("claude: asking to confirm {a}");
+                    let shown = if private_action(code) { "music" } else { a };
+                    println!("claude: asking to confirm {shown}");
                     self.present(d);
                     // Wait for the user's answer.
                     while self.decision.is_none() {
