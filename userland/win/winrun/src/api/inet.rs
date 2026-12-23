@@ -15,7 +15,7 @@ use foddi_tls::tls::{Buffers, Client, Config, Transport};
 use foddi_tls::{Error, x509};
 use libfoddi::syscall;
 
-pub(super) static TEST_ROOT: &[u8] = include_bytes!("../../../../../build/test-keys/root.der");
+pub(super) static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 /// Redirects followed before giving up (`ERROR_*_REDIRECT_FAILED`).
 const MAX_REDIRECTS: usize = 10;

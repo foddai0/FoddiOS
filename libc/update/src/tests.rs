@@ -9,6 +9,19 @@ use std::string::String;
 use std::vec::Vec;
 use std::{format, fs};
 
+/// LEG5: a release build (`FODDIOS_RELEASE=1`, run by `make test-host`)
+/// trusts only the release key, even under the boot tests.
+#[test]
+fn release_trust_keys() {
+    assert_eq!(trusted_keys(false), &[RELEASE_KEY]);
+    if RELEASE_BUILD {
+        assert_eq!(TEST_KEY, [0; 32]);
+        assert_eq!(trusted_keys(true), &[RELEASE_KEY]);
+    } else {
+        assert_eq!(trusted_keys(true), &[RELEASE_KEY, TEST_KEY]);
+    }
+}
+
 fn root() -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }

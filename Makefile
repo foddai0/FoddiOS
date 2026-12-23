@@ -1085,6 +1085,9 @@ remote-client:
 # The host-side unit tests of the libc crates.
 test-host: $(LLM_FIXTURES) $(SPEECH_FIXTURES)
 	@for c in $(HOST_CRATES); do (cd $$c && cargo test --release --quiet --target-dir ../../build/host-target) || exit 1; done
+	@# LEG5: the same two crates built as for a release trust no test key.
+	@for c in libc/tls libc/update; do (cd $$c && FODDIOS_RELEASE=1 cargo test --release --quiet --lib \
+	  --target-dir ../../build/host-target-release release_trust) || exit 1; done
 
 # A long fuzz run of FoddiOS Remote Desktop's parsers, decoders and the
 # client's picture (ADR-0063, day 18; libc/frd/tests/fuzz.rs,
@@ -3126,8 +3129,10 @@ release-iso: iso
 # Boots the release ISO (BIOS and UEFI) with a copy of the test disk: the
 # desktop must start, no boot check may run, the disk must be left as it
 # was (no test files), and with remote administration off (ADR-0051)
-# nothing may listen on the network.
+# nothing may listen on the network. Before that, no file of the release
+# initrd may carry the test root CA or the test update key (LEG5).
 test-release: release-iso $(DISK)
+	tools/release-trust-check.py build/initrd
 	@for fw in $(or $(TEST_FW),bios uefi); do \
 	  cp $(DISK) build/disk-release-$$fw.img; \
 	  QEMU_IDLE_TIMEOUT=120 QEMU_NET=1 QEMU_DISK=build/disk-release-$$fw.img QEMU_DISK_RW=1 \

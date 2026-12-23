@@ -289,6 +289,16 @@ fn name_matches(pattern: &[u8], host: &[u8]) -> bool {
 /// Root certificates, concatenated DER (`roots/roots.der`).
 pub static ROOTS: &[u8] = include_bytes!("../roots/roots.der");
 
+/// The test root CA of the build machine (`tools/mktestkeys.sh`, never
+/// committed), trusted only for the test servers (`foddios.test`) of the
+/// boot tests. A release build (`FODDIOS_RELEASE` set) does not carry it:
+/// there it is empty, so a connection that would need it is refused (LEG5).
+pub const TEST_ROOT: &[u8] = if option_env!("FODDIOS_RELEASE").is_some() {
+    &[]
+} else {
+    include_bytes!("../../../build/test-keys/root.der")
+};
+
 /// Iterates over a blob of concatenated DER certificates.
 pub fn each_cert(blob: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut d = Der::new(blob);
@@ -381,6 +391,17 @@ pub fn verify_chain<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// LEG5: a test build carries the test root CA, a release build
+    /// (`FODDIOS_RELEASE=1`, run by `make test-host`) none.
+    #[test]
+    fn release_trust_test_root() {
+        if option_env!("FODDIOS_RELEASE").is_some() {
+            assert!(TEST_ROOT.is_empty());
+        } else {
+            assert_eq!(each_cert(TEST_ROOT).count(), 1);
+        }
+    }
 
     #[test]
     fn host_names() {

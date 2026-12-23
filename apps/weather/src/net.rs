@@ -24,7 +24,7 @@ const MAX_BODY: usize = 2 << 20;
 /// Largest body after gzip decompression.
 const MAX_UNPACKED: usize = 8 << 20;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();

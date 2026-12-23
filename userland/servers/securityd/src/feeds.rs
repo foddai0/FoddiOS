@@ -46,7 +46,7 @@ const NVD_TERMS: usize = 8;
 /// A record this severe (CVSS, tenths) is a warning.
 const CRITICAL: u16 = 90;
 const TEST_MARK: &str = "claude-test-server";
-static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 #[derive(Clone, Copy)]
 struct Server {

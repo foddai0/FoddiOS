@@ -210,7 +210,7 @@ const OPT_DEFINITIONS: &str = concat!(
     r#"{"name":"report_finding","description":"Records a finding for the user (shown in Settings > Optimization), such as a failing disk or a full volume.","input_schema":{"type":"object","properties":{"severity":{"type":"string","enum":["info","warning","critical"]},"text":{"type":"string"}},"required":["severity","text"]}}"#,
 );
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 /// Where the API is.
 #[derive(Clone, Copy)]

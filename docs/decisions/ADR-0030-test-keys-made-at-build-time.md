@@ -35,5 +35,18 @@ flag them and they look like leaked keys.
   root only for hosts under the reserved `.test` domain (the boot tests'
   servers; llmd and winrun), the key only with `updatetest` on the kernel
   command line.
+- Release builds (`FODDIOS_RELEASE` set, `make release`) carry neither (LEG5,
+  2026-12-23): `foddi_tls::x509::TEST_ROOT` is empty there, so a connection
+  that would need the test root is refused, and `foddi_update::trusted_keys`
+  returns only the release key even with `updatetest` (`TEST_KEY` is all
+  zeros there and never used). Every program takes the test root from
+  `foddi_tls::x509::TEST_ROOT` instead of including the file itself.
+  `make test-host` also runs those two crates' `release_trust` tests built as
+  for a release, and `make test-release` checks with
+  `tools/release-trust-check.py` that no file of the release initrd holds the
+  bytes of the test root or of the test update key. That replaces the planned
+  check of a refused TLS connection to the test server: a release image runs
+  nothing that would connect to it, and the byte check covers every program,
+  not only one connection.
 - `make distclean` (or removing `build/`) makes new keys at the next build.
 - Building needs `openssl`, which the tests already needed.
