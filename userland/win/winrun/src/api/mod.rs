@@ -17,7 +17,18 @@ pub mod crtio;
 pub mod crypt32;
 pub mod ctime;
 pub mod cxx;
+pub mod d2d1;
+pub mod d3d11;
+pub mod d3d11ctx;
+pub mod d3d11draw;
+pub mod d3d11res;
+pub mod d3d11state;
+pub mod d3d11tex;
+pub mod dwlayout;
 pub mod dwm;
+pub mod dwrite;
+pub mod dxbc;
+pub mod dxgi;
 pub mod envapi;
 pub mod fileapi;
 pub mod filedialog;
@@ -28,9 +39,11 @@ pub mod fonts;
 pub mod gdi32;
 pub mod gdiplus;
 pub mod iconapi;
+pub mod imm32;
 pub mod inet;
 pub mod iphlpapi;
 pub mod kernel32;
+pub mod keyboard;
 pub mod mmdevapi;
 pub mod msvcrt;
 pub mod nls;
@@ -51,6 +64,7 @@ pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;
 pub mod user32;
+pub mod usp10;
 pub mod version;
 pub mod winhttp;
 pub mod wininet;
@@ -111,6 +125,12 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
     Dll { name: "winmm.dll", lookup: winmm::lookup },
     Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
+    Dll { name: "dxgi.dll", lookup: dxgi::lookup },
+    Dll { name: "d3d11.dll", lookup: d3d11::lookup },
+    Dll { name: "d2d1.dll", lookup: d2d1::lookup },
+    Dll { name: "dwrite.dll", lookup: dwrite::lookup },
+    Dll { name: "usp10.dll", lookup: usp10::lookup },
+    Dll { name: "imm32.dll", lookup: imm32::lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in
@@ -136,7 +156,10 @@ fn comdlg32_lookup(name: &[u8]) -> Option<usize> {
 
 /// USER32.dll: windows, their placement, icons and cursors.
 fn user32_lookup(name: &[u8]) -> Option<usize> {
-    user32::lookup(name).or_else(|| winposapi::lookup(name)).or_else(|| iconapi::lookup(name))
+    user32::lookup(name)
+        .or_else(|| winposapi::lookup(name))
+        .or_else(|| iconapi::lookup(name))
+        .or_else(|| keyboard::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.

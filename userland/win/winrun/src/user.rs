@@ -26,7 +26,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicI64, AtomicU8, AtomicU32, Ordering};
 use foddi_gfx::Rect;
 use libfoddi::display::{
     Display, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, Surface,
@@ -1078,12 +1078,17 @@ pub fn set_focus(h: u64) -> u64 {
         return old;
     }
     s.focus = h;
+    // Input contexts follow the focus (ADR-0126): WM_IME_SETCONTEXT,
+    // inactive then active with the whole user interface shown.
+    const ISC_SHOWUIALL: u64 = 0xc000_000f;
     if old != 0 && is_window(old) {
         let u = window(old).is_some_and(|w| w.unicode);
+        deliver(old, crate::api::imm32::WM_IME_SETCONTEXT, 0, ISC_SHOWUIALL, u);
         deliver(old, wm::KILLFOCUS, h, 0, u);
     }
     if h != 0 {
         let u = window(h).is_some_and(|w| w.unicode);
+        deliver(h, crate::api::imm32::WM_IME_SETCONTEXT, 1, ISC_SHOWUIALL, u);
         deliver(h, wm::SETFOCUS, old, 0, u);
     }
     old
@@ -1656,6 +1661,12 @@ pub(crate) fn translate_key(code: u32) -> (u32, Option<char>) {
             let vk = match c {
                 'a'..='z' => c as u32 - 32,
                 'A'..='Z' | '0'..='9' | ' ' => c as u32,
+                // The accented letters' keys of the Italian layout.
+                'è' | 'é' | '[' | '{' => 0xba,
+                'ò' | 'ç' | '@' => 0xc0,
+                'à' | '°' | '#' => 0xde,
+                'ù' | '§' => 0xbf,
+                'ì' | '^' => 0xdd,
                 _ => 0xe7, // VK_PACKET: a character without a key of its own
             };
             if ctrl && c.is_ascii_alphabetic() {
@@ -1710,9 +1721,75 @@ fn pump_display() {
 /// `PostMessage`): they choose the cursor first (`WM_SETCURSOR`).
 const FROM_MOUSE: u32 = 1 << 28;
 
+/// The state of each virtual key (`GetKeyboardState`): bit 7 down, bit
+/// 0 toggled, as the input arrives.
+static KEYS: [AtomicU8; 256] = [const { AtomicU8::new(0) }; 256];
+
+fn note_key(vk: u32, down: bool) {
+    let k = &KEYS[(vk & 0xff) as usize];
+    let old = k.load(Ordering::Relaxed);
+    let new = if down { (old | 0x80) ^ ((old & 0x80 == 0) as u8) } else { old & !0x80 };
+    k.store(new, Ordering::Relaxed);
+}
+
+/// `GetKeyboardState`: the keys, with Shift and Ctrl as the last key
+/// message had them.
+pub fn keyboard_state() -> [u8; 256] {
+    let mut out = [0u8; 256];
+    for (o, k) in out.iter_mut().zip(&KEYS) {
+        *o = k.load(Ordering::Relaxed);
+    }
+    for vk in [vk::SHIFT, vk::CONTROL, vk::LBUTTON, vk::RBUTTON, vk::MBUTTON] {
+        if key_down(vk) {
+            out[vk as usize] |= 0x80;
+        }
+    }
+    out
+}
+
+pub fn set_keyboard_state(keys: &[u8; 256]) {
+    for (k, &v) in KEYS.iter().zip(keys) {
+        k.store(v, Ordering::Relaxed);
+    }
+}
+
+/// A key typed by the program itself (`SendInput`, `keybd_event`): its
+/// messages go to the window with the focus, as the keyboard's do.
+pub fn synthesize_key(vk: u32, ch: Option<char>, up: bool) -> bool {
+    let s = state();
+    let target = if s.focus != 0 && is_window(s.focus) { s.focus } else { s.active };
+    if target == 0 || !is_window(target) {
+        return false;
+    }
+    let keys = keyboard_state();
+    let private = key_private(
+        ch,
+        keys[vk::SHIFT as usize] & 0x80 != 0,
+        keys[vk::CONTROL as usize] & 0x80 != 0,
+    );
+    let (message, lparam) = if up { (wm::KEYUP, 0xc000_0001) } else { (wm::KEYDOWN, 1) };
+    queue_input(Msg {
+        hwnd: target,
+        message,
+        wparam: vk as u64,
+        lparam,
+        private,
+        ..Msg::default()
+    });
+    true
+}
+
+/// The keyboard layout the display uses now.
+pub fn keyboard_layout() -> foddi_keymap::Layout {
+    state().display.as_ref().and_then(|d| d.keyboard_layout().ok()).unwrap_or_default()
+}
+
 fn queue_input(mut m: Msg) {
     if (wm::MOUSEMOVE..=wm::MBUTTONDOWN + 2).contains(&m.message) {
         m.private |= FROM_MOUSE;
+    }
+    if matches!(m.message, wm::KEYDOWN | wm::KEYUP) {
+        note_key(m.wparam as u32, m.message == wm::KEYDOWN);
     }
     let Some(w) = window(m.hwnd) else { return };
     let q = queue_of(w.thread);
@@ -1900,7 +1977,7 @@ pub fn key_down(vk: u32) -> bool {
         vk::LBUTTON => state().buttons & 1 != 0,
         vk::RBUTTON => state().buttons & 2 != 0,
         vk::MBUTTON => state().buttons & 0x10 != 0,
-        _ => false,
+        _ => KEYS[(vk & 0xff) as usize].load(Ordering::Relaxed) & 0x80 != 0,
     }
 }
 

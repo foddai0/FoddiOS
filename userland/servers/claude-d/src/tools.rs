@@ -38,7 +38,8 @@ pub const DEFINITIONS: &str = concat!(
     r#"{"name":"play_music","description":"Plays music from the Music folder of the user's disk, in the player next to the taskbar. Give the name of a playlist, an artist, an album or a song, or part of it; FoddiOS finds what is meant. Without a name it goes on with the paused music, or plays everything; with favourite it plays the playlist the user plays most. The answer says what is playing.","input_schema":{"type":"object","properties":{"name":{"type":"string"},"favourite":{"type":"boolean"}}}},"#,
     r#"{"name":"music_control","description":"Pauses, resumes or stops the music, or goes to the next or the previous song.","input_schema":{"type":"object","properties":{"action":{"type":"string","enum":["pause","resume","next","previous","stop"]}},"required":["action"]}},"#,
     r#"{"name":"list_music","description":"Lists the user's playlists, artists or songs, at most 100 names; use it when play_music finds nothing or the user asks what music there is.","input_schema":{"type":"object","properties":{"kind":{"type":"string","enum":["playlists","artists","songs"]},"search":{"type":"string","description":"Only songs that match this text (optional)"}},"required":["kind"]}},"#,
-    r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}}"#,
+    r#"{"name":"system_events","description":"Reads the latest events of FoddiOS's system journal: service crashes and restarts, driver failures, errors and warnings, one per line with date, time, severity and source; each boot starts with a line 'notice eventd: boot'. Use it to diagnose problems.","input_schema":{"type":"object","properties":{"min_severity":{"type":"string","enum":["notice","warning","error","critical"]},"contains":{"type":"string","description":"Only lines containing this text (any case)."}}}},"#,
+    r#"{"name":"windows_missing_functions","description":"Reads winrun's missing-function report: which functions each Windows program needs that FoddiOS does not provide yet. Each line has the date, time and the program's file name, then either 'lacks' with the imports FoddiOS did not provide when it loaded the program, or 'called' with the missing function that ended it. Use it to answer why a Windows program does not run.","input_schema":{"type":"object","properties":{"program":{"type":"string","description":"Only lines about programs whose file name contains this text (any case), e.g. notepad.exe."}}}}"#,
 );
 
 /// Apps Claude may open.
@@ -481,23 +482,59 @@ pub fn system_events(
     out: &mut Out,
 ) -> Result<(), i64> {
     let min = foddi_events::Severity::from_name(min).unwrap_or(foddi_events::Severity::Notice);
-    let f = match disk.open(EVENTS_PATH) {
-        Ok(f) => f,
-        Err(ENOENT) => {
+    let keep = |text: &str| {
+        let severe = foddi_events::journal_severity(text).is_some_and(|s| s >= min)
+            || foddi_events::is_boot_mark(text);
+        severe && contains_any_case(text, contains)
+    };
+    match tail_lines(disk, EVENTS_PATH, EVENTS_TAIL, keep, out)? {
+        None => {
             let _ = write!(out, "the system journal is empty (no events recorded yet)");
-            return Ok(());
         }
+        Some(0) => {
+            let _ = write!(out, "no matching events in the system journal");
+        }
+        Some(_) => {}
+    }
+    Ok(())
+}
+
+/// Whether `text` holds `part` (any case); an empty `part` always matches.
+fn contains_any_case(text: &str, part: &str) -> bool {
+    part.is_empty()
+        || text.as_bytes().windows(part.len()).any(|w| w.eq_ignore_ascii_case(part.as_bytes()))
+}
+
+/// Writes the lines of the last `tail` bytes of the text file at `path`
+/// that `keep` accepts, newest last, as many as fit; returns how many, or
+/// None when there is no such file.
+fn tail_lines(
+    disk: &mut Mount,
+    path: &str,
+    tail: usize,
+    keep: impl Fn(&str) -> bool,
+    out: &mut Out,
+) -> Result<Option<usize>, i64> {
+    let f = match disk.open(path) {
+        Ok(f) => f,
+        Err(ENOENT) => return Ok(None),
         Err(e) => return Err(e),
     };
-    // The journal's tail goes at the end of the output buffer; the kept
+    // The file's tail goes at the end of the output buffer; the kept
     // lines are then copied to its start, which never overtakes them.
     let cap = out.buf.len();
-    let room = EVENTS_TAIL.min(cap / 2);
+    let room = tail.min(cap / 2);
     let tail = cap - room;
     let from = f.size.saturating_sub(room as u64);
     let mut n = 0;
     while n < room {
-        let got = disk.read(&f, from + n as u64, &mut out.buf[tail + n..])?;
+        let got = match disk.read(&f, from + n as u64, &mut out.buf[tail + n..]) {
+            Ok(got) => got,
+            Err(e) => {
+                disk.close(f);
+                return Err(e);
+            }
+        };
         if got == 0 {
             break;
         }
@@ -518,15 +555,11 @@ pub fn system_events(
     let mut i = start;
     while i < end {
         let j = out.buf[i..end].iter().position(|&b| b == b'\n').map_or(end, |k| i + k);
-        let line = &out.buf[i..j];
-        let text = core::str::from_utf8(line).unwrap_or("");
-        let severe = foddi_events::journal_severity(text).is_some_and(|s| s >= min)
-            || foddi_events::is_boot_mark(text);
-        let matches = contains.is_empty()
-            || line.windows(contains.len()).any(|w| w.eq_ignore_ascii_case(contains.as_bytes()));
-        let len = line.len();
-        if severe && matches && at + len < i {
-            out.buf.copy_within(i..j, at);
+        let text = core::str::from_utf8(&out.buf[i..j]).unwrap_or("");
+        let text = text.trim_end_matches('\r');
+        let len = text.len();
+        if keep(text) && at + len < i {
+            out.buf.copy_within(i..i + len, at);
             at += len;
             out.buf[at] = b'\n';
             at += 1;
@@ -535,8 +568,39 @@ pub fn system_events(
         i = j + 1;
     }
     out.len = at;
-    if kept == 0 {
-        let _ = write!(out, "no matching events in the system journal");
+    Ok(Some(kept))
+}
+
+/// The missing-function report kept by winrun (ADR-0087, ADR-0127).
+pub const MISSING_PATH: &str = "FoddiOS/winrun-missing.log";
+/// How much of its end `windows_missing_functions` reads.
+const MISSING_TAIL: usize = 24 * 1024;
+
+/// Writes the lines of winrun's missing-function report about programs
+/// whose file name contains `program` (all when empty), newest last.
+pub fn missing_functions(disk: &mut Mount, program: &str, out: &mut Out) -> Result<(), i64> {
+    // A line: "YYYY-MM-DD HH:MM:SS name lacks ..." or "... name called
+    // ..."; a file name may hold spaces.
+    let keep = |text: &str| {
+        let rest = text.get(20..).unwrap_or("");
+        let name = [" lacks ", " called "]
+            .iter()
+            .filter_map(|w| rest.find(w))
+            .min()
+            .map_or("", |end| &rest[..end]);
+        !name.is_empty() && contains_any_case(name, program)
+    };
+    match tail_lines(disk, MISSING_PATH, MISSING_TAIL, keep, out)? {
+        None => {
+            let _ = write!(
+                out,
+                "the missing-function report is empty: no Windows program has needed a function FoddiOS lacks"
+            );
+        }
+        Some(0) => {
+            let _ = write!(out, "the missing-function report has no line about {program}");
+        }
+        Some(_) => {}
     }
     Ok(())
 }
@@ -709,6 +773,9 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
             let contains = Path::text(call.input, "contains").unwrap_or(none);
             (ACTION_SYSTEM_EVENTS, min, contains)
         }
+        b"windows_missing_functions" => {
+            (ACTION_MISSING_FUNCTIONS, Path::text(call.input, "program").unwrap_or(none), none)
+        }
         _ => return Err("unknown tool"),
     };
     let needs_target = !matches!(
@@ -716,6 +783,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         ACTION_LIST
             | ACTION_LIST_WINDOWS
             | ACTION_SYSTEM_EVENTS
+            | ACTION_MISSING_FUNCTIONS
             | ACTION_SYSTEM_HEALTH
             | ACTION_SECURITY_STATUS
             | ACTION_BACKUP_STATUS
@@ -733,6 +801,7 @@ pub fn plan(disk: &mut Mount, call: &Call) -> Result<Plan, &'static str> {
         | ACTION_READ
         | ACTION_LIST_WINDOWS
         | ACTION_SYSTEM_EVENTS
+        | ACTION_MISSING_FUNCTIONS
         | ACTION_SYSTEM_HEALTH
         | ACTION_SECURITY_STATUS
         | ACTION_BACKUP_STATUS
@@ -904,6 +973,7 @@ pub fn run(
             None => Err(EIO),
         },
         ACTION_SYSTEM_EVENTS => system_events(disk, a, b, out),
+        ACTION_MISSING_FUNCTIONS => missing_functions(disk, a, out),
         ACTION_SYSTEM_HEALTH => system_health(out),
         ACTION_SECURITY_STATUS => security_status(out),
         ACTION_BACKUP_STATUS => backup_status(out),
@@ -914,6 +984,7 @@ pub fn run(
     if matches!(
         plan.action,
         ACTION_SYSTEM_EVENTS
+            | ACTION_MISSING_FUNCTIONS
             | ACTION_SYSTEM_HEALTH
             | ACTION_SECURITY_STATUS
             | ACTION_BACKUP_STATUS

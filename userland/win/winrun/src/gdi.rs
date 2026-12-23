@@ -219,6 +219,11 @@ pub fn match_face(height: i32, weight: u32, fixed: bool) -> usize {
     best.1
 }
 
+/// The FFNT data of bundled face `i` (for DirectWrite's font files).
+pub fn face_data(i: usize) -> &'static [u8] {
+    FACES[i.min(FACES.len() - 1)].0
+}
+
 /// The weight and pitch of bundled face `i`, and how many there are.
 pub fn face_style(i: usize) -> Option<(u32, bool)> {
     FACES.get(i).map(|f| (f.1, f.2))
@@ -233,7 +238,7 @@ pub fn char_advance(f: usize, c: char) -> i32 {
 
 /// Width of `text` in pixels in face `f`.
 pub fn text_width(f: usize, text: &str) -> i32 {
-    text.chars().map(|c| char_advance(f, c)).sum()
+    crate::text::composed(text).chars().map(|c| char_advance(f, c)).sum()
 }
 
 /// Draws `text` with the top-left of its first cell at (x, y) in pixel
@@ -917,6 +922,7 @@ impl Dc {
     /// alignment; `opaque` (or OPAQUE background mode) fills its box with
     /// the background colour first. Returns the width drawn.
     pub fn text_out(&mut self, x: i32, y: i32, text: &str, opaque: Option<Rect>) -> i32 {
+        let text = &crate::text::composed(text);
         let f = self.face();
         let font = face(f);
         let width = text_width(f, text);
@@ -957,6 +963,60 @@ impl Dc {
         }
         self.damage(&v, cell);
         width
+    }
+}
+
+impl Dc {
+    /// Draws glyphs of the selected face at pen offsets from (x, y), the
+    /// top-left of the first cell (Uniscribe's `ScriptTextOut`): each
+    /// entry is a character, its x offset and a vertical offset (pixels,
+    /// up). `opaque` fills its box with the background colour first, and
+    /// `clip` limits the glyphs to it (logical units).
+    pub fn glyphs_out(
+        &mut self,
+        x: i32,
+        y: i32,
+        glyphs: &[(char, i32, i32)],
+        opaque: Option<Rect>,
+        clip: Option<Rect>,
+    ) {
+        let f = self.face();
+        let font = face(f);
+        let y = match self.text_align & (TA_BASELINE | TA_BOTTOM) {
+            TA_BASELINE => y - font.ascent,
+            TA_BOTTOM => y - font.line_height,
+            _ => y,
+        };
+        let Some(v) = self.view() else { return };
+        if let Some(r) = opaque {
+            let px = self.rect_px(&v, r.x, r.y, r.right(), r.bottom());
+            v.fill(px, pixel(self.bk_colour), Op::Copy);
+            self.damage(&v, px);
+        }
+        let clip = clip.map(|r| self.rect_px(&v, r.x, r.y, r.right(), r.bottom()));
+        let (px, py) = self.point_px(&v, x, y);
+        let colour = pixel(self.text_colour);
+        let baseline = py + font.ascent;
+        let (mut lo, mut hi) = (px, px);
+        for &(c, dx, dv) in glyphs {
+            let Some(g) = font.glyph(c) else { continue };
+            let gx = px + dx + g.left;
+            let gy = baseline - dv - g.top;
+            for row in 0..g.height {
+                for col in 0..g.width {
+                    let (x, y) = (gx + col, gy + row);
+                    if clip.is_some_and(|r| x < r.x || y < r.y || x >= r.right() || y >= r.bottom())
+                    {
+                        continue;
+                    }
+                    let a = g.alpha[(row * g.width + col) as usize] as u32;
+                    v.blend(x, y, colour, a);
+                }
+            }
+            lo = lo.min(gx);
+            hi = hi.max(gx + g.width.max((g.advance + 32) / 64));
+        }
+        self.damage(&v, Rect::new(lo, py, hi - lo, font.line_height));
     }
 }
 

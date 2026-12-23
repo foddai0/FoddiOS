@@ -54,6 +54,7 @@ mod screen;
 mod scroll;
 mod seh32;
 mod sync;
+mod text;
 mod threads;
 mod user;
 mod win32;

@@ -1,0 +1,75 @@
+// Shaders of d3d11tex.c, assembled by tools/dxbcasm.py (ADR-0122).
+
+shader vs_tex_bc vs_4_0
+isgn POSITION 0 v0 xy float
+isgn TEXCOORD 0 v1 xy float
+osgn SV_Position 0 o0 xyzw float position
+osgn TEXCOORD 0 o1 xy float
+dcl_input v0.xy
+dcl_input v1.xy
+dcl_output_siv o0.xyzw, position
+dcl_output o1.xy
+mov o0.xy, v0.xyxx
+mov o0.zw, l(0, 0, 0, 1.0)
+mov o1.xy, v1.xyxx
+ret
+end
+
+shader ps_tex_bc ps_4_0
+isgn SV_Position 0 v0 xyzw float position
+isgn TEXCOORD 0 v1 xy float
+osgn SV_Target 0 o0 xyzw float
+dcl_sampler s0, mode_default
+dcl_resource_texture2d (float,float,float,float) t0
+dcl_input_ps linear v1.xy
+dcl_output o0.xyzw
+sample o0.xyzw, v1.xyxx, t0.xyzw, s0
+ret
+end
+
+// The bottom-right texel, found with resinfo and read with ld.
+shader ps_load_bc ps_4_0
+isgn SV_Position 0 v0 xyzw float position
+osgn SV_Target 0 o0 xyzw float
+dcl_resource_texture2d (float,float,float,float) t0
+dcl_output o0.xyzw
+dcl_temps 1
+resinfo_uint r0.xyzw, l(0), t0.xyzw
+iadd r0.xy, r0.xyxx, l(-1, -1, 0, 0)
+mov r0.zw, l(0, 0, 0, 0)
+ld r0.xyzw, r0.xyzw, t0.xyzw
+mov o0.xyzw, r0.xyzw
+ret
+end
+
+// Instances moved by a per-instance offset, red from SV_InstanceID.
+shader vs_inst_bc vs_4_0
+isgn POSITION 0 v0 xy float
+isgn OFFSET 0 v1 xy float
+isgn SV_InstanceID 0 v2 x uint instance_id
+osgn SV_Position 0 o0 xyzw float position
+osgn COLOR 0 o1 xyzw float
+dcl_input v0.xy
+dcl_input v1.xy
+dcl_input_sgv v2.x, instance_id
+dcl_output_siv o0.xyzw, position
+dcl_output o1.xyzw
+dcl_temps 1
+add o0.xy, v0.xyxx, v1.xyxx
+mov o0.zw, l(0, 0, 0, 1.0)
+iadd r0.x, v2.x, l(1)
+utof r0.x, r0.x
+mul o1.x, r0.x, l(0.25)
+mov o1.yzw, l(0, 0, 0, 1.0)
+ret
+end
+
+shader ps_colour_bc ps_4_0
+isgn SV_Position 0 v0 xyzw float position
+isgn COLOR 0 v1 xyzw float
+osgn SV_Target 0 o0 xyzw float
+dcl_input_ps linear v1.xyzw
+dcl_output o0.xyzw
+mov o0.xyzw, v1.xyzw
+ret
+end

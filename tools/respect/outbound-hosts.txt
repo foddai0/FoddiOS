@@ -76,3 +76,4 @@ docker.io              oci        the default registry name in container image r
 index.docker.io        oci        an alias of docker.io accepted in image references
 pool.ntp.org           timed      the old default; a saved setting naming it means the current default
 open-meteo.com         weather    the data source named in the Weather app's log
+openfontlicense.org    winrun     the font licence's address, returned as text by DirectWrite's font name strings (ADR-0124) to a Windows program that asks for them

@@ -100,6 +100,29 @@ impl Font {
     /// The glyph for `c`, or for '?' when the font lacks it.
     pub fn glyph(&self, c: char) -> Option<Glyph<'_>> {
         let i = self.index(c as u32).or_else(|| self.index('?' as u32))?;
+        self.glyph_at(i)
+    }
+
+    /// How many glyphs the face holds.
+    pub fn glyph_count(&self) -> usize {
+        self.count
+    }
+
+    /// The position of `c`'s glyph in the face (sorted by code point).
+    pub fn glyph_index(&self, c: char) -> Option<usize> {
+        self.index(c as u32)
+    }
+
+    /// The code point of glyph `i`.
+    pub fn code_point_at(&self, i: usize) -> Option<u32> {
+        (i < self.count).then(|| self.code_point(i))
+    }
+
+    /// Glyph number `i` of the face.
+    pub fn glyph_at(&self, i: usize) -> Option<Glyph<'_>> {
+        if i >= self.count {
+            return None;
+        }
         let e = HEADER + i * ENTRY;
         let (width, height) = (u16_at(self.data, e + 12) as i32, u16_at(self.data, e + 14) as i32);
         let start = self.offsets[i] as usize;

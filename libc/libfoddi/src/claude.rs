@@ -174,6 +174,9 @@ pub const ACTION_PLAY_MUSIC: u64 = 18;
 pub const ACTION_MUSIC_CONTROL: u64 = 19;
 /// List playlists, artists or songs.
 pub const ACTION_LIST_MUSIC: u64 = 20;
+/// Read winrun's missing-function report (first path: the program asked
+/// about, or empty; ADR-0127).
+pub const ACTION_MISSING_FUNCTIONS: u64 = 21;
 
 /// Actions whose names stay out of the system's journal: what somebody
 /// listens to is theirs (ADR-0110).

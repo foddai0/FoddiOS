@@ -587,6 +587,8 @@ AGENT_STEPS = [
 # Claude's window back to the front.
 # Then it reads the system's events (ADR-0032) and the health report (A2):
 # the results must hold the boot mark eventd wrote and the report title.
+# Then it asks which functions missing.exe lacks (ADR-0127): winrun noted
+# them when it loaded the program earlier in the boot.
 APP_STEPS = [
     ("open_app", {"app": "about"}),
     ("list_windows", {}),
@@ -596,6 +598,7 @@ APP_STEPS = [
     ("backup_status", {}),
     ("network_devices", {}),
     ("name_device", {"device": "52:55:0a:00:02:02", "name": "Router di casa"}),
+    ("windows_missing_functions", {"program": "MISSING.EXE"}),
     ("focus_window", {"title": "Claude"}),
 ]
 
@@ -1009,7 +1012,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
                     "security_status": "FoddiOS security report",
                     "backup_status": "no backup is set up",
                     "network_devices": "network discovery is off",
-                    "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'"}
+                    "name_device": "52:55:0a:xx:xx:xx is now named 'Router di casa'",
+                    "windows_missing_functions": "missing.exe lacks 1 import: USER32.dll!LockWorkStation"}
             if steps and steps[j][0] in want:
                 content = result["content"][0].get("content")
                 if isinstance(content, list):

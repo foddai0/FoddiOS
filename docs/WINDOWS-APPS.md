@@ -23,6 +23,7 @@ programs are not part of FoddiOS: they go only onto the test disk.
 | Lua's C test library (`ltests.c`, a special build) | Lua's `api.lua`, `code.lua` and the parts of other files that need `T` | not planned |
 | SQLite's shell: its sources are generated with Tcl, which the build does not have | SQLite | APPS1 |
 | A real Win32 GUI program | | APPS1 |
+| Direct3D 11 beyond clearing (buffers, shaders, drawing) | games, ANGLE, Chromium | days 32–34 of the plan |
 
 ## When a program needs a missing function
 

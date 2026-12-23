@@ -246,6 +246,7 @@ fn action_key(code: u64, ok: bool) -> &'static str {
         (ACTION_PLAY_MUSIC, _) => "claude.action.play_music",
         (ACTION_MUSIC_CONTROL, _) => "claude.action.music_control",
         (ACTION_LIST_MUSIC, _) => "claude.action.list_music",
+        (ACTION_MISSING_FUNCTIONS, _) => "claude.action.missing_functions",
         _ => "claude.action.other",
     }
 }

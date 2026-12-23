@@ -287,6 +287,8 @@ fn note_result(origins: &mut Origins, plan: &Plan) {
         }
         ACTION_NETWORK_DEVICES => origins.add(origin::Kind::Network, ""),
         ACTION_SYSTEM_EVENTS => origins.add(origin::Kind::Journal, ""),
+        // Program and function names that Windows programs brought in.
+        ACTION_MISSING_FUNCTIONS => origins.add(origin::Kind::File, tools::MISSING_PATH),
         ACTION_SECURITY_STATUS => origins.add(origin::Kind::Security, ""),
         ACTION_LIST | ACTION_LIST_WINDOWS | ACTION_SYSTEM_HEALTH | ACTION_BACKUP_STATUS
         | ACTION_LIST_MUSIC => {
@@ -651,7 +653,7 @@ impl core::fmt::Display for Logged<'_> {
     }
 }
 
-pub const ACTION_NAMES: [&str; 21] = [
+pub const ACTION_NAMES: [&str; 22] = [
     "?",
     "list",
     "read",
@@ -673,6 +675,7 @@ pub const ACTION_NAMES: [&str; 21] = [
     "play music",
     "music",
     "list music",
+    "missing functions",
 ];
 
 /// The word of the activity log for an action the user said no to.

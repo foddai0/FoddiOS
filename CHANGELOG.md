@@ -347,6 +347,16 @@ release moves it under its version when `develop` is merged into `main`.
   network discovery off deletes the network map and stops the lookups. If
   "An AI agent explains problems and fixes" was already on, the fixes are
   sent only after you turn it off and on again.
+- DXGI and the start of Direct3D 11 for Windows programs (ADR-0120): a software adapter whose output is the screen, swap chains on windows that are cleared and presented, and a Direct3D 11 device; Direct3D methods FoddiOS does not provide yet are named in the missing-function dialog.
+- Direct3D 11 resources (ADR-0089): buffers, textures of any format with mip levels and arrays, views, mapping, updates and copies, and colour and depth clears.
+- Direct3D 11 drawing (ADR-0121): vertex and pixel shaders in DXBC bytecode run by an interpreter, input layouts, blend, depth and rasterizer states, and a software rasterizer for triangles with depth testing and blending.
+- Direct3D 11 textures (ADR-0122): shaders sample textures with point and linear filtering, mip levels, address modes and comparison; `ld` and `resinfo`; instanced drawing.
+- Direct2D (ADR-0123): render targets on DXGI surfaces and windows, solid and gradient brushes, rectangle, ellipse, path and transformed geometries, strokes with dashes, anti-aliased fills, transforms, clips, bitmaps and geometry queries.
+- DirectWrite, part 1 (ADR-0124): the system fonts (Geist and Geist Mono) with their families, faces, names and metrics, glyph indices and metrics, font files and loaders, rendering parameters and text formats.
+- DirectWrite, part 2 (ADR-0094): text layouts with line breaking, alignment, formatting ranges, metrics and hit testing, drawn through a program's text renderer or Direct2D (`DrawText`, `DrawTextLayout`, `DrawGlyphRun`).
+- Uniscribe (ADR-0125): itemizing, shaping, placing and drawing text, carets, breaks and the `ScriptString` functions; letters followed by combining accents are drawn as their precomposed letters in GDI, Uniscribe and DirectWrite.
+- Text input for Windows programs (ADR-0126): the US and Italian keyboard layouts with Windows' virtual keys, `ToUnicode`, `VkKeyScan`, `MapVirtualKey`, the key state, `SendInput`, and IMM32 input contexts and compositions with the `WM_IME_*` messages.
+- The missing-function report lists the imports every Windows program lacks when it is loaded, and Claude can read the report with a new tool to answer which functions a program needs (ADR-0127).
 - Windows installers (ADR-0082): cabinet.dll unpacks `.cab` files (stored and MSZIP), and installers that carry their files in their own `.exe` install programs into `C:\Program Files` with an Uninstall entry and a Start menu shortcut, and uninstall them cleanly. `tools/winpack.py` makes such installers for the tests.
 - Installed Windows programs on the desktop (ADR-0082): their Start menu shortcuts appear in the FoddiOS Start menu, and Settings > Apps lists them with their version and publisher, with buttons to open or uninstall them.
 - Missing functions (ADR-0087): when a Windows program calls a function

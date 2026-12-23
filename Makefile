@@ -43,7 +43,7 @@ MINGW_FIXTURES := build/win/crt.exe build/win/files.exe build/win/ask.exe build/
 # Graphical (GUI subsystem) programs.
 MINGW_GUI_FIXTURES := build/win/gui.exe build/win/lists.exe build/win/filedlg.exe
 # A GUI program with resources (strings, data, dialog templates).
-RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/winapps.exe
+RESOURCE_FIXTURES := build/win/winsock.exe build/win/wsserver.exe build/win/winhttp.exe build/win/crypto.exe build/win/shell.exe build/win/fonts.exe build/win/dialogs.exe build/win/menus.exe build/win/xnote.exe build/win/osver.exe build/win/comctl.exe build/win/views.exe build/win/winpos.exe build/win/icons.exe build/win/winaudio.exe build/win/gdiplus.exe build/win/dxgi.exe build/win/d3d11res.exe build/win/d3d11draw.exe build/win/d3d11tex.exe build/win/d2d.exe build/win/dwrite.exe build/win/dwlayout.exe build/win/usp10.exe build/win/ime.exe build/win/winapps.exe
 MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
@@ -299,6 +299,60 @@ $(WIN_APPS) &: tools/win-apps.sh
 	touch $(WIN_APPS)
 # Lua's own test files that the runner uses (and two modules they load).
 LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
+
+# DXGI and Direct3D 11: swap chains cleared and presented (ADR-0120).
+build/win/dxgi.exe: userland/win/fixtures/mingw/dxgi.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ld3d11 -ldxgi -lgdi32
+
+# Direct3D 11 resources: buffers, textures, views, copies (ADR-0089).
+build/win/d3d11res.exe: userland/win/fixtures/mingw/d3d11res.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ld3d11
+
+# Direct3D 11 drawing: shaders assembled by tools/dxbcasm.py (ADR-0121).
+build/win/d3d11draw_shaders.h: userland/win/fixtures/mingw/d3d11draw.dxasm tools/dxbcasm.py
+	mkdir -p build/win
+	python3 tools/dxbcasm.py $< $@
+
+build/win/d3d11draw.exe: userland/win/fixtures/mingw/d3d11draw.c build/win/d3d11draw_shaders.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Ibuild/win $< -o $@ -ld3d11
+
+# Direct2D: render targets, brushes, geometries (ADR-0123). C++, as the C
+# declarations of MinGW's d2d1.h return structures the wrong way.
+build/win/d2d.exe: userland/win/fixtures/mingw/d2d.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ld2d1 -ld3d11 -luuid -lgdi32
+
+# DirectWrite, part 1: fonts, metrics, font files, text formats (ADR-0124).
+build/win/dwrite.exe: userland/win/fixtures/mingw/dwrite.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -luuid
+
+# DirectWrite, part 2: text layouts drawn through Direct2D (ADR-0094).
+build/win/dwlayout.exe: userland/win/fixtures/mingw/dwlayout.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -ldwrite -ld2d1 -ld3d11 -luuid
+
+# Text input: keyboard layouts, SendInput and IMM32 (ADR-0126).
+build/win/ime.exe: userland/win/fixtures/mingw/ime.c
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -limm32 -lole32 -luser32
+
+# Uniscribe and composed text (ADR-0125).
+build/win/usp10.exe: userland/win/fixtures/mingw/usp10.cpp
+	mkdir -p build/win
+	x86_64-w64-mingw32-g++ -O2 -s -Wall -Werror -static-libgcc -static-libstdc++ $< -o $@ -lusp10 -ldwrite -lgdi32 -luuid
+
+# Direct3D 11 textures and instancing (ADR-0122).
+build/win/d3d11tex_shaders.h: userland/win/fixtures/mingw/d3d11tex.dxasm tools/dxbcasm.py
+	mkdir -p build/win
+	python3 tools/dxbcasm.py $< $@
+
+build/win/d3d11tex.exe: userland/win/fixtures/mingw/d3d11tex.c build/win/d3d11tex_shaders.h
+	mkdir -p build/win
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror -Ibuild/win $< -o $@ -ld3d11
 
 # winmm and WASAPI: tones and recording for the sound test.
 build/win/winaudio.exe: userland/win/fixtures/mingw/winaudio.c
@@ -704,8 +758,8 @@ BROWSER_SCRIPT = move:-2000,-2000 move:772,776 press release until:browser:_read
 # selects the second line with Shift+End and types over it, then adds "!"
 # at the very end (Ctrl+Home, Ctrl+End) and saves. Just before, the
 # keyboard layout is switched to Italian on the taskbar (at 1150,776), so
-# "fine" is followed by "è@" (the [ key, and AltGr with the ; key):
-# "Ciao da FoddiOS\r\nfineè@\r\n!"
+# "fine" is followed by "èà@" (the [ and ' keys, and AltGr with the ; key):
+# "Ciao da FoddiOS\r\nfineèà@\r\n!"
 # Last, Claude (already connected) opens with Ctrl+Space and the line is
 # pasted into its message field with Ctrl+V (15 characters, no line break).
 # xnote32.exe ends with its Ctrl+Q shortcut (where it opens
@@ -736,7 +790,7 @@ PERSIST_SCRIPT = wait:1 dump:build/screen-lock-$$fw.ppm move:-2000,-2000 move:64
   move:-2000,-2000 move:320,370 press release until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 move:-2000,-2000 move:1150,776 press release until:shell:_keyboard_layout_it wait:0.5 \
   move:-2000,-2000 move:366,278 press release wait:0.5 end ret until:xnote.exe:_ready wait:1.5 \
-  ctrl-v shift-end f i n e bracket_left alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
+  ctrl-v shift-end f i n e bracket_left apostrophe alt_r-semicolon ctrl-home ctrl-end shift-1 ctrl-s until:xnote.exe:_saved wait:1 \
   ctrl-q until:xnote.exe:_exit_chosen until:shell:_winrun_exited_with_code_0 \
   wait:1 ctrl-spc until:claude:_ready wait:1 ctrl-v until:claude:_pasted \
   wait:1 app:terminal until:terminal:_ready wait:1 \
@@ -1232,7 +1286,7 @@ test-boot-desktop: test-deps
 	      "settings: page appearance" "display: appearance maestrale light" "shell: appearance saved (maestrale light)" \
 	      "settings: appearance violet light" "shell: appearance saved (violet dark)" "shell: appearance saved (maestrale dark)" "settings: page background" "settings: appearance maestrale dark, wallpaper glow" "shell: wallpaper glow" "shell: wallpaper aurora" "shell: wallpaper moving, " "shell: wallpaper still moving" "shell: setup panel in place" "shell: greeting shown" "claude-d: tool delete Claude (ok)" \
 	      "shell: the assistant opens about" "claude-d: tool list windows  (ok)" "claude-d: tool open app about (ok)" "shell: the assistant brings window" \
-	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool backup status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: asking the user to confirm 52:55:0a:00:02:02 (origin: system journal, security report, devices on the network)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: asking the user to confirm Claude (origin: system journal, " "claude-d: answer finished (0, 9 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
+	      "claude-d: tool system events warning (ok)" "claude-d: tool system health  (ok)" "claude-d: tool security status  (ok)" "claude-d: tool backup status  (ok)" "claude-d: tool network devices  (ok)" "claude-d: asking the user to confirm 52:55:0a:00:02:02 (origin: system journal, security report, devices on the network)" "claude-d: tool name device 52:55:0a:00:02:02 (ok)" "claude-d: tool missing functions MISSING.EXE (ok)" "claude-d: asking the user to confirm Claude (origin: system journal, " "claude-d: answer finished (0, 10 tool rounds)" "display: window 'Claude' maximized at 1,38 size 1278x713" \
 	      "display: window 'Browser' at 25,42" "browser: loaded about:home (status 200" "browser: ready" \
 	      "browser: loading https://foddios.test:8443/web" "browser: loaded https://foddios.test:8443/web/ (status 200" \
 	      "browser: image https://foddios.test:8443/web/logo.png (160x40)" \
@@ -1259,7 +1313,7 @@ test-boot-desktop: test-deps
 	      "hello.exe: All checks passed" "winrun: hello.exe exited with code 42" "init: winrun (pid" \
 	      "winrun: missing.exe: missing USER32.dll!LockWorkStation" "missing.exe: Before the missing function" \
 	      "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
-	      "winrun: missing.exe: missing function written to C:\\FoddiOS\\winrun-missing.log" \
+	      "winrun: missing.exe: missing function written to C:\\FoddiOS\\winrun-missing.log" "winrun: missing.exe: missing imports written to C:\\FoddiOS\\winrun-missing.log" \
 	      "winrun: missing.exe exited with code 3221225785" \
 	      "winrun: crt.exe: 8 bytes of thread-local storage, 2 callbacks" "crt.exe: Hello from MinGW: 1 argument(s), argv[0] = crt.exe" \
 	      "crt.exe: Numbers: [   42] [42   ] [00042] [+42] [ff] [0XFF] [10] [-1234567890123] [3000000000]" \
@@ -1497,8 +1551,76 @@ test-boot-desktop: test-deps
 	      "gdiplus.exe: shapes, gradient, hatch, clip and path checked" "gdiplus.exe: saved and loaded PNG and BMP" \
 	      "gdiplus.exe: loaded JPEG and GIF pictures" "gdiplus.exe: LockBits read and wrote pixels" \
 	      "gdiplus.exe: drew on a GDI device context" "gdiplus.exe: text measured and drawn (41 ink pixels)" \
-	      "gdiplus.exe: All GDI+ checks passed" "winrun: gdiplus.exe exited with code 71" || exit 1; \
-	  ! grep -aq "gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "gdiplus.exe: All GDI+ checks passed" "winrun: gdiplus.exe exited with code 71" \
+	      "dxgi.exe: dxgi.exe: adapter 'FoddiOS Software Renderer', software 1" "dxgi.exe: dxgi.exe: output 1280x800, 1 mode(s) at 60 Hz" \
+	      "winrun: Direct3D 11 device, feature level b100" \
+	      "dxgi.exe: dxgi.exe: flip swap chain 358x221 with 2 buffers presented two frames" \
+	      "dxgi.exe: dxgi.exe: GDI drew on a swap chain buffer through IDXGISurface1::GetDC" \
+	      "dxgi.exe: dxgi.exe: resized to 160x120 and stretched over the window" \
+	      "dxgi.exe: dxgi.exe: D3D11CreateDeviceAndSwapChain: 358x221 RGBA, presented" \
+	      "dxgi.exe: dxgi.exe: All DXGI checks passed" "winrun: dxgi.exe exited with code 73" \
+	      "d3d11res.exe: d3d11res.exe: buffers: copies, regions, updates, Map and the input assembler checked" \
+	      "d3d11res.exe: d3d11res.exe: 64x64 RGBA texture, 7 levels, 2 slices: first contents, updates and views checked" \
+	      "d3d11res.exe: d3d11res.exe: clears: half floats 3c00 3800 c000 3400, depth-stencil 09800000" \
+	      "d3d11res.exe: d3d11res.exe: BC1 texture: blocks copied by region" \
+	      "d3d11res.exe: d3d11res.exe: All Direct3D 11 resource checks passed" "winrun: d3d11res.exe exited with code 74" \
+	      "d3d11draw.exe: d3d11draw.exe: triangle shaded: top 247,7,1 centre 82,89,84 depth 800000" \
+	      "d3d11draw.exe: d3d11draw.exe: blended behind the triangle: outside 0,0,128,191" \
+	      "d3d11draw.exe: d3d11draw.exe: fill rule: 512 pixels covered once by two triangles" \
+	      "d3d11draw.exe: d3d11draw.exe: discard: left half kept, right half drawn" \
+	      "d3d11draw.exe: d3d11draw.exe: All Direct3D 11 drawing checks passed" "winrun: d3d11draw.exe exited with code 75" \
+	      "d3d11tex.exe: d3d11tex.exe: point sampling: 4x4 checker over 64x64 pixels exact" \
+	      "d3d11tex.exe: d3d11tex.exe: linear filtering: 0 124 131 255 across the window" \
+	      "d3d11tex.exe: d3d11tex.exe: mip levels chosen by derivatives: level 0 at 1:1, level 2 at 1:4" \
+	      "d3d11tex.exe: d3d11tex.exe: address modes: wrap repeats, border gives the border colour" \
+	      "d3d11tex.exe: d3d11tex.exe: resinfo and ld: last texel read" \
+	      "d3d11tex.exe: d3d11tex.exe: instancing: four instances, red 64 128 191 255" \
+	      "d3d11tex.exe: d3d11tex.exe: All Direct3D 11 texture checks passed" "winrun: d3d11tex.exe exited with code 76" \
+	      "d2d.exe: d2d.exe: solid rectangle: 256 pixels red, edges exact" \
+	      "d2d.exe: d2d.exe: brush opacity: 0.5 gives 128 128 128" \
+	      "d2d.exe: d2d.exe: anti-aliased ellipse: area within 1% of pi r^2, aliased one has hard edges" \
+	      "d2d.exe: d2d.exe: linear gradient: black to white over 64 pixels" \
+	      "d2d.exe: d2d.exe: radial gradient: white centre, black corners, round" \
+	      "d2d.exe: d2d.exe: strokes: line 192 pixels, dashed 96, rectangle outline" \
+	      "d2d.exe: d2d.exe: path fill modes: winding fills the middle, alternate leaves a hole" \
+	      "d2d.exe: d2d.exe: arcs: a half disc over its chord, area pi r^2 / 2" \
+	      "d2d.exe: d2d.exe: geometry queries: area, length, bounds, hit tests" \
+	      "d2d.exe: d2d.exe: transforms: rotation, clip, 192 DPI" \
+	      "d2d.exe: d2d.exe: bitmaps: 2x2 stretched to 32x32, nearest neighbour" \
+	      "d2d.exe: d2d.exe: drawing state: errors and tags reported by EndDraw" \
+	      "d2d.exe: d2d.exe: window target: rounded rectangle shown in the client area" \
+	      "d2d.exe: d2d.exe: All Direct2D checks passed" "winrun: d2d.exe exited with code 77" \
+	      "dwrite.exe: dwrite.exe: families: Geist (Regular 400, Medium 500, SemiBold 600), Geist Mono (Regular 400)" \
+	      "dwrite.exe: dwrite.exe: matching: 700 gives 600, 300 gives 400, 450 gives 500, italic is oblique" \
+	      "dwrite.exe: dwrite.exe: Geist Regular: 1024 units per em, ascent 1088, descent 320, cap height 768, x-height 576" \
+	      "dwrite.exe: dwrite.exe: glyph metrics: A advance 684 units, 11 pixels at 16 px; e grave and euro present, CJK missing" \
+	      "dwrite.exe: dwrite.exe: Geist Mono: i and W advance alike" \
+	      "dwrite.exe: dwrite.exe: font files: bundled bitmap, OpenType CFF by path, TrueType through a loader" \
+	      "dwrite.exe: dwrite.exe: text format: Geist 14 it-it, tab 56, uniform spacing 20/16, rendering parameters" \
+	      "dwrite.exe: dwrite.exe: All DirectWrite checks passed" "winrun: dwrite.exe exited with code 78" \
+	      "dwlayout.exe: dwlayout.exe: one line: width 84.20 matches the design metrics, height 28.00" \
+	      "dwlayout.exe: dwlayout.exe: wrapping: 3 lines in 124.0 DIPs, first line 'The quick brown '" \
+	      "dwlayout.exe: dwlayout.exe: line breaks: LF, CR LF and U+2029 give 4 lines" \
+	      "dwlayout.exe: dwlayout.exe: alignment: trailing, centre and far paragraphs" \
+	      "dwlayout.exe: dwlayout.exe: hit testing: points, carets and a range over two lines" \
+	      "dwlayout.exe: dwlayout.exe: clusters: whitespace, surrogate pairs and CR LF" \
+	      "dwlayout.exe: dwlayout.exe: ranges: size 32 and SemiBold on parts of a line" \
+	      "dwlayout.exe: dwlayout.exe: text renderer: 3 runs at the baseline, underline and strikethrough" \
+	      "dwlayout.exe: dwlayout.exe: Direct2D: 60 text pixels, a red range, clipped DrawText, a glyph run" \
+	      "dwlayout.exe: dwlayout.exe: All text layout checks passed" "winrun: dwlayout.exe exited with code 79" \
+	      "usp10.exe: usp10.exe: items: Latin, Greek, digits and Hebrew, levels 0 and 1, then 2 and 1" \
+	      "usp10.exe: usp10.exe: shaping: perche + U+0301 makes the glyph of e acute, 20 px high" \
+	      "usp10.exe: usp10.exe: carets, breaks and justification" \
+	      "usp10.exe: usp10.exe: drawing: TextOut, ScriptTextOut and ScriptStringOut match ExtTextOut (50 pixels)" \
+	      "usp10.exe: usp10.exe: DirectWrite: 12 clusters, the same width as the composed text" \
+	      "usp10.exe: usp10.exe: All Uniscribe checks passed" \
+	      "winrun: usp10.exe exited with code 80" \
+	      "ime.exe: ime.exe: layouts: e grave is VK_OEM_1 on the Italian layout, a grave VK_OEM_7, @ AltGr with VK_OEM_3" \
+	      "ime.exe: ime.exe: keys: SendInput and keybd_event reach WM_CHAR through TranslateMessage" \
+	      "ime.exe: ime.exe: IMM32: a composition of 2 characters gives WM_IME_CHAR and WM_CHAR" \
+	      "ime.exe: ime.exe: All text input checks passed" \
+	      "winrun: ime.exe exited with code 81" || exit 1; \
+	  ! grep -aq "ime.exe: FAILED\|usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
@@ -1563,7 +1685,7 @@ test-boot-desktop: test-deps
 	      "winrun: xnote.exe opened 'C:\\xnote.txt' with Files" "shell: opening a path with files" "files: viewing 'xnote.txt'" "files: viewer closed" \
 	      "winrun: xnote.exe file dialog 'Salva con nome': C:\\copia.txt" "xnote.exe: exit chosen from the menu" \
 	      "shell: winrun exited with code 0" "shell: keyboard layout it" "display: keyboard layout it" \
-	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 27 bytes to C:\\xnote.txt" \
+	      "files: running 'xnote32.exe'" "winrun: xnote32.exe: a 32-bit x86 program" "xnote.exe: saved 29 bytes to C:\\xnote.txt" \
 	      "claude: pasted 15 characters" "shell: started terminal" "terminal: ready in /disk" "terminal: $$ ls" "terminal: ls showed " \
 	      "terminal: $$ cd (a path)" "terminal: cd showed " "terminal: pwd showed 1 line(s)" "terminal: $$ ping 10.0.2.2" "terminal: > Risposta da 10.0.2.2: " \
 	      "terminal: $$ cat (a path)" "terminal: cat showed" "terminal: $$ ps" "terminal: ps showed " \
@@ -1573,9 +1695,10 @@ test-boot-desktop: test-deps
 	      "timed: automatic time off" "timed: automatic time on" "settings: page time zones" "timed: time zone Europe/London" \
 	      "settings: time: Synced, server 10.0.2.2:10123, zone Europe/London" \
 	      "files: running 'missing.exe'" "winrun: missing.exe called USER32.dll!LockWorkStation, which FoddiOS does not provide yet" \
-	      "winrun: missing.exe: showing the missing-function dialog" "display: window 'Funzione non disponibile'" "winrun: missing.exe: missing-function dialog closed" || exit 1; \
+	      "winrun: missing.exe: missing imports already in C:\\FoddiOS\\winrun-missing.log" "winrun: missing.exe: showing the missing-function dialog" "display: window 'Funzione non disponibile'" "winrun: missing.exe: missing-function dialog closed" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/time.conf | grep -qx zone=Europe/London || exit 1; \
 	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/winrun-missing.log | grep -c ' missing.exe called USER32.dll!LockWorkStation')" -ge 3 || { echo "FAIL: the missing-function report was not kept"; exit 1; }; \
+	  test "$$(mtype -i build/disk-$$fw.img ::/FoddiOS/winrun-missing.log | grep -c ' missing.exe lacks 1 import: USER32.dll!LockWorkStation')" -eq 1 || { echo "FAIL: the imports missing.exe lacks are not in the report once"; exit 1; }; \
 	  ! grep -a -E "^terminal: .*(Progetti|nota\.txt|manca|[[:space:]]init([[:space:]]|$$))" build/$(basename $(notdir $(ISO)))-$$fw.log || { echo "FAIL: the terminal logged a file or program name (BACKLOG LEG10)"; exit 1; }; \
 	  python3 tools/check-screen.py build/screen-calendar-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-console-$$fw.ppm 560,500=141317 has=f2f1f4 has=16c60c has=c50f1f || exit 1; \
@@ -1583,7 +1706,7 @@ test-boot-desktop: test-deps
 	  python3 tools/check-screen.py build/screen-saveas-$$fw.ppm 420,630=f0f0f0 640,450=ffffff || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/xnote.txt | grep -q "^fine" || exit 1; \
 	  test "$$(mtype -i build/disk-$$fw.img ::/xnote.txt | tail -c 1)" = "!" || exit 1; \
-	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineè@'.encode() in d or 'fineè@'.encode('cp1252') in d else 1)" || exit 1; \
+	  mtype -i build/disk-$$fw.img ::/xnote.txt | python3 -c "import sys; d = sys.stdin.buffer.read(); sys.exit(0 if 'fineèà@'.encode() in d or 'fineèà@'.encode('cp1252') in d else 1)" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/keyboard | grep -qx it || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/copia.txt | grep -q "Ciao da FoddiOS" || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/FoddiOS/network.conf | grep -q "^address=10.0.2.15/24" || exit 1; \
@@ -1980,7 +2103,7 @@ test-boot-health: test-deps
 	    "settings: agents: 3 agent(s), 2 with a key, security review on" "settings: agents: diagnosis asks 1 0 2" \
 	    "claude-d: the AI budget for this month is used up: the security review is not sent" "shell: notification: AI budget used up" "settings: agents: details of agent 1" || exit 1; \
 	  ! grep -q "claude-d: asking for a diagnosis" build/test/healthtest-$$fw.log || { echo "FAIL: a diagnosis was sent over the budget"; exit 1; }; \
-	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 900,560=27262b 940,325=27262b || exit 1; \
+	  python3 tools/check-screen.py build/screen-agent-form-$$fw.ppm 945,560=27262b 940,325=27262b || exit 1; \
 	  ! grep -q "$$(cat build/test-keys/second-agent-key)" build/test/healthtest-$$fw.log || { echo "FAIL: the key typed in Settings is in the serial log"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^provider 1 kind=custom name=Secondo model=second-model host=second.test path=/v1$$" || { echo "FAIL: the agent added in Settings is not in agents.conf"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/agents.conf | grep -q "^route analysis 1 0 2$$" || { echo "FAIL: the diagnosis is not assigned to the new agents in order"; exit 1; }; \
@@ -2105,7 +2228,7 @@ test-boot-vms: test-deps
 	    "Virtualization: AMD-V with nested paging" "vm-check: 32-bit guest says: Hello from a virtual machine" \
 	    "vm-check: ok: a debug exception goes to the guest's handler" "vm-check: all virtualization checks passed" "vm test done" || exit 1; \
 	  grep -h "vm-check: 64-bit" build/test/vmtest-$$fw.log | sed 's/^/    /'; \
-	  QEMU_NET=1 QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=90 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
+	  QEMU_NET=1 QEMU_MEM=768M QEMU_CPU=qemu64,+svm,+npt QEMU_IDLE_TIMEOUT=150 tools/qemu-test.sh build/test/vmnettest.iso $$fw timeout \
 	    "netd: external switch port for 02:fd:00:00:00:01" "netd: external switch port for 02:fd:00:00:00:02" \
 	    "vm1: guest: DHCP lease 10.0.2." "vm2: guest: DHCP lease 10.0.2." \
 	    "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \

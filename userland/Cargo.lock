@@ -994,6 +994,7 @@ dependencies = [
  "foddi-crypto",
  "foddi-gfx",
  "foddi-image",
+ "foddi-keymap",
  "foddi-locale",
  "foddi-math",
  "foddi-pe",
