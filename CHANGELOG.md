@@ -399,6 +399,9 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- What goes to Claude also loses file names with an apostrophe before a
+  space, such as `'Downloads/Mario' notes.pdf'`: the filter used to see the
+  name end at that apostrophe and kept the rest (LEG16, ADR-0042).
 - A moving wallpaper stays still while the desktop is on remote screens
   (or parked): every frame of it redrew every remote screen, about
   290 KiB a frame on a fast machine, which also broke the copy check of
