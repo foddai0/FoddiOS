@@ -48,6 +48,11 @@ def password_is(user, password):
         ok = user == USER and password == f.read().strip()
     if not ok:
         log("wrong password")
+    elif password != BOX.password:
+        # Each boot test has a password of its own: the next one (UEFI after
+        # BIOS) must not find the messages already read.
+        BOX.password = password
+        BOX.reset_imap()
     return ok
 
 
@@ -109,11 +114,15 @@ class Mailbox:
 
     def __init__(self):
         self.lock = threading.Lock()
+        self.password = None
         self.reset_imap()
         self.reset_graph()
         self.access, self.refresh, self.device, self.polls = set(), set(), None, 0
 
     def reset_imap(self):
+        # What goes wrong once: a message that is not given at first, and a
+        # connection lost before a message is marked as read.
+        self.refuse, self.hang_up = "Riunione di progetto", "Foto della gita"
         me = f"Anna Serra <{USER}>"
         old = [(message(f"Notiziario {i} <notizie@foddios.test>", me, f"Notiziario numero {i}",
                         f"Le notizie della settimana, numero {i}.\n", 24 * (40 - i)), ["\\Seen"]) for i in range(1, 31)]
@@ -218,6 +227,12 @@ class ImapHandler(Lines):
             if self.user is None and name not in ("capability", "authenticate", "noop", "logout"):
                 self.out(f"{tag} NO sign in first")
                 continue
+            if name == "uid_store" and "+" in words[1] and self.once("hang_up", words):
+                log("imap: connection lost before a change")
+                return
+            if name == "uid_fetch" and "BODY.PEEK[])" in rest.upper() and self.once("refuse", words):
+                self.out(f"{tag} NO [UNAVAILABLE] not now")
+                continue
             run = getattr(self, "do_" + name, None)
             with BOX.lock:
                 answer = run(words, extra) if run else "BAD what?"
@@ -303,6 +318,14 @@ class ImapHandler(Lines):
         for _, m in self.chosen(words[0], True):
             (m["flags"].update if words[1].startswith("+") else m["flags"].difference_update)(flags)
             log(f"imap: {words[1][0]}{' '.join(flags)} on '{self.subject(m)}'")
+
+    def once(self, fault, words):
+        """Whether to fail now, the only time, for the message in `fault`."""
+        name = getattr(BOX, fault)
+        if name is None or not self.folder or name not in [self.subject(m) for _, m in self.chosen(words[0], True)]:
+            return False
+        setattr(BOX, fault, None)
+        return True
 
     def subject(self, m):
         return email.message_from_bytes(m["raw"], policy=email.policy.default)["Subject"]
