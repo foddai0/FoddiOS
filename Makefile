@@ -2132,13 +2132,14 @@ test-foddifs-5g:
 # tools/ntfs-nfs-check.py tries to reach both disks over NFS: only the folder
 # shared on purpose answers, until the stick goes.
 # The rows of the sidebar: the disk (225), its folders, the two volumes
-# (385 and 417). The first row of a folder is at 222, then every 28.
+# (417 and 449; "Users", which the setup makes, is one of the folders).
+# The first row of a folder is at 222, then every 28.
 NTFS_SCRIPT = seen:installcheck.exe_exited wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready wait:2 \
-  app:files until:files:_ready wait:1 move:-2000,-2000 move:135,385 press release until:files:_open_Vol(0):/ wait:1 dump:build/screen-ntfs-$$fw.ppm \
+  app:files until:files:_ready wait:1 move:-2000,-2000 move:135,417 press release until:files:_open_Vol(0):/ wait:1 dump:build/screen-ntfs-$$fw.ppm \
   move:-2000,-2000 move:330,362 dclick until:files:_file_not_shown_(-13) wait:1 dump:build/screen-ntfs-refused-$$fw.ppm \
   move:-2000,-2000 move:330,222 press release wait:0.5 ctrl-c until:files:_copied_'...' \
   move:-2000,-2000 move:135,225 press release until:files:_open_Disk:/ wait:0.5 ctrl-v until:files:_pasted_'...' wait:1 \
-  move:-2000,-2000 move:135,449 press release until:files:_open_Vol(1):/ wait:1 \
+  move:-2000,-2000 move:135,481 press release until:files:_open_Vol(1):/ wait:1 \
   move:-2000,-2000 move:330,222 press release wait:0.5 ctrl-c until:files:_copied_'...' \
   move:-2000,-2000 move:135,225 press release until:files:_open_Disk:/ wait:0.5 ctrl-v until:files:_pasted_'...' wait:1 \
   mon:device_del+usbstick until:storaged:_/vol2_unmounted wait:1
