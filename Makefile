@@ -1762,11 +1762,11 @@ test-boot-health: test-deps
 	      "backupd: access to dropbox closed" "backupd: access to gdrive closed" "backupd: the access to onedrive is the user's to close" "backup-check: done" || exit 1; \
 	  grep -h "https" build/test/nettest-$$fw.log | sed 's/^/    /'; \
 	  cp $(DISK) build/disk-crash-$$fw.img; \
-	  QEMU_SETTLE=10 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=10 QEMU_IDLE_TIMEOUT=$$(( $${QEMU_IDLE_TIMEOUT:-0} > 360 ? $${QEMU_IDLE_TIMEOUT:-0} : 360 )) QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_ready h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "ps2: crash test" "init: ps2 (pid" "exited with code -1" "init: restarted ps2" \
 	      "eventd: recorded error from init: ps2 (pid" "eventd: saved the error from init" "shell: name 'hi' language en" \
 	      || { echo "FAIL: crash test boot $$fw"; exit 1; }; \
-	  QEMU_SETTLE=10 QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
+	  QEMU_SETTLE=10 QEMU_IDLE_TIMEOUT=$$(( $${QEMU_IDLE_TIMEOUT:-0} > 360 ? $${QEMU_IDLE_TIMEOUT:-0} : 360 )) QEMU_DISK=build/disk-crash-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS="until:shell:_locked h i ret" QEMU_KEYS_AFTER="init: restarted ps2" \
 	    tools/qemu-test.sh build/test/crashtest.iso $$fw timeout "eventd: previous boot recorded 0 critical, " "init: restarted ps2" "shell: signed in as 'hi'" "eventd: saved the error from init" \
 	      || { echo "FAIL: crash test second boot $$fw"; exit 1; }; \
 	  test "$$(mtype -i build/disk-crash-$$fw.img ::/FoddiOS/journal/events.log | grep -c " notice eventd: boot")" -ge 2 \
