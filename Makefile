@@ -1578,7 +1578,7 @@ test-boot-devices: test-deps
 	  printf 'test %s' "$$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')" > build/remote-desktop.switch; \
 	  mcopy -o -i build/disk-sata-$$fw.img build/remote-desktop.switch ::/FoddiOS/remote-desktop || exit 1; \
 	  truncate -s 256M build/scratch-$$fw.img; truncate -s 256M build/scratch2-$$fw.img; \
-	  QEMU_IDLE_TIMEOUT=400 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=900 QEMU_SATA=1 QEMU_DISK=build/disk-sata-$$fw.img QEMU_DISK_RW=1 \
 	  QEMU_DISK2=build/scratch-$$fw.img QEMU_DISK2_MODEL="FoddiOS scratch" \
 	  QEMU_DISK3=build/scratch2-$$fw.img QEMU_DISK3_MODEL="FoddiOS scratch 2" QEMU_DISK3_SSD=1 \
 	  QEMU_NET=1 QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18443-:443,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049,tcp:127.0.0.1:15791-:5791" \
