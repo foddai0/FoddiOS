@@ -53,6 +53,7 @@ pub fn wait(
             return Some(false);
         }
         WAITERS.lock().push(Waiter { pid, address, thread: me });
+        sched::note_wait(sched::Wait::Futex(address));
         sched::prepare_block_until(deadline);
         sched::schedule();
         Some(true)

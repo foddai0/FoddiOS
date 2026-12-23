@@ -22,6 +22,11 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- Thread dump for hangs: on an NMI (QEMU's monitor command `nmi`) the kernel
+  prints every thread with what it waits for (a call names the endpoint and
+  the server thread that has it) and where it is in its program. The boot
+  tests ask for it when a line they wait for does not come, so a hang in a
+  test log names the stuck call.
 - Voice service (ADR-0109): `voiced` listens for one sentence through the
   microphone permission, lowers the music meanwhile, finds the end of the
   sentence from the silence after it and turns it into text on the

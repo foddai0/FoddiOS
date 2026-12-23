@@ -24,7 +24,15 @@ use crate::sync::SpinLock;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+
+/// Ids for endpoints and notifications, so that the thread dump of
+/// [`crate::diag`] can tell which one a thread waits for.
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn next_id() -> u64 {
+    NEXT_ID.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Label of the message `recv` returns when the endpoint's bound
 /// notification fires instead of a call; `data[0]` holds the bits.
@@ -81,6 +89,11 @@ pub struct Endpoint {
     /// Capabilities with RECV on this endpoint (see [`crate::cap::RecvGuard`]).
     /// Decremented under `state`'s lock, so `call` sees a consistent value.
     recv_caps: AtomicUsize,
+    /// Number shown in the thread dump.
+    id: u64,
+    /// The last thread that received on this endpoint (0: none yet): the
+    /// server that a queued call is waiting for, in the thread dump.
+    last_receiver: AtomicU64,
 }
 
 #[derive(Default)]
@@ -97,6 +110,8 @@ impl Endpoint {
             state: SpinLock::new(EndpointState::default()),
             bound: SpinLock::new(None),
             recv_caps: AtomicUsize::new(0),
+            id: next_id(),
+            last_receiver: AtomicU64::new(0),
         }
     }
 
@@ -200,6 +215,8 @@ impl Endpoint {
                 });
                 sched::wake(r);
             }
+            let server = self.last_receiver.load(Ordering::Relaxed);
+            sched::note_wait(sched::Wait::Call(self.id, server));
             sched::prepare_block();
             sched::schedule();
             Ok(())
@@ -214,6 +231,7 @@ impl Endpoint {
     /// Waits for the next call. Returns the message and the reply token.
     pub fn recv(&self) -> Result<(Message, ThreadId), IpcError> {
         let me = sched::current();
+        self.last_receiver.store(me, Ordering::Relaxed);
         loop {
             if sched::current_killed() {
                 return Err(IpcError::Interrupted);
@@ -244,6 +262,7 @@ impl Endpoint {
                         Some((msg, caller))
                     }
                     None => {
+                        sched::note_wait(sched::Wait::Recv(self.id));
                         sched::prepare_block();
                         sched::schedule();
                         with_slot(me, |s| s.incoming.take())
@@ -293,8 +312,16 @@ pub fn thread_exiting(tid: ThreadId) {
     }
 }
 
+/// The thread that took the call of `caller` and has not answered it yet,
+/// if any (for the thread dump).
+pub fn server_of(caller: ThreadId) -> Option<ThreadId> {
+    SLOTS.lock().iter().find(|(_, s)| s.can_reply.contains(&caller)).map(|(&t, _)| t)
+}
+
 pub struct Notification {
     state: SpinLock<NotificationState>,
+    /// Number shown in the thread dump.
+    id: u64,
 }
 
 #[derive(Default)]
@@ -307,7 +334,7 @@ struct NotificationState {
 
 impl Notification {
     pub fn new() -> Notification {
-        Notification { state: SpinLock::new(NotificationState::default()) }
+        Notification { state: SpinLock::new(NotificationState::default()), id: next_id() }
     }
 
     /// Sets `bits` and wakes the waiter, if any.
@@ -347,6 +374,7 @@ impl Notification {
                     }
                     st.waiter = Some(me);
                 }
+                sched::note_wait(sched::Wait::Notification(self.id));
                 sched::prepare_block();
                 sched::schedule();
                 0

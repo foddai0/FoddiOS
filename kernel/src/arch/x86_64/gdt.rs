@@ -27,6 +27,10 @@ pub const DOUBLE_FAULT_IST: u8 = 1;
 /// IST slot for the page-fault handler, so that a kernel stack overflow
 /// (a fault on the guard page) can still be reported.
 pub const PAGE_FAULT_IST: u8 = 2;
+/// IST slot for the NMI (the thread dump request, see `diag`): an NMI can
+/// arrive in the first instructions of `syscall_entry`, while RSP still
+/// holds the user stack.
+pub const NMI_IST: u8 = 3;
 
 const STACK_SIZE: usize = 16 * 1024;
 
@@ -35,6 +39,7 @@ struct Stack([u8; STACK_SIZE]);
 
 static mut DOUBLE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
 static mut PAGE_FAULT_STACK: Stack = Stack([0; STACK_SIZE]);
+static mut NMI_STACK: Stack = Stack([0; STACK_SIZE]);
 
 /// 64-bit Task State Segment (Intel SDM vol. 3, section 8.7).
 #[repr(C, packed(4))]
@@ -90,6 +95,8 @@ pub fn init() {
         (*tss).ist[(DOUBLE_FAULT_IST - 1) as usize] = stack_top;
         let pf_top = (&raw const PAGE_FAULT_STACK as u64) + STACK_SIZE as u64;
         (*tss).ist[(PAGE_FAULT_IST - 1) as usize] = pf_top;
+        let nmi_top = (&raw const NMI_STACK as u64) + STACK_SIZE as u64;
+        (*tss).ist[(NMI_IST - 1) as usize] = nmi_top;
 
         let base = tss as u64;
         let limit = (size_of::<Tss>() - 1) as u64;

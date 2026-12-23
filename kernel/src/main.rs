@@ -15,6 +15,7 @@ mod arch;
 mod boot;
 mod cap;
 mod console;
+mod diag;
 mod efi;
 mod futex;
 mod hv;
@@ -267,6 +268,8 @@ extern "C" fn kmain() -> ! {
     // "winappstest": real open-source Windows programs (ADR-0086).
     // "soundtest": the desktop's sound controls (ADR-0090).
     // "wifitest": Wi-Fi with a stand-in card (ADR-0097).
+    // The thread dump on an NMI (QEMU monitor `nmi`), see `diag`.
+    diag::start();
     start_init(
         has_flag("crashtest"),
         has_flag("nettest"),

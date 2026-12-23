@@ -5,6 +5,7 @@ use core::arch::asm;
 use core::fmt;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+pub const NMI: u64 = 2;
 pub const BREAKPOINT: u64 = 3;
 pub const DOUBLE_FAULT: u64 = 8;
 pub const PAGE_FAULT: u64 = 14;
@@ -113,6 +114,13 @@ fn read_cr2() -> u64 {
 
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
+    if frame.vector == NMI {
+        // A request for the thread dump (QEMU's monitor command `nmi`).
+        // On its own stack (IST) and possibly inside a critical section:
+        // only a flag is set, and the interrupted code resumes as it was.
+        crate::diag::request();
+        return;
+    }
     if frame.vector >= 32 {
         crate::stats::bump(&crate::stats::INTERRUPTS);
     }
