@@ -4,7 +4,7 @@
 //! holds a copy, and the passphrase. Then it shows the recovery code once,
 //! the last run, each destination's state and the latest snapshots, with
 //! "Back up now" and a restore of a snapshot into
-//! `/disk/Restored backups/`. The work is done by `backupd`
+//! `Restored backups` in the user's folder. The work is done by `backupd`
 //! (`libfoddi::backup`). For Dropbox, Google Drive and OneDrive the user
 //! signs in first, on a phone or another computer: the page shows a QR
 //! code and what to type, and never sees the account's password or token.
@@ -16,6 +16,7 @@ use foddi_gfx::{Canvas, Color, Rect, icon, icons};
 use foddi_locale::{Text, time, tr, tr_fmt};
 use foddi_qr::QrCode;
 use libfoddi::backup::{self as bk, TextBuf};
+use libfoddi::home::{Home, RESTORED};
 use libfoddi::ipc::Handle;
 use libfoddi::{println, syscall};
 
@@ -29,8 +30,6 @@ pub const PASS_MIN: usize = 8;
 const DEFAULT_DEST: &str = "/usb/FoddiOS-Backup";
 /// The folder in a cloud drive.
 const DEFAULT_FOLDER: &str = "FoddiOS-Backup";
-/// Restores go here; never backed up.
-const RESTORE_DIR: &str = "/disk/Restored backups";
 const MAX_DESTS: usize = 4;
 const SNAPS_SHOWN: usize = 4;
 
@@ -968,9 +967,10 @@ impl Settings<'_> {
             b.note = Some(("backup.err.short", true));
             return;
         }
-        // The whole data disk, but not the backups and restores kept on it.
+        // The whole data disk, but not the backups kept on it (`backupd`
+        // leaves out what was restored).
         let mut req = Text::<1024>::new();
-        let _ = write!(req, "{pass}\nname System\nsource /disk\nexclude {RESTORE_DIR}\n");
+        let _ = write!(req, "{pass}\nname System\nsource /disk\n");
         for d in [dest, copy] {
             if d.starts_with("/disk/") {
                 let _ = writeln!(req, "exclude {d}");
@@ -1154,9 +1154,15 @@ impl Settings<'_> {
                     "{}-{:02}-{:02} {:02}.{:02}",
                     dt.year, dt.month, dt.day, dt.hour, dt.minute
                 );
-                let mut req = Text::<128>::new();
-                let _ = write!(req, "{pos}\n\n{RESTORE_DIR}/{}\n", d.as_str());
-                let result = TextBuf::new(TEXT_BUF)
+                let mut req = Text::<160>::new();
+                let result = crate::disk()
+                    .and_then(|mut m| {
+                        let home = Home::load(&mut m)?;
+                        home.make(&mut m, RESTORED)?;
+                        let (home, d) = (home.as_str(), d.as_str());
+                        let _ = write!(req, "{pos}\n\n/disk/{home}/{RESTORED}/{d}\n");
+                        TextBuf::new(TEXT_BUF)
+                    })
                     .and_then(|mut buf| buf.call(BACKUP, bk::BK_RESTORE, req.as_str()));
                 self.backup.note = Some(match result {
                     Ok(r) => {

@@ -41,6 +41,7 @@ use libfoddi::display::{
     self, Display, EventKind, FLAG_DECORATED, FLAG_RESIZABLE, LAYER_NORMAL, PLACE_AUTO, key,
 };
 use libfoddi::fs::Mount;
+use libfoddi::home::{CALENDARS, Home};
 use libfoddi::ipc::{self, Handle};
 use libfoddi::{println, syscall};
 
@@ -1054,16 +1055,19 @@ impl App {
     fn export(&mut self, id: u32) {
         let Some(c) = self.store.calendar(id) else { return };
         let text = ics::write(Some(&c.name), c.data.events.iter(), self.now, false);
-        let path = alloc::format!("Calendars/{}.ics", file_name(&c.name));
-        let ok = self.store.disk.as_mut().is_some_and(|m| {
-            if let Ok(f) = m.create("Calendars", true) {
-                m.close(f);
-            }
-            m.save(&path, text.as_bytes()).is_ok()
+        let file = file_name(&c.name);
+        let saved = self.store.disk.as_mut().and_then(|m| {
+            let home = Home::load(m).ok()?;
+            home.make(m, CALENDARS).ok()?;
+            let path = alloc::format!("{}/{CALENDARS}/{file}.ics", home.as_str());
+            m.save(&path, text.as_bytes()).ok().map(|()| path)
         });
-        println!("calendar: calendar {id} {}", if ok { "exported" } else { "not exported" });
+        println!(
+            "calendar: calendar {id} {}",
+            if saved.is_some() { "exported" } else { "not exported" }
+        );
         self.close_dialog();
-        self.note = if ok {
+        self.note = if let Some(path) = saved {
             let mut buf = [0u8; 256];
             String::from(foddi_locale::tr_fmt(self.lang, "calendar.exported", &path, &mut buf))
         } else {

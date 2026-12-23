@@ -51,7 +51,7 @@ use libfoddi::fs::{BUF_SIZE, FileInfo, Mount};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 use libfoddi::security::*;
-use libfoddi::syscall::{self, EEXIST, EINVAL, ENOENT, EPERM};
+use libfoddi::syscall::{self, EACCES, EEXIST, EINVAL, ENOENT, EPERM};
 
 libfoddi::entry!(main);
 
@@ -175,6 +175,8 @@ struct Scanner {
     /// Local time and length of the last full scan.
     last_full: Option<((u32, u32), u64)>,
     clients: [Option<(u64, &'static mut [u8])>; MAX_CLIENTS],
+    /// The log says that encrypted files wait for the sign-in.
+    put_off: bool,
     /// The unused NFS ports were reported (under the Ask rule).
     nfs_reported: bool,
 }
@@ -241,10 +243,20 @@ impl Scanner {
         if self.seen.contains(&s) {
             return false;
         }
+        let file = self.d().open(path.as_str());
+        if matches!(file, Err(EACCES)) {
+            // An encrypted file before the sign-in (ADR-0112): its turn
+            // comes in a scan after it.
+            if !self.put_off {
+                self.put_off = true;
+                println!("securityd: encrypted files wait for the sign-in");
+            }
+            return false;
+        }
         self.seen[self.next_seen % SEEN] = s;
         self.next_seen += 1;
         self.files += 1;
-        let Ok(f) = self.d().open(path.as_str()) else { return false };
+        let Ok(f) = file else { return false };
         let mut head = [0u8; 512];
         let n = self.d().read(&f, 0, &mut head).unwrap_or(0);
         let hash = if size <= HASH_MAX { self.hash(&f) } else { None };
@@ -978,8 +990,23 @@ impl Scanner {
     }
 
     fn quick_scan(&mut self) {
+        self.scan_downloads(&Path::ROOT);
+        let Some(users) = Path::ROOT.join("Users") else { return };
+        let Ok(f) = self.d().open(users.as_str()) else { return };
+        let mut i = 0;
+        while let Ok(Some(entry)) = self.d().read_dir(&f, i) {
+            i += 1;
+            if let Some(home) = users.join(entry.name()).filter(|_| entry.is_dir) {
+                self.scan_downloads(&home);
+            }
+        }
+        self.d().close(f);
+    }
+
+    /// The downloads folders in `dir`; `walk` skips those not there.
+    fn scan_downloads(&mut self, dir: &Path) {
         for d in ["Downloads", "Scaricati"] {
-            if let Some(p) = Path::ROOT.join(d) {
+            if let Some(p) = dir.join(d) {
                 self.walk(&p, 1);
             }
         }
@@ -1016,6 +1043,7 @@ static mut SCANNER: Scanner = Scanner {
     next_finding: 0,
     last_full: None,
     clients: [const { None }; MAX_CLIENTS],
+    put_off: false,
     nfs_reported: false,
 };
 

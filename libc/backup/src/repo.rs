@@ -39,6 +39,10 @@ pub const NEVER: [&str; 14] = [
     "FoddiOS/tls",
     "FoddiOS/remote-tls",
 ];
+/// The folder for restored files, in the user's folder (`Users/<name>/`) or,
+/// before version 1.2, at the root of the disk. Left out of backups: it only
+/// holds copies of what is in them.
+pub const RESTORED: &str = "Restored backups";
 /// Paths of files that could not be read, kept per run for the report.
 const MAX_REPORTED: usize = 16;
 
@@ -291,6 +295,19 @@ fn excluded(path: &str, exclude: &[&str]) -> bool {
             && p[..e.len()].eq_ignore_ascii_case(e)
             && (p.len() == e.len() || p[e.len()] == b'/')
     })
+}
+
+/// Whether `path` is the folder for restored files of the disk.
+fn restored(path: &str) -> bool {
+    let is = |part: Option<&str>, name: &str| part.is_some_and(|p| p.eq_ignore_ascii_case(name));
+    let Some(inside) = path.strip_prefix("/disk/") else { return false };
+    let mut parts = inside.split('/');
+    let mut last = parts.next();
+    if is(last, "Users") {
+        parts.next();
+        last = parts.next();
+    }
+    is(last, RESTORED) && parts.next().is_none()
 }
 
 impl<S: Store> Repository<S> {
@@ -800,7 +817,7 @@ impl<S: Store> Repository<S> {
         let mut tree = Tree::default();
         for e in entries {
             let child = join(path, &e.name);
-            if !valid_name(&e.name) || excluded(&child, opts.exclude) {
+            if !valid_name(&e.name) || excluded(&child, opts.exclude) || restored(&child) {
                 continue;
             }
             let old = prev.as_ref().and_then(|t| t.find(&e.name));

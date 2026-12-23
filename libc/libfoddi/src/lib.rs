@@ -23,6 +23,7 @@ pub mod fs;
 pub mod gpu;
 pub mod health;
 pub mod heap;
+pub mod home;
 pub mod ipc;
 pub mod llm;
 pub mod music;

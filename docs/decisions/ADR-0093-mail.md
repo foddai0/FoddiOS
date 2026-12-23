@@ -36,9 +36,9 @@ Checked on the services' own pages on 2026-12-21:
 - **Messages stay on the server.** They are fetched when they are shown and
   kept in memory only. On the disk are the accounts without their secrets
   (`FoddiOS/mail/accounts.conf`), the attachments the
-  user saves and the events made out of messages, which Calendar keeps.
-  None of these is encrypted, even when the user encrypts the files in
-  their folder (ADR-0112): they are outside `Users/`.
+  user saves (`Downloads` in their folder) and the events made out of messages, which Calendar keeps.
+  Of these only the attachments are encrypted when the user encrypts the
+  files in their folder (ADR-0112): the rest is outside `Users/`.
   Passwords and tokens are kept by `authd` (ADR-0096), encrypted, for Mail
   only and only for the servers they were given for, as in Calendar
   (ADR-0092). Addresses, subjects and texts never go

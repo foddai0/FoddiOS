@@ -114,6 +114,9 @@ impl Page {
             println!("settings: accounts: no answer about the password: error {e}");
             auth::Status::default()
         });
+        if self.status.files_damaged {
+            println!("settings: accounts: the key of the encrypted files is damaged");
+        }
         self.focus = self.first();
         self.read_files();
     }
@@ -125,7 +128,9 @@ impl Page {
     /// The switch for the files can be used: with a password, or to turn
     /// it off when the password is gone.
     fn files_switch(&self) -> bool {
-        self.status.open && (self.status.has_password || self.status.files)
+        self.status.open
+            && !self.status.files_damaged
+            && (self.status.has_password || self.status.files)
     }
 
     /// The first field shown: the current password only when there is one.
@@ -312,7 +317,9 @@ impl Settings<'_> {
         let mut n = Text::<24>::new();
         let _ = write!(n, "{}", if p.files.working { p.files.done } else { p.files.left_out });
         let mut buf = [0u8; 200];
+        let damaged = p.status.files_damaged;
         let text = match (p.status.files, p.files) {
+            _ if damaged => tr(l, "accounts.files.damaged"),
             (false, s) if !s.working && s.left_out > 0 => {
                 tr_fmt(l, "accounts.files.back.left", n.as_str(), &mut buf)
             }
@@ -327,7 +334,8 @@ impl Settings<'_> {
             (true, _) => tr(l, "accounts.files.on"),
         };
         let w = tx - r.x - 40;
-        f.regular14.draw_wrapped(c, r.x + 20, r.y + 48, w, 18, text, color::muted());
+        let ink = if damaged { color::danger() } else { color::muted() };
+        f.regular14.draw_wrapped(c, r.x + 20, r.y + 48, w, 18, text, ink);
     }
 
     /// Looks again how far the files are; true when the page changed.

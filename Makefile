@@ -985,7 +985,7 @@ MAIL_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   dump:build/screen-mail-code-$$fw.ppm until:mail:_account_2_connected until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,436 press release until:mail:_message_shown wait:1 dump:build/screen-mail-html-$$fw.ppm \
   move:-2000,-2000 move:400,304 press release until:mail:_message_shown wait:1 move:-2000,-2000 move:835,263 press release until:mail:_attachment_saved wait:1 \
-  r wait:2 type:Grazie,_bella_foto. wait:1 move:-2000,-2000 move:227,659 press release wait:3 move:-2000,-2000 move:500,294 press release wait:2 \
+  r wait:2 type:Grazie,_bella_foto. wait:1 move:-2000,-2000 move:227,659 press release wait:3 move:-2000,-2000 move:500,328 press release wait:2 \
   move:-2000,-2000 move:500,260 press release until:mail:_a_file_is_attached wait:1 move:-2000,-2000 move:820,257 press release wait:1 type:marco@foddios.test wait:2 \
   dump:build/screen-mail-write-$$fw.ppm move:-2000,-2000 move:937,659 press release until:mail:_message_sent until:listed until:listed wait:1 \
   move:-2000,-2000 move:400,172 press release until:mail:_message_shown wait:1 dump:build/screen-mail-$$fw.ppm move:-2000,-2000 move:1052,109 press release wait:2 \
@@ -2023,8 +2023,8 @@ test-boot-health: test-deps
 	  printf 'foddios-test-key-not-real' | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/claude-key; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/network-discovery; \
 	  echo on | mcopy -o -i build/disk-health-$$fw.img - ::/FoddiOS/sharing; \
-	  mmd -i build/disk-health-$$fw.img ::/Downloads; \
-	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Downloads/eicar.com; \
+	  mmd -i build/disk-health-$$fw.img ::/Downloads ::/Users ::/Users/Anna ::/Users/Anna/Downloads; \
+	  python3 tools/mkeicar.py | mcopy -i build/disk-health-$$fw.img - ::/Users/Anna/Downloads/eicar.com; \
 	  printf 'MZ not really a program' | mcopy -i build/disk-health-$$fw.img - ::/Downloads/fattura.pdf.exe; \
 	  printf '%s\n' "2026-12-17 21:04:10 refused netd: firewall: blocked TCP from 10.0.2.2 to port 22 (NoRule)" \
 	    "2026-12-17 21:05:00 sign-in smbd: wrong password for 'admin'" "2026-12-17 21:05:03 sign-in smbd: wrong password for 'admin'" \
@@ -2049,7 +2049,7 @@ test-boot-health: test-deps
 	    "claude-d: diagnosis of the memory-growth incident written to FoddiOS/reports/" \
 	    "claude-d: usage diagnosis claude-haiku-5-5: 110 input (0 cached, 0 written to the cache), 30 output" \
 	    "healthd: notice: incident over: memory-growth: leak" \
-	    "securityd: warning: malicious file 'Downloads/eicar.com' (the EICAR antivirus test file) moved to the quarantine as '" \
+	    "securityd: warning: malicious file 'Users/Anna/Downloads/eicar.com' (the EICAR antivirus test file) moved to the quarantine as '" \
 	    "securityd: warning: suspicious file 'Downloads/fattura.pdf.exe': a program or script with a document's extension" \
 	    "securityd: disk scanned in " \
 	    "netd: lan: network discovery allowed by the user" "netd: lan: sweeping 10.0.2.1 to 10.0.2.254" \
@@ -2081,8 +2081,8 @@ test-boot-health: test-deps
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	end	leak	pid " || { echo "FAIL: no automatic repair in the history"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	memory-growth	auto	-	explain	leak	Explanation (stand-in): the computer has room again." || { echo "FAIL: no explanation in the history, or its request was malformed"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/actions.log | grep -q "	idle-memory	auto	-	end	settings	pid " || { echo "FAIL: no idle program in the history"; exit 1; }; \
-	  ! mtype -i build/disk-health-$$fw.img ::/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
-	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
+	  ! mtype -i build/disk-health-$$fw.img ::/Users/Anna/Downloads/eicar.com >/dev/null 2>&1 || { echo "FAIL: the test file is still in Downloads"; exit 1; }; \
+	  mtype -i build/disk-health-$$fw.img ::/FoddiOS/quarantine/index | grep -q "eicar.com.Users/Anna/Downloads/eicar.com.275a021bbfb6489e54d471899f7db9d1663fc695ec2fe2a2c4538aabf651fd0f.20" || { echo "FAIL: no quarantine entry"; exit 1; }; \
 	  mtype -i build/disk-health-$$fw.img ::/Downloads/fattura.pdf.exe | grep -q "^MZ" || exit 1; \
 	  ! grep -q "leak: holding 64 MiB" build/test/healthtest-$$fw.log || { echo "FAIL: the leak was not ended in time"; exit 1; }; \
 	  report=$$(mdir -b -i build/disk-health-$$fw.img ::/FoddiOS/reports | grep '\.TXT$$\|\.txt$$' | head -1); \
@@ -2846,12 +2846,18 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
   wait:1 dump@0:build/screen-account-wrong.ppm move:-3000,-2000 move:638,622 press release until:shell:_password_recovery \
   a b c ret n o t t h e o n e ret n o t t h e o n e ret until:authd:_wrong_recovery_code wait:1 dump@0:build/screen-account-recover.ppm \
   esc until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_signed_in_as wait:1 dump@0:build/screen-account-back.ppm
-ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
+# On a copy of the disk whose files' key was damaged, both copies.
+ACCOUNT3_SCRIPT = wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:the_key_of_the_encrypted_files_is_damaged \
+  wait:1 dump@0:build/screen-account-damaged.ppm move:-3000,-2000 move:924,606 press release wait:2
+ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API seen:securityd:_encrypted_files_wait wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
   until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
   seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
   app:files until:files:_ready wait:1 u s e r s ret wait:1 v a l ret wait:1 d o c ret wait:1 n o t e ctrl-c until:files:_copied \
   ctrl-v until:files:_pasted wait:1 dump@0:build/screen-account-copy.ppm \
-  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
+  app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,665 press release until:settings:_page_backup wait:1 \
+  move:-3000,-2000 move:890,416 press release until:settings:_backup:_restored_1_files wait:1 dump@0:build/screen-account-restore.ppm \
+  move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
   move:-3000,-2000 move:924,606 press release until:fat:_the_user's_files_are_changed_back wait:1 \
   $(ACCOUNT_KEYS) move:-3000,-2000 move:695,387 press release until:settings:_accounts:_password_removed wait:1 dump@0:build/screen-account-removed.ppm
 
@@ -2864,9 +2870,14 @@ test-accounts: $(DISK)
 	@# A note of the user's, new in each run, and an empty file: encrypted
 	@# from Settings in the first boot, changed back in the second.
 	@python3 -c "import secrets; m = 'note-' + secrets.token_hex(8); open('build/account-mark', 'w').write(m); open('build/account-note.txt', 'w').write(''.join(f'{m} line {i}\n' for i in range(9000)))"
-	mmd -i build/disk-account.img ::/Users ::/Users/Valerio ::/Users/Valerio/Documents
+	mmd -i build/disk-account.img ::/Users ::/Users/Valerio ::/Users/Valerio/Documents ::/Users/Valerio/Downloads
 	mcopy -i build/disk-account.img build/account-note.txt ::/Users/Valerio/Documents/note.txt
+	mcopy -i build/disk-account.img build/account-note.txt ::/Users/Valerio/Downloads/attachment.txt
 	mcopy -i build/disk-account.img /dev/null ::/Users/Valerio/Documents/empty.txt
+	@# The antivirus test file with one byte more, so that it is harmless
+	@# until it is encrypted; the byte goes before the second boot, where the
+	@# scanner can find the file only after the sign-in.
+	(python3 tools/mkeicar.py; echo) | mcopy -i build/disk-account.img - ::/Users/Valerio/Downloads/letter.txt
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
 	QEMU_IDLE_TIMEOUT=400 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT_SCRIPT)" \
@@ -2883,22 +2894,34 @@ test-accounts: $(DISK)
 	mtype -i build/disk-account.img ::/FoddiOS/files-key | head -c 4 | grep -q FFK1 || exit 1; \
 	mdir -i build/disk-account.img ::/FoddiOS/agent-keys.bin ::/Users/Valerio/Desktop ::/Users/Valerio/Documents >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null 2>&1; then echo "the device key is on the disk"; exit 1; fi; \
+	cp build/disk-account.img build/disk-account-damaged.img; \
+	python3 -c "import secrets; open('build/account-bad-key', 'wb').write(b'FFK1' + secrets.token_bytes(61))"; \
+	for f in files-key files-key.copy; do mcopy -o -i build/disk-account-damaged.img build/account-bad-key ::/FoddiOS/$$f || exit 1; done; \
+	cp build/test/account1.iso build/test/account3.iso; \
+	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=2 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account-damaged.img QEMU_DISK_RW=1 \
+	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT3_SCRIPT)" \
+	  tools/qemu-test.sh build/test/account3.iso bios timeout "authd: password accepted" "authd: the key of the encrypted files does not open" \
+	    "settings: accounts: the key of the encrypted files is damaged" || exit 1; \
+	mtype -i build/disk-account-damaged.img ::/FoddiOS/files-key | cmp - build/account-bad-key || { echo "the damaged key was written over"; exit 1; }; \
 	mtype -i build/disk-account.img ::/FoddiOS/backup/passphrase | head -c 4 | grep -qx FBS1 || { echo "the backup passphrase is not sealed"; exit 1; }; \
 	if mdir -i build/disk-account.img ::/FoddiOS/backup/device-key >/dev/null 2>&1; then echo "backupd keeps a key of its own"; exit 1; fi; \
 	mtype -i build/disk-account.img ::/FoddiOS/backup/plan | sed -e 's/^schedule .*/schedule hourly 1/' -e 's|^source .*|source /disk/docs|' > build/account-plan; \
 	grep -qx "source /disk/docs" build/account-plan && grep -qx "schedule hourly 1" build/account-plan || exit 1; \
 	mcopy -o -i build/disk-account.img build/account-plan ::/FoddiOS/backup/plan; \
+	python3 tools/fat-shorten.py build/disk-account.img "LETTER  TXT" 69 68 || exit 1; \
 	QEMU_IDLE_TIMEOUT=200 QEMU_SETTLE=4 QEMU_NET=1 QEMU_GPU=2 QEMU_DISK=build/disk-account.img QEMU_DISK_RW=1 \
 	  QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(ACCOUNT2_SCRIPT)" \
 	  tools/qemu-test.sh build/test/account2.iso bios timeout "authd: ready, waiting for the password" "shell: screens arranged as saved" \
 	    "shell: locked, password needed" "authd: wrong password" "authd: password accepted" "claude-d: the user signed in, key opened" \
 	    "backupd: ready, plan 'System' with 1 destination(s), waiting for the user to sign in" "backupd: the user signed in, the plan can run" \
 	    "backupd: scheduled run" "backupd: backup done" \
+	    "securityd: warning: malicious file 'Users/Valerio/Downloads/letter.txt' (the EICAR antivirus test file) moved to the quarantine as '" \
 	    "fat: the user's files can be opened, encryption on" "fat: the user's files are changed back" \
 	    "authd: password removed" "settings: accounts: password removed" || exit 1; \
-	for note in note.txt "note (2).txt"; do \
-	  mtype -i build/disk-account.img "::/Users/Valerio/Documents/$$note" | cmp - build/account-note.txt || { echo "$$note did not come back"; exit 1; }; \
+	for note in Documents/note.txt "Documents/note (2).txt" Downloads/attachment.txt; do \
+	  mtype -i build/disk-account.img "::/Users/Valerio/$$note" | cmp - build/account-note.txt || { echo "$$note did not come back"; exit 1; }; \
 	done; \
+	mdir -b -/ -i build/disk-account.img "::/Users/Valerio/Restored backups" | grep -v "/$$" | grep -q . || { echo "nothing was restored into the user's folder"; exit 1; }; \
 	mdir -i build/disk-account.img ::/FoddiOS/device-key >/dev/null || exit 1; \
 	if mdir -i build/disk-account.img ::/FoddiOS/user-keys >/dev/null 2>&1; then echo "the password's file is still there"; exit 1; fi
 
