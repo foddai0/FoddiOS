@@ -20,12 +20,14 @@ pub const VOICE_ATTACH: u64 = 1;
 /// installed; `EACCES`: the microphone is not allowed or switched off.
 pub const VOICE_LISTEN: u64 = 2;
 /// End the sentence now (the button was pressed again) and turn what was
-/// heard into text; with `data[0]` 1, forget it instead.
+/// heard into text; with `data[0]` 1, forget it instead. Only the client
+/// that asked for it may (`EACCES` for others).
 pub const VOICE_STOP: u64 = 3;
 /// Reply: `data[0]` one of `STATE_*`, `data[1]` the loudness now (0–100,
 /// to draw it), `data[2]` the length of the text in the buffer, `data[3]`
 /// the number of the sentence (it grows with each one), `data[4]` the ms
-/// the text took; in the buffer the text of the last sentence.
+/// the text took; in the buffer the text of the last sentence, only for
+/// the client that asked for it and only the first time (else length 0).
 pub const VOICE_STATE: u64 = 4;
 /// Signal the notification `cap` with `data[0]` when the state changes.
 pub const VOICE_WATCH: u64 = 5;

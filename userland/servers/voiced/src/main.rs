@@ -77,6 +77,8 @@ struct Service {
     /// The model, loaded the first time somebody speaks, and kept.
     model: Option<Model<'static>>,
     state: u64,
+    /// The client that asked for the sentence: only it gets the text.
+    owner: Option<usize>,
     lang: u64,
     stream: Option<u64>,
     resampler: Resampler,
@@ -157,11 +159,13 @@ impl Service {
         Ok(())
     }
 
-    fn listen(&mut self, lang: u64) -> Result<(), i64> {
+    fn listen(&mut self, slot: usize, lang: u64) -> Result<(), i64> {
         if matches!(self.state, STATE_LISTENING | STATE_THINKING) {
             return Err(EBUSY);
         }
         self.load_model()?;
+        self.text.clear();
+        self.owner = Some(slot);
         self.lang = lang;
         self.samples.clear();
         self.resampler = Resampler::new();
@@ -309,9 +313,12 @@ impl Service {
                 if msg.data[0] > LANG_ITALIAN {
                     return Err(EINVAL);
                 }
-                self.listen(msg.data[0])?;
+                self.listen(slot, msg.data[0])?;
             }
             VOICE_STOP => {
+                if self.owner != Some(slot) {
+                    return Err(EACCES);
+                }
                 if self.state != STATE_LISTENING {
                     return Ok(());
                 }
@@ -326,8 +333,14 @@ impl Service {
             }
             VOICE_STATE => {
                 let buf = self.clients.buffer(badge).ok_or(EINVAL)?;
-                let n = self.text.len().min(buf.len());
+                // What the user said goes only to the client that asked,
+                // and only once.
+                let mine = self.owner == Some(slot) && self.state == STATE_HEARD;
+                let n = if mine { self.text.len().min(buf.len()) } else { 0 };
                 buf[..n].copy_from_slice(&self.text.as_bytes()[..n]);
+                if mine {
+                    self.text = String::new();
+                }
                 reply.data[..5].copy_from_slice(&[
                     self.state,
                     self.level as u64,
@@ -383,6 +396,7 @@ fn main() -> i32 {
         test: false,
         model: None,
         state: STATE_IDLE,
+        owner: None,
         lang: LANG_ENGLISH,
         stream: None,
         resampler: Resampler::new(),
