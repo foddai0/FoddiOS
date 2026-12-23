@@ -612,6 +612,12 @@ OPT_STEPS = [
 ]
 
 
+# Music by name (ADR-0110): it looks at the playlists, starts one and, when
+# asked for the next song, goes on.
+MUSIC_STEPS = [("list_music", {"kind": "playlists"}), ("play_music", {"name": "serata"})]
+NEXT_SONG_STEPS = [("music_control", {"action": "next"})]
+
+
 def agent_round_blocks(k, steps=AGENT_STEPS):
     """The content blocks the stand-in sends in tool round k."""
     name, args = steps[k]
@@ -922,6 +928,8 @@ class ClaudeHandler(http.server.BaseHTTPRequestHandler):
             return self.agent(request, k, [], rounds)
         if "list_folder" in tools and ("cartell" in question or "apri" in question):
             return self.agent(request, k, APP_STEPS if "apri" in question else AGENT_STEPS)
+        if "play_music" in tools and ("musica" in question or "prossima" in question):
+            return self.agent(request, k, MUSIC_STEPS if "musica" in question else NEXT_SONG_STEPS)
         question = messages[-1]["content"]
         if isinstance(question, list):
             question = " ".join(b.get("text", "") for b in question)

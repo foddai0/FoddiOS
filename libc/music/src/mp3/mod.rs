@@ -585,8 +585,8 @@ impl Mp3 {
         if channels == 2 && h.extension != 0 {
             self.joint(h, &info[1]);
         }
-        for ch in 0..channels {
-            self.synthesis(h, &info[ch], ch, out);
+        for (ch, i) in info.iter().enumerate().take(channels) {
+            self.synthesis(h, i, ch, out);
         }
         if channels == 1 {
             for f in out.chunks_exact_mut(2) {

@@ -2265,6 +2265,44 @@ test-quick: $(DISK) $(TEST_KEYS)
 	    || { echo "FAIL: the question typed in the quick panel got no answer"; exit 1; }; \
 	done
 
+# The music player (ADR-0110) with the songs that tools/mkmusic.py makes:
+# the glass next to the taskbar grows into the player, a search and Enter
+# start a FLAC file and then an MP3 file, the buttons pause and go on, and
+# the assistant starts a playlist of WAV files by name and goes to its next
+# song. The sound card's recording must have each song's tone, clean and in
+# that order.
+MUSIC_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_music_player_next_to wait:3 \
+  move:-2000,-2000 move:1060,764 press release until:shell:_music_player_open wait:1 \
+  a l b a until:shell:_music_search_finds_1 wait:1 ret until:musicd:_song wait:4 dump:build/screen-music-$$fw.ppm \
+  backspace backspace backspace backspace o n d a wait:1 ret until:musicd:_song wait:3 dump:build/screen-music-mp3-$$fw.ppm \
+  move:-2000,-2000 move:1002,357 press release until:shell:_music_paused wait:1 \
+  move:-2000,-2000 move:1152,764 press release until:shell:_music_plays wait:1 \
+  press release until:shell:_music_paused wait:1 dump:build/screen-music-chip-$$fw.ppm \
+  ctrl-spc until:claude:_ready wait:1 m u s i c a ret until:claude:_answer_done wait:4 \
+  p r o s s i m a ret until:claude:_answer_done wait:4 dump:build/screen-music-assistant-$$fw.ppm \
+  move:-2000,-2000 move:1152,764 press release until:shell:_music_paused wait:1
+
+test-music: $(DISK) $(TEST_KEYS)
+	@python3 tools/mkmusic.py build/test/Music
+	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
+	for fw in $(or $(TEST_FW),bios uefi); do \
+	  img=build/disk-music-$$fw.img; cp $(DISK) $$img; mmd -i $$img ::/FoddiOS 2>/dev/null; \
+	  printf 'lang=it\nname=FoddiOS\n' | mcopy -o -i $$img - ::/FoddiOS/profile; \
+	  echo stand-in | mcopy -o -i $$img - ::/claude-test-server; \
+	  printf 'foddios-test-key-not-real' | mcopy -o -i $$img - ::/FoddiOS/claude-key; \
+	  mcopy -s -i $$img build/test/Music ::/; \
+	  QEMU_AUDIO=build/test/music-$$fw.wav QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=300 QEMU_KEYS_AFTER="init: all services running" \
+	    QEMU_KEYS="$(MUSIC_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "musicd: 10 songs, 1 playlists" "shell: music player next to the taskbar, 212 px wide" \
+	    "shell: music player open, 10 songs" "musicd: song 1 of 1, 44100 Hz" "musicd: song 1 of 1, 48000 Hz" \
+	    "claude-d: tool list music  (ok)" "claude-d: tool play music  (ok)" "musicd: playing Playlist, 2 songs" "musicd: song 1 of 2, 22050 Hz" \
+	    "claude-d: tool music next (ok)" "musicd: song 2 of 2, 48000 Hz" "claude: answer done" || exit 1; \
+	  log=build/foddios-$$fw.log; \
+	  if grep -aiq "maestrale.*vento\|vento di maestrale\|alba sul molo\|onda lunga\|serata" $$log; then echo "FAIL: the journal names what was played"; exit 1; fi; \
+	  python3 tools/wavcheck.py build/test/music-$$fw.wav 440 1000 880 660 || exit 1; \
+	  mcopy -n -i $$img ::/FoddiOS/claude-activity.log - | grep -q "play music serata" || { echo "FAIL: the activity log does not have the music"; exit 1; }; \
+	done
+
 # The questions of the test with hidden instructions (ADR-0100), and the
 # answers: Don't allow, Allow, Don't allow, Don't allow. The Claude window
 # has its content at 206,80.

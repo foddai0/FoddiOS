@@ -238,4 +238,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - `crypto.getRandomValues` and `crypto.randomUUID` are not offered to pages yet; when they are, they must use the OS random number generator, never the `Math.random` generator (xorshift64*, not cryptographic).
 
 ## Music player (A9)
+- More formats: AAC in MP4, Ogg Vorbis and Opus (check the patent situation of AAC first).
+- Controls on the lock screen, media keys of keyboards, a queue the user can reorder, and stars for songs.
 - Spotify is a later nice-to-have, not planned now. Notes from its developer policy, read on 2026-12-23, version effective 2027-01-07, https://developer.spotify.com/policy (check again before starting): an app that streams may not be used commercially and may stream only to Premium subscribers, may not be controlled by voice or by an AI assistant, and may not feed its content to an AI model. So the assistant and the voice commands must stay away from it unless Spotify agrees.

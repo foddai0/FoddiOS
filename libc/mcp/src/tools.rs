@@ -9,7 +9,7 @@ use foddi_json::{self as json, Writer};
 use crate::clients::{APPS, Allow, CHANGE, READ, SYSTEM};
 
 /// A tool offered to other programs. What is not in the list (the local
-/// model, naming devices) is only for the user's own assistant.
+/// model, naming devices, music) is only for the user's own assistant.
 struct Tool {
     name: &'static str,
     /// The permission it belongs to.

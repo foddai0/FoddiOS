@@ -71,6 +71,14 @@ release moves it under its version when `develop` is merged into `main`.
   Everyone.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
+- Music player (ADR-0110): a small glass to the right of the taskbar plays
+  the MP3, FLAC and WAV files of the disk's `Music` folder, with their
+  titles and covers. A click makes it grow into a panel with the position
+  in the song, a search and the list of songs. Playlists (`.m3u`, `.m3u8`)
+  and artists start by name when you ask the assistant ("play the playlist
+  ..."). The music goes on while windows are closed; the journal never says
+  which songs were played. With a docked taskbar the player is a button
+  among the system icons.
 - Quick panel (ADR-0095): a new button in the taskbar opens a small panel
   with the network, Do not disturb, the dark mode, the animations, the
   volume, Settings and Shut down, and a field to ask the assistant.
