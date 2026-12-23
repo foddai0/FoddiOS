@@ -573,6 +573,8 @@ fn main() -> i32 {
     let jobs_exe = text_object(JOBS_EXE, 0x5004_0000);
     const SANDBOX_EXE: &[u8] = b"/boot/sandbox.exe";
     let sandbox_exe = text_object(SANDBOX_EXE, 0x5004_1000);
+    const NPIPE_EXE: &[u8] = b"/boot/npipe.exe";
+    let npipe_exe = text_object(NPIPE_EXE, 0x5004_2000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1538,6 +1540,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sandbox_exe, rights::READ)],
             [SANDBOX_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Named pipes between processes, overlapped I/O, completion ports.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(npipe_exe, rights::READ)],
+            [NPIPE_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

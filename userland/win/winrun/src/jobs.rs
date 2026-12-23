@@ -47,6 +47,8 @@ pub struct Packet {
     pub bytes: u32,
     pub key: u64,
     pub overlapped: u64,
+    /// The Win32 error the I/O ended with (0: success).
+    pub error: u32,
 }
 
 struct Member {
@@ -161,7 +163,7 @@ impl Job {
         if let Some((port, key)) = &self.port
             && let Some(port) = port.upgrade()
         {
-            post(&port, Packet { bytes, key: *key, overlapped: pid as u64 });
+            post(&port, Packet { bytes, key: *key, overlapped: pid as u64, error: 0 });
         }
     }
 

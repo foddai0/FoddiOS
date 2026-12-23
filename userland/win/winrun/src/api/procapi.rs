@@ -625,14 +625,16 @@ extern "win64" fn PeekNamedPipe(
     available_out: *mut u32,
     left_out: *mut u32,
 ) -> BOOL {
-    let Some(Object::Pipe(end)) = files::get(handle) else {
-        return fail(error::INVALID_HANDLE, FALSE);
+    let available = match files::get(handle) {
+        Some(Object::Pipe(end)) => end.available(),
+        Some(Object::NamedPipe(p)) => p.available(),
+        _ => return fail(error::INVALID_HANDLE, FALSE),
     };
     if buf != 0 {
         return fail(error::INVALID_PARAMETER, FALSE);
     }
     store(read_out, 0);
-    store(available_out, end.available().min(u32::MAX as u64) as u32);
+    store(available_out, available.min(u32::MAX as u64) as u32);
     store(left_out, 0);
     TRUE
 }
