@@ -242,11 +242,14 @@ fn clean(text: &str, user: &str, addresses: bool, out: &mut [u8]) -> usize {
             let sharing = sharing_line(line) || security_line(line);
             match closing_quote(&b[i..], q) {
                 Some(close) => {
-                    let first = &b[i + 1..i + close];
-                    let pathlike = first.contains(&b'/') || first.contains(&b'\\');
-                    let close =
-                        if pathlike || sharing { extended_close(&b[i..], q, close) } else { close };
+                    // A name with an apostrophe before a space may go on
+                    // past the first close (LEG16): use the longer span
+                    // when it is a path or the line is a file-sharing one.
+                    let ext = extended_close(&b[i..], q, close);
+                    let slash = |t: &[u8]| t.contains(&b'/') || t.contains(&b'\\');
+                    let close = if sharing || slash(&b[i + 1..i + ext]) { ext } else { close };
                     let inner = &b[i + 1..i + close];
+                    let pathlike = slash(inner);
                     let system = inner.starts_with(b"FoddiOS/") && !has_dotdot(inner);
                     // In a file-sharing line every quoted text is a file, a
                     // share, an account or a machine, maybe someone else's.
@@ -450,12 +453,12 @@ mod tests {
     fn apostrophe_before_a_space() {
         // LEG16: the first quote followed by a space does not end the name.
         let (o, n) = run(
-            "securityd: file 'Downloads/Mario' notes.pdf' ok\nsmbd: deleted 'Anna' tax.pdf' and 'b.txt'\nfs-check: 'Documents/x' and 'Documents/y' done",
+            "securityd: file 'Downloads/Mario' notes.pdf' ok\nsmbd: deleted 'Anna' tax.pdf' and 'b.txt'\nfs-check: 'Documents/x' and 'Documents/y' done\nhealthd: 'Mario' files/notes.pdf' checked",
             "",
         );
         assert_eq!(
             core::str::from_utf8(&o[..n]).unwrap(),
-            "securityd: file '<path removed>' ok\nsmbd: deleted '<name removed>' and '<name removed>'\nfs-check: '<path removed>' and '<path removed>' done"
+            "securityd: file '<path removed>' ok\nsmbd: deleted '<name removed>' and '<name removed>'\nfs-check: '<path removed>' and '<path removed>' done\nhealthd: '<path removed>' checked"
         );
     }
 

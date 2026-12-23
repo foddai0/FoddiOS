@@ -37,7 +37,7 @@ data be reduced before it leaves the computer, and that the consent texts say wh
     (`it's`) opens nothing. Not covered, since nothing logs them today: `//host/share`, `smb://`
     and `file://` addresses, and volume roots in capitals (`/DISK/`).
   - (2026-12-23, backlog LEG16) an apostrophe before a space no longer ends a quoted file
-    name: in a path or a file-sharing line the name ends at the last quote of the same kind on
+    name: in a quoted path (a slash or backslash before that last quote) or a file-sharing line the name ends at the last quote of the same kind on
     the line that follows text and is not followed by a letter or digit, unless a quote after a
     space (the opening of another name) comes first. So `'Downloads/Mario' notes.pdf'` goes
     whole, and two names on one line stay two. A line with such a name and a later quote may
