@@ -38,6 +38,11 @@ release moves it under its version when `develop` is merged into `main`.
   Whisper-type encoder-decoder on the CPU with greedy decoding, written
   from the paper; the host tests check it against an independent Python
   reference on tiny random models (`tools/speech/mktiny.py`).
+- Mail tells about new messages on the desktop, if you say yes when it asks
+  (ADR-0093): who wrote and the subject, and a click opens the message. It
+  looks every 5 minutes, also while Mail is closed, but not while the screen
+  is locked. A line under the folders turns it off. A click on a calendar
+  reminder no longer minimizes Calendar when it is already in front.
 - Calendar and Mail stay signed in: passwords, sign-in tokens and private
   calendar addresses are kept encrypted by `authd`, for each app apart and
   only for the server they were given for. Without a FoddiOS password the

@@ -233,7 +233,10 @@ not withdraw the permission at Microsoft: do that at
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
 The Mail app contacts only the mail services you add, over an encrypted
 connection, when it opens, every 5 minutes while it is open and when you
-use it. For Microsoft accounts these are login.microsoftonline.com and
+use it. If you say yes when Mail asks whether to tell you about new mail,
+FoddiOS also looks for it every 5 minutes while Mail is closed, except while
+the screen is locked, and shows on the desktop who wrote and the subject;
+you can turn that off in Mail, under the folders. For Microsoft accounts these are login.microsoftonline.com and
 graph.microsoft.com; for Gmail, iCloud, Yahoo, Fastmail and Libero their
 published IMAP and SMTP servers (listed in
 [outbound-hosts.txt](tools/respect/outbound-hosts.txt)); for the others the
@@ -245,7 +248,8 @@ FoddiOS loads nothing from the internet that a message points to and answers
 no read receipts. Messages are not written to your disk, except the
 attachments you save and the events you make out of a message, which Calendar
 keeps there. Your accounts' names, addresses and servers are kept on the disk,
-not encrypted; passwords and sign-in tokens are kept as Calendar's are. If you
+not encrypted, and so are, for the notifications, numbers computed from the
+newest messages' ids and the date of the newest one; passwords and sign-in tokens are kept as Calendar's are. If you
 choose "Ask Claude" to make an event out of a message, and only then, the
 subject, the date and the text of that one message (up to its first 6,000
 bytes) are sent to Anthropic, a US company, also when you chose another agent

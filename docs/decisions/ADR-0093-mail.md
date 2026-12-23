@@ -67,6 +67,18 @@ Checked on the services' own pages on 2026-12-21:
   asks the shell to open Calendar, with a badge that can open nothing else;
   Calendar reads the file once and deletes it. FoddiOS does not answer the
   organizer of an invitation.
+- **New mail is told on the desktop if the user says yes** (2026-12-23).
+  Mail asks once, after the first account; closing the question is a no, and
+  a line under the folders changes it. While Mail is open it looks every 5
+  minutes, as before. While it is closed no program of its own keeps
+  running: every 5 minutes the shell starts Mail without a window for one
+  look at the inboxes, which ends by itself, and not while the screen is
+  locked. Mail remembers the newest messages of each inbox as numbers
+  computed from their ids and one date (`FoddiOS/mail/notices`,
+  `libc/mail/src/notices.rs`), so each message is told once. Who wrote and
+  the subject go to the shell over IPC, on Mail's badge, and from there only
+  to the screen: not to the disk, not to the log, not to Claude. A click
+  opens the message.
 - **The registration** with Microsoft is Mail's own
   (`MAIL_OAUTH_MICROSOFT_ID`), for the reason given in ADR-0092, with the
   delegated permissions `Mail.ReadWrite`, `Mail.Send` and `offline_access`.
@@ -78,6 +90,12 @@ Checked on the services' own pages on 2026-12-21:
   at the price of private messages in clear on the disk. Waits for
   storage that is encrypted for `FoddiOS/` too (SEC5e): ADR-0112 covers only
   `Users/`.
+- *A mail service that always runs, or connections that wait for the server
+  (IMAP IDLE)*: messages would show at once, for one more process with the
+  passwords and a connection open all day for each account. Every 5 minutes
+  is enough for now.
+- *Handing the notifications to the shell in a file, as Calendar does with
+  its reminders*: subjects and names would be in clear on the disk.
 - *Letting the Claude agent read the mailbox*: a message could then give
   orders to an agent with tools. Not done: it would need
   its own decision and notice, also with the rule of A15 (ADR-0100).
@@ -86,6 +104,8 @@ Checked on the services' own pages on 2026-12-21:
 - Messages up to 40 MB are read. Attachments up to 18 MB can be sent, about
   2 MB with Microsoft accounts (one Graph request).
 - Search is the server's; there is no list of contacts, no signature, no
-  rules, and no notification of new mail while the app is closed.
+  rules. A notification can come up to 5 minutes after the message (later
+  when the screen was locked), and an account that has to sign in again says
+  so only when Mail is opened.
 - The boot test talks to stand-ins (`tools/mail_standin.py`), never to a
   real mailbox. The first check against the real services is by hand.
