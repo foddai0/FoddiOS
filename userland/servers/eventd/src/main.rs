@@ -1,7 +1,7 @@
 //! `eventd`: the system journal and its events (ADR-0032).
 //!
 //! Every program reports by printing lines; the kernel keeps the last
-//! 64 KiB of them in its log ring. eventd reads the ring once a second
+//! 256 KiB of them in its log ring. eventd reads the ring once a second
 //! (`log_read`, with the system control capability), and:
 //!
 //! - appends every line, with the time, to the day's journal
