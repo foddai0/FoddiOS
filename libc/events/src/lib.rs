@@ -119,6 +119,13 @@ fn severity(line: &str, source: &str, text: &str) -> Severity {
     if source == "kernel" && (text.starts_with("dump: ") || text.starts_with("thread dump")) {
         return Severity::Info;
     }
+    // What a web page's scripts print, and how their requests went, are
+    // the page's own doing (D10): never errors of the system.
+    if source == "browser"
+        && ["console ", "script request ", "module "].iter().any(|p| text.starts_with(p))
+    {
+        return Severity::Info;
+    }
     // So are the files, pages and names an agent works with: their words
     // say nothing about the system.
     if matches!(source, "claude" | "claude-d" | "terminal")
@@ -280,6 +287,21 @@ mod tests {
             assert_eq!(classify(line).severity, Severity::Info, "{line}");
         }
         assert_eq!(classify("claude-d: cannot reach the disk: error 5").severity, Severity::Error);
+    }
+
+    #[test]
+    fn what_a_web_page_does_is_not_a_system_event() {
+        for line in [
+            "browser: console error: Uncaught TypeError: x is undefined",
+            "browser: script request GET http://a.example/x failed: insecure request from a secure page",
+            "browser: module https://a.example/m.js failed: status 404",
+        ] {
+            assert_eq!(classify(line).severity, Severity::Info, "{line}");
+        }
+        assert_eq!(
+            classify("browser: cannot reach the network: error 3").severity,
+            Severity::Error
+        );
     }
 
     #[test]

@@ -33,6 +33,11 @@ const MAX_TIMERS: usize = 10_000;
 /// Nodes scripts may create in one page.
 const MAX_NODES: usize = 400_000;
 
+/// Requests a page may have waiting at once.
+const MAX_PENDING: usize = 64;
+/// The largest request body a script may send, in bytes.
+pub const MAX_REQUEST_BODY: usize = 1 << 20;
+
 const PRELUDE: &str = include_str!("prelude.js");
 
 /// What the page's scripts may ask of the browser.
@@ -70,6 +75,37 @@ struct Timer {
     due: f64,
 }
 
+/// A request a page script made with `fetch` or `XMLHttpRequest`. The
+/// browser runs it and answers with [`Scripts::respond`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct NetRequest {
+    pub id: u32,
+    /// Upper case, such as `GET`.
+    pub method: String,
+    /// Absolute, as the script resolved it against the page.
+    pub url: String,
+    /// Lower-case names, in the order the script set them.
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
+/// The answer to a [`NetRequest`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum NetResponse {
+    Done {
+        status: u16,
+        /// After redirects.
+        url: String,
+        headers: Vec<(String, String)>,
+        /// The body as text, decoded with the response's charset.
+        text: String,
+    },
+    /// A network error, or a request the browser refused (such as one to
+    /// another origin that the server did not allow): the script sees a
+    /// `TypeError` (fetch) or an `error` event (XMLHttpRequest).
+    Failed(String),
+}
+
 /// The page state the native DOM primitives work on.
 struct Dom {
     doc: Document,
@@ -79,6 +115,10 @@ struct Dom {
     url: String,
     /// The user's language as a BCP 47 tag (`navigator.language`).
     lang: String,
+    requests: Vec<NetRequest>,
+    next_request: u32,
+    /// Module URLs to fetch.
+    modules: Vec<String>,
 }
 
 /// The scripting side of one page.
@@ -86,6 +126,14 @@ pub struct Scripts {
     engine: Engine,
     fire: usize,
     dispatch: usize,
+    net: usize,
+    mod_add: usize,
+    mod_fail: usize,
+    mod_entry: usize,
+    import_map: usize,
+    inline_modules: usize,
+    /// Ids the browser took and has not answered yet.
+    running: Vec<u32>,
     ready: bool,
 }
 
@@ -568,6 +616,53 @@ fn p_lang(e: &mut Engine, _: &Value, _: &[Value]) -> Res {
     Ok(s(&l))
 }
 
+/// request(method, url, [name, value, ...], body): queues a request;
+/// returns its id.
+fn p_request(e: &mut Engine, _: &Value, a: &[Value]) -> Res {
+    let method = string(e, a, 0)?.to_ascii_uppercase();
+    let url = string(e, a, 1)?;
+    let mut headers = Vec::new();
+    if let Value::Obj(list) = arg(a, 2) {
+        let len = e.get_str(&Value::Obj(list), "length")?;
+        let len = e.to_number(&len)?.clamp(0.0, 200.0) as usize;
+        for i in (0..len.saturating_sub(1)).step_by(2) {
+            let k = e.get_str(&Value::Obj(list), &format!("{i}"))?;
+            let v = e.get_str(&Value::Obj(list), &format!("{}", i + 1))?;
+            let k = e.to_string(&k)?.to_rust().to_ascii_lowercase();
+            let v = e.to_string(&v)?.to_rust();
+            headers.push((k, v));
+        }
+    }
+    let body = match arg(a, 3) {
+        Value::Undefined | Value::Null => None,
+        v => Some(e.to_string(&v)?.to_rust()),
+    };
+    if body.as_ref().is_some_and(|b| b.len() > MAX_REQUEST_BODY) {
+        return Err(e.range_error("Request body too large"));
+    }
+    let d = dom(e);
+    if d.requests.len() >= MAX_PENDING {
+        return Err(e.range_error("Too many pending requests"));
+    }
+    d.next_request += 1;
+    let id = d.next_request;
+    d.requests.push(NetRequest { id, method, url, headers, body });
+    Ok(Value::Num(id as f64))
+}
+
+fn p_load_module(e: &mut Engine, _: &Value, a: &[Value]) -> Res {
+    let url = string(e, a, 0)?;
+    dom(e).modules.push(url);
+    Ok(Value::Undefined)
+}
+
+fn p_cancel_request(e: &mut Engine, _: &Value, a: &[Value]) -> Res {
+    if let Value::Num(i) = arg(a, 0) {
+        dom(e).requests.retain(|r| r.id != i as u32);
+    }
+    Ok(Value::Undefined)
+}
+
 fn p_dirty(e: &mut Engine, _: &Value, _: &[Value]) -> Res {
     dom(e).dirty = true;
     Ok(Value::Undefined)
@@ -586,6 +681,9 @@ impl Scripts {
             next_timer: 0,
             url: String::from(url),
             lang: String::from(lang),
+            requests: Vec::new(),
+            next_request: 0,
+            modules: Vec::new(),
         }));
         let d = e.new_object();
         let fns: [(&str, u32, NativeFn); 24] = [
@@ -619,21 +717,53 @@ impl Scripts {
         }
         e.method(d, "dirty", 0, p_dirty);
         e.method(d, "lang", 0, p_lang);
+        e.method(d, "request", 4, p_request);
+        e.method(d, "cancelRequest", 1, p_cancel_request);
+        e.method(d, "loadModule", 1, p_load_module);
         let g = e.global;
         e.put(g, "__dom", Value::Obj(d), WC);
         if let Err(err) = e.eval(PRELUDE) {
             let t = e.error_text(&err);
             e.host.console("error", &format!("DOM prelude failed: {t}"));
         }
-        let fire = e.get_str(&Value::Obj(g), "__fire").unwrap_or(Value::Undefined);
-        let dispatch = e.get_str(&Value::Obj(g), "__dispatch").unwrap_or(Value::Undefined);
-        let fire = e.pin(fire);
-        let dispatch = e.pin(dispatch);
+        let hook = |e: &mut Engine, name: &str| {
+            let v = e.get_str(&Value::Obj(g), name).unwrap_or(Value::Undefined);
+            let _ = e.delete(g, &name.into());
+            e.pin(v)
+        };
+        let fire = hook(&mut e, "__fire");
+        let dispatch = hook(&mut e, "__dispatch");
+        let net = hook(&mut e, "__net");
+        let mod_add = hook(&mut e, "__modAdd");
+        let mod_fail = hook(&mut e, "__modFail");
+        let mod_entry = hook(&mut e, "__modEntry");
+        let import_map = hook(&mut e, "__importMap");
+        let dyn_import = hook(&mut e, "__dynImport");
+        e.import_hook = Some(dyn_import);
         // Scripts reach the primitives only through the prelude.
         let _ = e.delete(g, &"__dom".into());
-        let _ = e.delete(g, &"__fire".into());
-        let _ = e.delete(g, &"__dispatch".into());
-        Scripts { engine: e, fire, dispatch, ready: false }
+        Scripts {
+            engine: e,
+            fire,
+            dispatch,
+            net,
+            mod_add,
+            mod_fail,
+            mod_entry,
+            import_map,
+            inline_modules: 0,
+            running: Vec::new(),
+            ready: false,
+        }
+    }
+
+    /// The URL of the page (its origin is the scripts' origin).
+    pub fn url(&self) -> &str {
+        self.engine
+            .host_data
+            .as_ref()
+            .and_then(|b| b.downcast_ref::<Dom>())
+            .map_or("", |d| d.url.as_str())
     }
 
     pub fn doc(&self) -> &Document {
@@ -657,7 +787,25 @@ impl Scripts {
         for n in d.elements_named("script") {
             let Some(el) = d.element(n) else { continue };
             let ty = el.attr("type").unwrap_or("").trim().to_ascii_lowercase();
-            // Without module support, `nomodule` fallbacks are the ones to run.
+            match (ty.as_str(), el.attr("src")) {
+                ("module", Some(src)) => {
+                    out.push(ScriptSource::ModuleExternal(String::from(src)));
+                    continue;
+                }
+                ("module", None) => {
+                    out.push(ScriptSource::Module(d.text_of(n)));
+                    continue;
+                }
+                ("importmap", None) => {
+                    out.push(ScriptSource::ImportMap(d.text_of(n)));
+                    continue;
+                }
+                _ => {}
+            }
+            // Browsers with modules skip the `nomodule` fallbacks.
+            if el.attr("nomodule").is_some() {
+                continue;
+            }
             if !matches!(
                 ty.as_str(),
                 "" | "text/javascript"
@@ -713,6 +861,144 @@ impl Scripts {
         prevented
     }
 
+    /// Runs an inline `<script type=module>`.
+    pub fn run_module(&mut self, source: &str) {
+        self.inline_modules += 1;
+        let url = format!("{}#inline-module-{}", self.url(), self.inline_modules);
+        self.add_module(&url, Ok(source));
+        self.call_hook(self.mod_entry, &[s(&url)]);
+    }
+
+    /// Starts a `<script type=module src>`, by absolute URL; its source
+    /// comes later through [`Scripts::module_loaded`].
+    pub fn run_module_url(&mut self, url: &str) {
+        self.call_hook(self.mod_entry, &[s(url)]);
+    }
+
+    /// A `<script type=importmap>`.
+    pub fn import_map(&mut self, json: &str) {
+        self.call_hook(self.import_map, &[s(json)]);
+    }
+
+    /// Module URLs the page's modules need, for the browser to fetch and
+    /// give to [`Scripts::module_loaded`].
+    pub fn take_module_requests(&mut self) -> Vec<String> {
+        let mut list = core::mem::take(&mut dom(&mut self.engine).modules);
+        list.dedup();
+        list
+    }
+
+    /// The source of module `url`, or why there is none.
+    pub fn module_loaded(&mut self, url: &str, source: Result<&str, &str>) {
+        self.add_module(url, source);
+    }
+
+    fn add_module(&mut self, url: &str, source: Result<&str, &str>) {
+        let source = match source {
+            Ok(t) if t.len() > MAX_SCRIPT => Err("module too large"),
+            other => other,
+        };
+        let compiled = match source {
+            Ok(t) => {
+                self.engine.steps_left = self.engine.limits.steps;
+                self.engine.compile_module(t)
+            }
+            Err(why) => {
+                self.call_hook(self.mod_fail, &[s(url), s(why)]);
+                return;
+            }
+        };
+        match compiled {
+            Ok((f, info)) => {
+                let e = &mut self.engine;
+                let strs = |e: &mut Engine, l: &[JsStr]| {
+                    let items = l.iter().map(|x| Value::Str(x.clone())).collect();
+                    Value::Obj(e.new_array(items))
+                };
+                let o = e.new_object();
+                let v = strs(e, &info.requests);
+                e.put(o, "requests", v, WC);
+                let v = strs(e, &info.local_exports);
+                e.put(o, "local", v, WC);
+                let v = strs(e, &info.star_exports);
+                e.put(o, "stars", v, WC);
+                let pairs: Vec<Value> =
+                    info.imports.iter().map(|(a, b)| strs(e, &[a.clone(), b.clone()])).collect();
+                let v = Value::Obj(e.new_array(pairs));
+                e.put(o, "imports", v, WC);
+                let triples: Vec<Value> = info
+                    .indirect_exports
+                    .iter()
+                    .map(|(a, b, c)| strs(e, &[a.clone(), b.clone(), c.clone()]))
+                    .collect();
+                let v = Value::Obj(e.new_array(triples));
+                e.put(o, "indirect", v, WC);
+                self.call_hook(self.mod_add, &[s(url), f, Value::Obj(o)]);
+            }
+            Err(err) => self.call_hook(self.mod_fail, &[s(url), err]),
+        }
+    }
+
+    fn call_hook(&mut self, hook: usize, args: &[Value]) {
+        let f = self.engine.pinned(hook);
+        self.engine.steps_left = self.engine.limits.steps;
+        if let Err(err) = self.engine.call(&f, &Value::Undefined, args) {
+            self.engine.report(&err);
+        }
+        self.engine.run_jobs();
+    }
+
+    /// The requests scripts made since the last call, for the browser to
+    /// run; each needs an answer through [`Scripts::respond`].
+    pub fn take_requests(&mut self) -> Vec<NetRequest> {
+        let list = core::mem::take(&mut dom(&mut self.engine).requests);
+        self.running.extend(list.iter().map(|r| r.id));
+        list
+    }
+
+    /// Whether requests are waiting to be taken.
+    pub fn has_requests(&self) -> bool {
+        self.engine
+            .host_data
+            .as_ref()
+            .and_then(|b| b.downcast_ref::<Dom>())
+            .is_some_and(|d| !d.requests.is_empty() || !d.modules.is_empty())
+    }
+
+    /// Answers request `id` and runs what the page does with the answer.
+    pub fn respond(&mut self, id: u32, response: NetResponse) {
+        let Some(i) = self.running.iter().position(|&r| r == id) else { return };
+        self.running.swap_remove(i);
+        let args = match response {
+            NetResponse::Done { status, url, headers, text } => {
+                let mut flat = Vec::with_capacity(headers.len() * 2);
+                for (k, v) in &headers {
+                    flat.push(s(k));
+                    flat.push(s(v));
+                }
+                let flat = self.engine.new_array(flat);
+                [
+                    Value::Num(id as f64),
+                    Value::Null,
+                    Value::Num(status as f64),
+                    s(&url),
+                    Value::Obj(flat),
+                    s(&text),
+                ]
+            }
+            NetResponse::Failed(why) => {
+                let flat = self.engine.new_array(Vec::new());
+                [Value::Num(id as f64), s(&why), Value::Num(0.0), s(""), Value::Obj(flat), s("")]
+            }
+        };
+        let f = self.engine.pinned(self.net);
+        self.engine.steps_left = self.engine.limits.steps;
+        if let Err(err) = self.engine.call(&f, &Value::Undefined, &args) {
+            self.engine.report(&err);
+        }
+        self.engine.run_jobs();
+    }
+
     /// When the next timer is due (milliseconds since the epoch).
     pub fn next_timer(&self) -> Option<f64> {
         let d = self.engine.host_data.as_ref().and_then(|b| b.downcast_ref::<Dom>())?;
@@ -750,6 +1036,12 @@ impl Scripts {
 pub enum ScriptSource {
     Inline(String),
     External(String),
+    /// `<script type=module>` with its source.
+    Module(String),
+    /// `<script type=module src>`.
+    ModuleExternal(String),
+    /// `<script type=importmap>`.
+    ImportMap(String),
 }
 
 #[cfg(test)]
@@ -827,6 +1119,166 @@ mod tests {
         let mut out = String::new();
         inner(d, p, &mut out);
         assert_eq!(out, "new <b>bold</b>");
+    }
+
+    #[test]
+    fn fetch_and_xhr() {
+        let (mut s, h) = page(
+            "<script>
+               fetch('/api/items?x=1', { method: 'POST', headers: { 'X-Test': 'yes' }, body: JSON.stringify({ a: 1 }) })
+                 .then(r => { console.log('fetch', r.status, r.ok, r.headers.get('Content-Type'), r.url); return r.json(); })
+                 .then(j => console.log('json', j.items.join('+')));
+               fetch('https://other.example/x').catch(e => console.log('refused', e.name, e.message));
+               const c = new AbortController();
+               fetch('/slow', { signal: c.signal }).catch(e => console.log('aborted', e.name));
+               c.abort();
+               const x = new XMLHttpRequest();
+               x.onreadystatechange = () => { if (x.readyState === 4) console.log('xhr', x.status, x.responseText, x.getResponseHeader('x-a')); };
+               x.open('GET', 'data.txt');
+               x.send();
+               console.log(new TextDecoder().decode(new TextEncoder().encode('caffè €')), new Headers([['B', '1'], ['a', '2']]).has('b'));
+             </script>",
+        );
+        let reqs = s.take_requests();
+        assert_eq!(reqs.len(), 3, "{reqs:?}");
+        assert_eq!(reqs[0].method, "POST");
+        assert_eq!(reqs[0].url, "https://example.org/api/items?x=1");
+        assert_eq!(reqs[0].body.as_deref(), Some("{\"a\":1}"));
+        assert!(reqs[0].headers.contains(&(String::from("x-test"), String::from("yes"))));
+        assert!(
+            reqs[0].headers.iter().any(|(k, v)| k == "content-type" && v.starts_with("text/plain"))
+        );
+        assert_eq!(reqs[1].url, "https://other.example/x");
+        assert_eq!(reqs[2].url, "https://example.org/dir/data.txt");
+        let json = NetResponse::Done {
+            status: 200,
+            url: String::from("https://example.org/api/items?x=1"),
+            headers: alloc::vec![(String::from("content-type"), String::from("application/json"))],
+            text: String::from("{\"items\":[1,2]}"),
+        };
+        s.respond(reqs[0].id, json);
+        s.respond(
+            reqs[1].id,
+            NetResponse::Failed(String::from("cross-origin request not allowed")),
+        );
+        let txt = NetResponse::Done {
+            status: 404,
+            url: reqs[2].url.clone(),
+            headers: alloc::vec![(String::from("x-a"), String::from("b"))],
+            text: String::from("nope"),
+        };
+        s.respond(reqs[2].id, txt);
+        // An answer for an unknown or repeated id is ignored.
+        s.respond(reqs[2].id, NetResponse::Failed(String::from("again")));
+        assert!(!s.has_requests());
+        assert_eq!(
+            log(&h),
+            "caffè € true\naborted AbortError\nfetch 200 true application/json https://example.org/api/items?x=1\njson 1+2\nrefused TypeError Failed to fetch: cross-origin request not allowed\nxhr 404 nope b"
+        );
+    }
+
+    /// Runs a page's scripts the way the browser does, serving module
+    /// fetches from `files` (by absolute URL).
+    fn page_with_modules(src: &str, files: &[(&str, &str)]) -> (Scripts, Rc<RefCell<TestHost>>) {
+        let host = Rc::new(RefCell::new(TestHost { log: Vec::new(), now: 1000.0 }));
+        let mut s = Scripts::new(
+            html::parse(src),
+            "https://example.org/app/index.html",
+            "en-US",
+            host.clone(),
+        );
+        for src in s.sources() {
+            match src {
+                ScriptSource::Inline(t) => s.run(&t),
+                ScriptSource::Module(t) => s.run_module(&t),
+                ScriptSource::ModuleExternal(u) => {
+                    s.run_module_url(&format!("https://example.org/app/{u}"))
+                }
+                ScriptSource::ImportMap(t) => s.import_map(&t),
+                ScriptSource::External(_) => {}
+            }
+        }
+        let mut rounds = 0;
+        while s.has_requests() && rounds < 50 {
+            rounds += 1;
+            for url in s.take_module_requests() {
+                match files.iter().find(|(u, _)| *u == url) {
+                    Some((_, text)) => s.module_loaded(&url, Ok(text)),
+                    None => s.module_loaded(&url, Err("404")),
+                }
+            }
+        }
+        s.loaded();
+        (s, host)
+    }
+
+    #[test]
+    fn modules() {
+        let (_s, h) = page_with_modules(
+            "<script type=importmap>{\"imports\": {\"lib\": \"/app/lib/index.js\", \"lib/\": \"/app/lib/\"}}</script>
+             <script nomodule>console.log('fallback must not run')</script>
+             <script type=module src=main.js></script>
+             <script type=module>
+               import { counter, bump } from 'lib';
+               import * as util from 'lib/util.js';
+               console.log('inline', counter, util.twice(4), typeof import.meta.url);
+               bump();
+               console.log('live', counter);
+               const later = await import('./later.js');
+               console.log('dynamic', later.default, later.cycleOk);
+               try { counter = 5; } catch (e) { console.log(e.constructor.name); }
+             </script>",
+            &[
+                (
+                    "https://example.org/app/main.js",
+                    "import def, { counter as c } from './lib/index.js'; console.log('main', def(), c, this === undefined);",
+                ),
+                (
+                    "https://example.org/app/lib/index.js",
+                    "export let counter = 1; export function bump() { counter++; } export default function () { return 'def'; } export * from './util.js';",
+                ),
+                ("https://example.org/app/lib/util.js", "export const twice = x => x * 2;"),
+                (
+                    "https://example.org/app/later.js",
+                    "import { a } from './cyc.js'; export default 'later ' + a(); export const cycleOk = true;",
+                ),
+                ("https://example.org/app/cyc.js", "import { b } from './cyc2.js'; export function a() { return 'a' + b(); }"),
+                ("https://example.org/app/cyc2.js", "import { a } from './cyc.js'; export function b() { return typeof a; }"),
+            ],
+        );
+        assert_eq!(
+            log(&h),
+            "main def 1 true\ninline 1 8 string\nlive 2\ndynamic later afunction true\nTypeError"
+        );
+    }
+
+    #[test]
+    fn classic_scripts_import_modules() {
+        let (_s, h) = page_with_modules(
+            "<script>import('./m.js').then(m => console.log('classic', m.twice(2), Object.keys(m).join(), Object.prototype.toString.call(m)));</script>",
+            &[(
+                "https://example.org/app/m.js",
+                "export const twice = x => x * 2; export default 1;",
+            )],
+        );
+        assert_eq!(log(&h), "classic 4 default,twice [object Module]");
+    }
+
+    #[test]
+    fn module_errors() {
+        let (_s, h) = page_with_modules(
+            "<script type=module>import { nope } from './a.js'; console.log('not run');</script>
+             <script type=module>import x from './missing.js';</script>
+             <script type=module>import x from 'bare';</script>
+             <script type=module>console.log('still runs');</script>",
+            &[("https://example.org/app/a.js", "export const yes = 1;")],
+        );
+        let l = log(&h);
+        assert!(l.contains("does not provide an export named 'nope'"), "{l}");
+        assert!(l.contains("404"), "{l}");
+        assert!(l.contains("Failed to resolve module specifier \"bare\""), "{l}");
+        assert!(l.contains("still runs"), "{l}");
+        assert!(!l.contains("not run"), "{l}");
     }
 
     #[test]

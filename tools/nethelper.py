@@ -319,6 +319,35 @@ menu.appendChild(a);
 document.getElementById('box').style.background = '#16a34a';
 console.log('menu built', menu.children.length, [1, 2, 3].map(x => x * 2).join(','));
 """),
+    # A page built by an ES module (ADR-0103): an import map, a module that
+    # imports another one, fetch of JSON, a POST with XMLHttpRequest, a
+    # refused insecure request, and boxes sized with CSS height.
+    "/web/app.html": ("text/html; charset=utf-8", b"""<!doctype html><title>App</title>
+<script type="importmap">{"imports": {"ui": "/web/ui.js"}}</script>
+<body style="margin:0"><div style="height:60px;background:#7c3aed"></div><div id="list"></div>
+<script nomodule>document.body.style.background = '#000000';</script>
+<script type="module" src="app.js"></script>"""),
+    "/web/app.js": ("text/javascript", b"""import { row } from 'ui';
+const r = await fetch('/web/items.json');
+const items = await r.json();
+const list = document.getElementById('list');
+for (const it of items.items) list.appendChild(row(it));
+console.log('module fetched', r.status, items.items.length, r.headers.get('content-type'));
+fetch('http://foddios.test/x').catch(e => console.log('refused', e.name));
+const x = new XMLHttpRequest();
+x.onload = () => console.log('xhr', x.status, JSON.parse(x.responseText).echo);
+x.open('POST', '/web/api/echo');
+x.setRequestHeader('Content-Type', 'application/json');
+x.send(JSON.stringify({ echo: 'pong' }));
+"""),
+    "/web/ui.js": ("text/javascript", b"""export function row(it) {
+  const d = document.createElement('div');
+  d.style.cssText = 'height:40px;background:' + it.color;
+  d.textContent = it.name;
+  return d;
+}
+"""),
+    "/web/items.json": ("application/json", b'{"items": [{"name": "Uno", "color": "#16a34a"}, {"name": "Due", "color": "#dc2626"}]}'),
     "/web/due.html": ("text/html; charset=iso-8859-1",
         b"<title>Pagina due</title><body style='background:#fef3c7'><h1>Pagina due</h1>"
         + b"".join(b"<p>Paragrafo numero %d, citt\xe0.</p>" % i for i in range(60))
@@ -457,6 +486,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         data = self.rfile.read(length).decode("utf-8", "replace")
         if self.path == "/web/echo" and self.headers.get("Content-Type") == "application/x-www-form-urlencoded":
             self.send_page(echo_page("POST", data, self.headers.get("Cookie", "")))
+        elif self.path == "/web/api/echo" and self.headers.get("Content-Type") == "application/json" \
+                and self.headers.get("Origin") == "https://foddios.test:8443":
+            self.send_page(data.encode(), ctype="application/json")
         else:
             self.send_response(404)
             self.send_header("Content-Length", "0")

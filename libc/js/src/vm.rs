@@ -199,6 +199,9 @@ pub struct Engine {
     pub gc_threshold: usize,
     /// Arrays being joined (`toString` cycles print as empty).
     pub join_stack: Vec<ObjId>,
+    /// A pinned function the embedding program gives for `import()` in
+    /// classic scripts: called with the specifier, it returns a promise.
+    pub import_hook: Option<usize>,
 }
 
 /// How a resumed generator or async function stopped.
@@ -265,6 +268,7 @@ impl Engine {
             terminating: false,
             gc_threshold: 50_000,
             join_stack: Vec::new(),
+            import_hook: None,
         };
         let wk = |e: &mut Engine, n: &str| e.new_symbol(Some(JsStr::from(n)), false);
         e.sym = WellKnown {
@@ -505,6 +509,26 @@ impl Engine {
             Err(m) => return Err(self.syntax_error(&m)),
         };
         self.run_code(code)
+    }
+
+    /// Parses and compiles a module. Gives the async function that
+    /// evaluates it (see `compiler::compile_module`) and its static record.
+    pub fn compile_module(
+        &mut self,
+        src: &str,
+    ) -> Result<(Value, crate::compiler::ModuleInfo), Value> {
+        let script = match crate::parser::parse(src, true) {
+            Ok(s) => s,
+            Err(err) => {
+                return Err(self.syntax_error(&format!("{} (line {})", err.message, err.line)));
+            }
+        };
+        let (code, info) = match crate::compiler::compile_module(&script, src) {
+            Ok(c) => c,
+            Err(m) => return Err(self.syntax_error(&m)),
+        };
+        let f = self.run_code(code)?;
+        Ok((f, info))
     }
 
     /// Runs a script from the embedding program, then its promise jobs.
@@ -3125,12 +3149,22 @@ impl Engine {
                     fr!().stack.push(Value::Obj(o));
                 }
                 Op::DynImport => {
-                    pop!(fr!());
+                    let spec = pop!(fr!());
                     save!();
-                    let p = self.new_promise();
-                    let e = self.type_error("import() is not supported yet");
-                    self.reject_promise(p, e);
-                    fr!().stack.push(Value::Obj(p));
+                    let hook = self.import_hook.map(|h| self.pinned(h));
+                    let r = match hook {
+                        Some(f) => self.call(&f, &Value::Undefined, &[spec]),
+                        None => Err(self.type_error("import() is not supported here")),
+                    };
+                    let v = match r {
+                        Ok(v) => v,
+                        Err(e) => {
+                            let p = self.new_promise();
+                            self.reject_promise(p, e);
+                            Value::Obj(p)
+                        }
+                    };
+                    fr!().stack.push(v);
                 }
                 Op::Nop | Op::Debugger => {}
             }
