@@ -58,6 +58,13 @@ pub enum Kind {
     /// An I/O completion port: its packets, oldest first. Taken with
     /// `wait_port`, not by the wait functions.
     Port(alloc::collections::VecDeque<crate::jobs::Packet>),
+    /// An access token (`security`).
+    Token(alloc::boxed::Box<crate::security::Token>),
+    /// A window station or a desktop (`api::winsta`), by name.
+    Station {
+        name: alloc::string::String,
+        desktop: bool,
+    },
 }
 
 /// How often a wait that includes a running process looks again.
@@ -138,7 +145,12 @@ impl Waitable {
             Kind::Semaphore { count, .. } => *count > 0,
             Kind::Thread { ended, .. } => *ended,
             // Asked of the server, in `wait`.
-            Kind::Process { .. } | Kind::Named { .. } | Kind::Job(_) | Kind::Port(_) => false,
+            Kind::Process { .. }
+            | Kind::Named { .. }
+            | Kind::Job(_)
+            | Kind::Port(_)
+            | Kind::Token(_)
+            | Kind::Station { .. } => false,
         }
     }
 
@@ -161,7 +173,9 @@ impl Waitable {
             | Kind::Process { .. }
             | Kind::Named { .. }
             | Kind::Job(_)
-            | Kind::Port(_) => {}
+            | Kind::Port(_)
+            | Kind::Token(_)
+            | Kind::Station { .. } => {}
         }
         false
     }

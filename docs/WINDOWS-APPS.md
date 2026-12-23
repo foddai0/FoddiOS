@@ -24,7 +24,7 @@ programs are not part of FoddiOS: they go only onto the test disk.
 | SQLite's shell: its sources are generated with Tcl, which the build does not have | SQLite | APPS1 |
 | A real Win32 GUI program | | APPS1 |
 | Direct3D 11 beyond clearing (buffers, shaders, drawing) | games, ANGLE, Chromium | days 32–34 of the plan |
-| Process mitigation policies and sandbox restrictions: accepted but not enforced, so do not rely on them for isolation (ADR-0129); job objects enforce only some of their limits (ADR-0130) | Chromium's sandbox | day 44 of the plan |
+| Process mitigation policies and sandbox restrictions: accepted but not enforced, so do not rely on them for isolation (ADR-0129); job objects enforce only some of their limits (ADR-0130), and tokens only "no write up" for files (ADR-0131) | Chromium's sandbox | not planned yet |
 
 ## When a program needs a missing function
 

@@ -39,7 +39,7 @@ const TRUE: BOOL = 1;
 const FALSE: BOOL = 0;
 
 exports! {
-    CreatePipe, CreateProcessA, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
+    CreatePipe, CreateProcessA, CreateProcessAsUserW, CreateProcessW, GetExitCodeProcess, GetProcessId, PeekNamedPipe,
     DeleteProcThreadAttributeList, InitializeProcThreadAttributeList, ProcessIdToSessionId,
     TerminateProcess, UpdateProcThreadAttribute, WTSGetActiveConsoleSessionId,
 }
@@ -252,6 +252,12 @@ fn launch(
     if let Some(t) = &startup.title {
         part(&alloc::format!("title={t}"));
     }
+    if let Some(d) = &startup.desktop {
+        part(&alloc::format!("desktop={d}"));
+    }
+    if let Some(t) = &startup.token {
+        part(&alloc::format!("token={t}"));
+    }
     for (i, h) in std.iter().enumerate() {
         if let Some(Object::File(f)) = h.and_then(files::get) {
             let (r, w) = (f.can_read as u8, f.can_write as u8);
@@ -351,6 +357,7 @@ const CREATE_NEW_CONSOLE: u32 = 0x10;
 const CREATE_UNICODE_ENVIRONMENT: u32 = 0x400;
 
 /// Offsets in `STARTUPINFOA/W`.
+const STARTUP_DESKTOP: usize = 16;
 const STARTUP_TITLE: usize = 24;
 const STARTUP_SHOW: usize = 64;
 
@@ -364,7 +371,7 @@ pub(crate) fn create_process(
     flags: u32,
     environment: Option<Vec<String>>,
     startup: *const u8,
-    title: Option<String>,
+    strings: Startup,
     info: *mut ProcessInformation,
 ) -> BOOL {
     let line = match (&command_line, &application) {
@@ -398,7 +405,9 @@ pub(crate) fn create_process(
             *s = None;
         }
     }
-    let mut startup_data = Startup { title, ..Startup::default() };
+    // A child gets its parent's token unless it is given one.
+    let token = strings.token.clone().or_else(crate::security::inherited);
+    let mut startup_data = Startup { token, ..strings };
     if !startup.is_null() {
         // SAFETY: a STARTUPINFO from the program.
         unsafe {
@@ -655,14 +664,17 @@ extern "win64" fn CreateProcessA(
     let (a, l, c) = (narrow(application), narrow(command_line), narrow(cwd));
     let env = environment_block(environment, flags);
     // SAFETY: null or a STARTUPINFOA.
-    let title = (!startup_info.is_null())
-        .then(|| {
-            narrow(unsafe {
-                (startup_info.add(STARTUP_TITLE) as *const *const u8).read_unaligned()
-            })
-        })
-        .flatten();
-    create_process(a, l, c, inherit_handles, flags, env, startup_info, title, info)
+    let string = |at: usize| {
+        (!startup_info.is_null())
+            .then(|| narrow(unsafe { (startup_info.add(at) as *const *const u8).read_unaligned() }))
+            .flatten()
+    };
+    let strings = Startup {
+        title: string(STARTUP_TITLE),
+        desktop: string(STARTUP_DESKTOP),
+        ..Startup::default()
+    };
+    create_process(a, l, c, inherit_handles, flags, env, startup_info, strings, info)
 }
 
 /// The `lpEnvironment` block: UTF-16 with `CREATE_UNICODE_ENVIRONMENT`,
@@ -693,13 +705,53 @@ extern "win64" fn CreateProcessW(
 ) -> BOOL {
     let (a, l, c) = (wide(application), wide(command_line), wide(cwd));
     let env = environment_block(environment, flags);
+    create_process(
+        a,
+        l,
+        c,
+        inherit_handles,
+        flags,
+        env,
+        startup_info,
+        wide_strings(startup_info),
+        info,
+    )
+}
+
+/// The title and desktop of a STARTUPINFOW.
+fn wide_strings(startup_info: *const u8) -> Startup {
     // SAFETY: null or a STARTUPINFOW.
-    let title = (!startup_info.is_null())
-        .then(|| {
-            wide(unsafe { (startup_info.add(STARTUP_TITLE) as *const *const u16).read_unaligned() })
-        })
-        .flatten();
-    create_process(a, l, c, inherit_handles, flags, env, startup_info, title, info)
+    let string = |at: usize| {
+        (!startup_info.is_null())
+            .then(|| wide(unsafe { (startup_info.add(at) as *const *const u16).read_unaligned() }))
+            .flatten()
+    };
+    Startup { title: string(STARTUP_TITLE), desktop: string(STARTUP_DESKTOP), ..Startup::default() }
+}
+
+/// `CreateProcessAsUser`: `CreateProcess` with the token the child gets
+/// (ADR-0131).
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn CreateProcessAsUserW(
+    token: u64,
+    application: *const u16,
+    command_line: *mut u16,
+    _process_attributes: u64,
+    _thread_attributes: u64,
+    inherit_handles: BOOL,
+    flags: u32,
+    environment: u64,
+    cwd: *const u16,
+    startup_info: *const u8,
+    info: *mut ProcessInformation,
+) -> BOOL {
+    let Some(encoded) = super::advsec::for_child(token) else {
+        return fail(error::INVALID_HANDLE, FALSE);
+    };
+    let (a, l, c) = (wide(application), wide(command_line), wide(cwd));
+    let env = environment_block(environment, flags);
+    let strings = Startup { token: Some(encoded), ..wide_strings(startup_info) };
+    create_process(a, l, c, inherit_handles, flags, env, startup_info, strings, info)
 }
 
 fn process_object(handle: u64) -> Option<Arc<Waitable>> {

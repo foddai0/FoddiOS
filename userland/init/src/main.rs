@@ -535,6 +535,8 @@ fn main() -> i32 {
     let sections_exe = text_object(SECTIONS_EXE, 0x5003_f000);
     const JOBS_EXE: &[u8] = b"/boot/jobs.exe";
     let jobs_exe = text_object(JOBS_EXE, 0x5004_0000);
+    const SANDBOX_EXE: &[u8] = b"/boot/sandbox.exe";
+    let sandbox_exe = text_object(SANDBOX_EXE, 0x5004_1000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1451,6 +1453,13 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(jobs_exe, rights::READ)],
             [JOBS_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // Tokens, integrity levels and desktops.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(sandbox_exe, rights::READ)],
+            [SANDBOX_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

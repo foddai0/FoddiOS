@@ -398,7 +398,11 @@ pub fn open_shared(
         return Err(werr::ACCESS_DENIED);
     }
     let read_only_mount = r.mount != "disk";
-    if read_only_mount && (write || disposition != OPEN_EXISTING && disposition != OPEN_ALWAYS) {
+    let changes = write || disposition != OPEN_EXISTING && disposition != OPEN_ALWAYS;
+    if read_only_mount && changes {
+        return Err(werr::ACCESS_DENIED);
+    }
+    if changes && !may_change(path) {
         return Err(werr::ACCESS_DENIED);
     }
     let m = mount(r.mount)?;
@@ -547,10 +551,23 @@ pub fn stat(path: &str) -> Result<(bool, u64, u32, bool), u32> {
 
 fn writable(path: &str) -> Result<Resolved, u32> {
     let r = resolve(path)?;
-    if r.mount != "disk" || r.path.is_empty() {
+    if r.mount != "disk" || r.path.is_empty() || !may_change(path) {
         return Err(werr::ACCESS_DENIED);
     }
     Ok(r)
+}
+
+/// Whether this process may change the file at `path`: a process below
+/// medium integrity only writes under its user's `AppData\LocalLow`, as
+/// files elsewhere carry the medium label ("no write up", ADR-0131).
+fn may_change(path: &str) -> bool {
+    if !crate::security::below_medium() {
+        return true;
+    }
+    let low = alloc::format!("C:\\Users\\{}\\AppData\\LocalLow", crate::env::user_name());
+    let full = full_path(path).unwrap_or_default();
+    let (f, l) = (full.to_ascii_lowercase(), low.to_ascii_lowercase());
+    f == l || f.strip_prefix(&l).is_some_and(|rest| rest.starts_with('\\'))
 }
 
 pub fn create_dir(path: &str) -> Result<(), u32> {

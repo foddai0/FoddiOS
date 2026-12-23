@@ -53,6 +53,11 @@ pub struct Startup {
     pub flags: u32,
     pub show: u16,
     pub title: Option<String>,
+    /// `lpDesktop`: "station\desktop" or "desktop" (ADR-0131).
+    pub desktop: Option<String>,
+    /// The token the parent started the program with, encoded
+    /// (`security::Token::encode`).
+    pub token: Option<String>,
 }
 
 /// When winrun started, in milliseconds since boot (the process's

@@ -54,6 +54,7 @@ mod registry;
 mod resources;
 mod screen;
 mod scroll;
+mod security;
 mod seh32;
 mod sync;
 mod text;
@@ -120,7 +121,8 @@ const MAX_LAUNCH: u64 = 128 << 10;
 ///
 /// - `env` starts the environment; each `env=NAME=value` part adds a
 ///   variable (without `env`, the program gets the default variables);
-/// - `flags=N`, `show=N`, `title=T`: `STARTUPINFO` fields;
+/// - `flags=N`, `show=N`, `title=T`, `desktop=D`: `STARTUPINFO` fields;
+/// - `token=T`: the token the program runs with (ADR-0131);
 /// - `stdfile=I|R|W|POS|PATH`: standard handle I (0 input, 1 output,
 ///   2 error) is the file at PATH, opened for reading (R = 1) and/or
 ///   writing (W = 1) at position POS.
@@ -168,6 +170,10 @@ fn launch_block() -> Launch {
             launch.startup.show = n.parse().unwrap_or(0);
         } else if let Some(t) = part.strip_prefix("title=") {
             launch.startup.title = Some(t.into());
+        } else if let Some(d) = part.strip_prefix("desktop=") {
+            launch.startup.desktop = Some(d.into());
+        } else if let Some(t) = part.strip_prefix("token=") {
+            launch.startup.token = Some(t.into());
         } else if let Some(f) = part.strip_prefix("stdfile=") {
             let mut it = f.splitn(5, '|');
             let mut num = || it.next().and_then(|x| x.parse::<u64>().ok());
@@ -249,6 +255,16 @@ fn main() -> i32 {
     );
     api::msvcrt::init();
     // The rest of the launch block needs the TEB (last errors) and files.
+    // The token and desktop the parent gave (ADR-0131).
+    if let Some(t) = &launch.startup.token {
+        match security::Token::decode(t) {
+            Some(token) => security::start_with(token),
+            None => println!("winrun: {name}: the token from the parent could not be read"),
+        }
+    }
+    if let Some(d) = &launch.startup.desktop {
+        api::winsta::start_on(d);
+    }
     process::get().startup = launch.startup;
     env::init(launch.env);
     for (i, read, write, pos, file) in launch.std_files {

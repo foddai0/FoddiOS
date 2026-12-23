@@ -5,6 +5,7 @@
 use foddi_pe::ImportName;
 
 pub mod advapi32;
+pub mod advsec;
 pub mod bcrypt;
 pub mod cabinet;
 pub mod choose;
@@ -72,9 +73,11 @@ pub mod wininet;
 pub mod winmm;
 pub mod winposapi;
 pub mod winsock;
+pub mod winsta;
 
 /// Windows error codes (`GetLastError`).
 pub mod error {
+    pub const FILE_NOT_FOUND: u32 = 2;
     pub const ACCESS_DENIED: u32 = 5;
     pub const INVALID_HANDLE: u32 = 6;
     pub const NOT_ENOUGH_MEMORY: u32 = 8;
@@ -164,6 +167,7 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| winposapi::lookup(name))
         .or_else(|| iconapi::lookup(name))
         .or_else(|| keyboard::lookup(name))
+        .or_else(|| winsta::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.
@@ -176,11 +180,15 @@ fn shell32_lookup(name: &[u8]) -> Option<usize> {
 
 /// ADVAPI32.dll: the registry, and what kernel32 also exports.
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
-    advapi32::lookup(name).or_else(|| bcrypt::advapi::lookup(name)).or(match name {
-        b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
-        b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
-        _ => None,
-    })
+    advapi32::lookup(name)
+        .or_else(|| advsec::lookup(name))
+        .or_else(|| procapi::lookup(name).filter(|_| name == b"CreateProcessAsUserW"))
+        .or_else(|| bcrypt::advapi::lookup(name))
+        .or(match name {
+            b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
+            b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
+            _ => None,
+        })
 }
 
 fn kernel32_lookup(name: &[u8]) -> Option<usize> {
@@ -196,6 +204,8 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
+        // KernelBase has the token functions too (api-ms-win-security-base).
+        .or_else(|| advsec::lookup(name))
         .or_else(|| seh::lookup(name))
         .or_else(|| version::lookup(name))
         // KernelBase has the version resource functions too

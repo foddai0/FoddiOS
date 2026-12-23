@@ -30,7 +30,10 @@ const STATUS_BUFFER_OVERFLOW: NTSTATUS = 0x8000_0005;
 const STATUS_PORT_NOT_SET: NTSTATUS = 0xC000_0353;
 
 exports! {
-    NtClose, NtCreateSection, NtDuplicateObject, NtMapViewOfSection, NtQueryInformationProcess,
+    NtClose, NtCreateSection, NtDuplicateObject, NtMapViewOfSection, NtOpenProcessToken,
+    NtOpenProcessTokenEx, NtOpenThreadToken, NtOpenThreadTokenEx, NtQueryInformationProcess,
+    NtQueryInformationToken, NtSetInformationToken, ZwOpenProcessToken, ZwOpenProcessTokenEx,
+    ZwOpenThreadToken, ZwOpenThreadTokenEx, ZwQueryInformationToken, ZwSetInformationToken,
     NtQueryInformationThread, NtQueryObject, NtQuerySystemInformation, NtUnmapViewOfSection,
     RtlAllocateHeap, RtlAnsiStringToUnicodeString, RtlCompareMemory, RtlCompareUnicodeString,
     RtlCopyMemory, RtlCopyUnicodeString, RtlCreateHeap, RtlDestroyHeap, RtlEqualUnicodeString,
@@ -795,7 +798,7 @@ fn process_entry() -> Vec<u8> {
 
 /// The object type index of each NT type name (`ObjectTypeIndex` in the
 /// handle list; Windows numbers types from 2).
-const TYPES: [&str; 10] = [
+const TYPES: [&str; 13] = [
     "Process",
     "Thread",
     "File",
@@ -806,6 +809,9 @@ const TYPES: [&str; 10] = [
     "Semaphore",
     "Job",
     "IoCompletion",
+    "Token",
+    "WindowStation",
+    "Desktop",
 ];
 
 fn type_index(name: &str) -> u8 {
@@ -983,6 +989,9 @@ fn type_name(handle: u64) -> Option<&'static str> {
             crate::sync::Kind::Process { .. } => "Process",
             crate::sync::Kind::Job(_) => "Job",
             crate::sync::Kind::Port(_) => "IoCompletion",
+            crate::sync::Kind::Token(_) => "Token",
+            crate::sync::Kind::Station { desktop: false, .. } => "WindowStation",
+            crate::sync::Kind::Station { desktop: true, .. } => "Desktop",
             crate::sync::Kind::Named { kind, .. } => match kind {
                 libfoddi::winobj::KIND_EVENT => "Event",
                 libfoddi::winobj::KIND_MUTEX => "Mutant",
@@ -1079,7 +1088,10 @@ fn status_of(error: u32) -> NTSTATUS {
         6 => STATUS_INVALID_HANDLE,
         8 => STATUS_NO_MEMORY,
         50 => STATUS_NOT_SUPPORTED,
+        122 => STATUS_BUFFER_TOO_SMALL,
         487 => STATUS_CONFLICTING_ADDRESSES,
+        1008 => STATUS_NO_TOKEN,
+        1314 => STATUS_PRIVILEGE_NOT_HELD,
         _ => STATUS_INVALID_PARAMETER,
     }
 }
@@ -1281,4 +1293,122 @@ extern "win64" fn ZwDuplicateObject(
     options: u32,
 ) -> NTSTATUS {
     NtDuplicateObject(source_process, source, target_process, target, access, attributes, options)
+}
+
+// ---- Tokens (ADR-0131) ------------------------------------------------------
+
+const STATUS_NO_TOKEN: NTSTATUS = 0xC000_007C;
+const STATUS_PRIVILEGE_NOT_HELD: NTSTATUS = 0xC000_0061;
+
+/// The NTSTATUS for a kernel32-style call that set the last error.
+fn status_after(ok: i32) -> NTSTATUS {
+    if ok != 0 { STATUS_SUCCESS } else { status_of(crate::process::last_error()) }
+}
+
+extern "win64" fn NtOpenProcessToken(process: u64, access: u32, out: *mut u64) -> NTSTATUS {
+    status_after(super::advsec::OpenProcessToken(process, access, out))
+}
+
+extern "win64" fn NtOpenProcessTokenEx(
+    process: u64,
+    access: u32,
+    _attributes: u32,
+    out: *mut u64,
+) -> NTSTATUS {
+    NtOpenProcessToken(process, access, out)
+}
+
+extern "win64" fn NtOpenThreadToken(
+    thread: u64,
+    access: u32,
+    as_self: i32,
+    out: *mut u64,
+) -> NTSTATUS {
+    status_after(super::advsec::OpenThreadToken(thread, access, as_self, out))
+}
+
+extern "win64" fn NtOpenThreadTokenEx(
+    thread: u64,
+    access: u32,
+    as_self: i32,
+    _attributes: u32,
+    out: *mut u64,
+) -> NTSTATUS {
+    NtOpenThreadToken(thread, access, as_self, out)
+}
+
+extern "win64" fn NtQueryInformationToken(
+    token: u64,
+    class: u32,
+    out: *mut u8,
+    len: u32,
+    returned: *mut u32,
+) -> NTSTATUS {
+    match super::advsec::query(token, class, out, len, returned) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(e) => status_of(e),
+    }
+}
+
+extern "win64" fn NtSetInformationToken(
+    token: u64,
+    class: u32,
+    info: *const u8,
+    len: u32,
+) -> NTSTATUS {
+    match super::advsec::set(token, class, info, len) {
+        Ok(()) => STATUS_SUCCESS,
+        Err(e) => status_of(e),
+    }
+}
+
+extern "win64" fn ZwOpenProcessToken(process: u64, access: u32, out: *mut u64) -> NTSTATUS {
+    NtOpenProcessToken(process, access, out)
+}
+
+extern "win64" fn ZwOpenProcessTokenEx(
+    process: u64,
+    access: u32,
+    attributes: u32,
+    out: *mut u64,
+) -> NTSTATUS {
+    NtOpenProcessTokenEx(process, access, attributes, out)
+}
+
+extern "win64" fn ZwOpenThreadToken(
+    thread: u64,
+    access: u32,
+    as_self: i32,
+    out: *mut u64,
+) -> NTSTATUS {
+    NtOpenThreadToken(thread, access, as_self, out)
+}
+
+extern "win64" fn ZwOpenThreadTokenEx(
+    thread: u64,
+    access: u32,
+    as_self: i32,
+    attributes: u32,
+    out: *mut u64,
+) -> NTSTATUS {
+    NtOpenThreadTokenEx(thread, access, as_self, attributes, out)
+}
+
+extern "win64" fn ZwQueryInformationToken(
+    token: u64,
+    class: u32,
+    out: *mut u8,
+    len: u32,
+    returned: *mut u32,
+) -> NTSTATUS {
+    NtQueryInformationToken(token, class, out, len, returned)
+}
+
+extern "win64" fn ZwSetInformationToken(
+    token: u64,
+    class: u32,
+    info: *const u8,
+    len: u32,
+) -> NTSTATUS {
+    NtSetInformationToken(token, class, info, len)
 }
