@@ -2367,6 +2367,7 @@ test-r710: $(DISK)
 	    "remoted: ready at 10.0.2.15:5791 (with the test account)" "display: remote screen 0 at 0,0 size 1024x768" \
 	    "shell: name 'Server' language en" "display: remote screens gone, the desktop waits on its parked screen"
 	if grep -q "init: started srvcon" build/test/r710-server-bios.log; then echo "FAIL: the console started without a screen"; exit 1; fi
+	cp $(ISO) build/test/r710-install.iso
 	cp $(ISO) build/test/r710-installed.iso
 	rm -f build/r710.img && truncate -s 2G build/r710.img
 	QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas-gen2 QEMU_IDLE_TIMEOUT=300 QEMU_DISK=build/r710.img QEMU_DISK_RW=1 \
