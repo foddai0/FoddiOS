@@ -13,6 +13,7 @@
 
 #![no_std]
 
+pub mod existing;
 pub mod mirror;
 
 pub const SECTOR: usize = 512;
@@ -56,6 +57,13 @@ impl Guid {
         0x11d2,
         [0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b],
     );
+    /// Windows' recovery tools (an NTFS volume Windows hides).
+    pub const WINDOWS_RECOVERY: Guid = Guid::from_fields(
+        0xde94_bba4,
+        0x06d1,
+        0x4d40,
+        [0xa1, 0x6a, 0xbf, 0xd5, 0x01, 0x79, 0xd6, 0xac],
+    );
     /// BIOS boot partition (holds a BIOS boot loader's second stage).
     pub const BIOS_BOOT: Guid = Guid::from_fields(
         0x2168_6148,
@@ -69,6 +77,22 @@ impl Guid {
         0xb9e5,
         0x4433,
         [0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99, 0xc7],
+    );
+
+    /// Microsoft reserved (every GPT disk Windows prepares has one, data
+    /// disks too).
+    pub const MICROSOFT_RESERVED: Guid = Guid::from_fields(
+        0xe3c9_e316,
+        0x0b5c,
+        0x4db8,
+        [0x81, 0x7d, 0xf9, 0x2d, 0xf0, 0x02, 0x15, 0xae],
+    );
+    /// Linux file system data.
+    pub const LINUX: Guid = Guid::from_fields(
+        0x0fc6_3daf,
+        0x8483,
+        0x4772,
+        [0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4],
     );
 
     /// Builds a GUID from the fields of its text form
@@ -90,6 +114,27 @@ impl Guid {
         bytes[7] = (bytes[7] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         Guid(bytes)
+    }
+
+    /// The text form, in lower case.
+    pub fn text(&self) -> [u8; 36] {
+        const DIGITS: &[u8; 16] = b"0123456789abcdef";
+        // Byte order of the text; 0xff stands for a dash.
+        const ORDER: [u8; 20] =
+            [3, 2, 1, 0, 0xff, 5, 4, 0xff, 7, 6, 0xff, 8, 9, 0xff, 10, 11, 12, 13, 14, 15];
+        let mut out = [b'-'; 36];
+        let mut at = 0;
+        for i in ORDER {
+            if i == 0xff {
+                at += 1;
+                continue;
+            }
+            let b = self.0[i as usize];
+            out[at] = DIGITS[(b >> 4) as usize];
+            out[at + 1] = DIGITS[(b & 15) as usize];
+            at += 2;
+        }
+        out
     }
 
     pub fn is_zero(&self) -> bool {

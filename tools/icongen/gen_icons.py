@@ -48,6 +48,9 @@ ICONS = [
     "umbrella", "map-pin", "navigation-2", "gauge", "sunrise", "sunset", "map", "delete",
     # Games
     "gamepad-2",
+    # Mail
+    "mail", "mail-open", "inbox", "send", "reply", "reply-all", "forward", "archive",
+    "paperclip", "calendar-plus",
 ]
 
 UNIT = 64  # fixed-point units per icon unit

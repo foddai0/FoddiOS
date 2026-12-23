@@ -44,6 +44,10 @@ impl Kind {
 
 /// Source, phrase in its text, kind.
 const RULES: &[(&str, &str, Kind)] = &[
+    ("authd", "wrong password", Kind::SignIn),
+    ("authd", "wrong recovery code", Kind::SignIn),
+    ("authd", "sign-in paused for ", Kind::SignIn),
+    ("authd", "refused request ", Kind::Denied),
     ("netd", "firewall: blocked ", Kind::Refused),
     ("netd", "port scan from ", Kind::Refused),
     ("netd", "firewall: rule change refused", Kind::Denied),
@@ -104,6 +108,10 @@ mod tests {
             k("nfsd: connection from 10.0.2.2 refused (NFS not allowed for it)"),
             Some(Kind::Refused)
         );
+        assert_eq!(k("authd: wrong password"), Some(Kind::SignIn));
+        assert_eq!(k("authd: wrong recovery code"), Some(Kind::SignIn));
+        assert_eq!(k("authd: sign-in paused for 30 s"), Some(Kind::SignIn));
+        assert_eq!(k("authd: refused request 6 from badge 0x1"), Some(Kind::Denied));
         assert_eq!(k("smbd: wrong password for 'admin'"), Some(Kind::SignIn));
         assert_eq!(k("smbd: 'anna' may not open share 'Disk'"), Some(Kind::Denied));
         assert_eq!(k("webadmin: wrong user name or password"), Some(Kind::SignIn));
@@ -124,6 +132,7 @@ mod tests {
     #[test]
     fn other_lines() {
         assert_eq!(k("netd: firewall: loaded 6 rule(s), ping answered for Local"), None);
+        assert_eq!(k("authd: password accepted"), None);
         assert_eq!(k("smbd: 'admin' signed in (SMB 3.1.1, encrypted)"), None);
         assert_eq!(k("updated: package verified (100 bytes, SHA-256 and signature ok)"), None);
         assert_eq!(k("updated: up to date (0.2.2, size 3 MiB)"), None);

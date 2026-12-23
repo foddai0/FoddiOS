@@ -3,6 +3,7 @@
 //!
 //! - hashes: SHA-256, SHA-384, SHA-512 (FIPS 180-4), HMAC (RFC 2104) and
 //!   HKDF (RFC 5869);
+//! - passwords: Argon2id (RFC 9106) on BLAKE2b (RFC 7693), and PBKDF2;
 //! - authenticated encryption: ChaCha20-Poly1305 (RFC 8439) and AES-GCM
 //!   (FIPS 197, NIST SP 800-38D);
 //! - key agreement: X25519 (RFC 7748) and ECDH over P-256;
@@ -19,7 +20,9 @@
 #![no_std]
 
 pub mod aes;
+pub mod argon2;
 pub mod bignum;
+pub mod blake2b;
 pub mod chacha;
 pub mod ed25519;
 pub mod hash;

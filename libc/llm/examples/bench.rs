@@ -1,10 +1,18 @@
 //! Times the row-times-vector products of every weight format on random
 //! data, fused kernels against the plain version: `cargo run --release
-//! --example bench` (BENCH_TY, BENCH_FN and BENCH_REPS narrow it down).
+//! --example bench` (BENCH_LEVEL, BENCH_TY, BENCH_FN and BENCH_REPS narrow it down).
+use foddi_llm::kernels::Level;
 use foddi_llm::quant::{QVec, Type, dot_row, dot_row_ref};
 use std::time::Instant;
 
 fn main() {
+    // BENCH_LEVEL=sse2 or ssse3: as on an older processor.
+    let level = foddi_llm::kernels::limit(match std::env::var("BENCH_LEVEL").as_deref() {
+        Ok("sse2") => Level::Sse2,
+        Ok("ssse3") => Level::Ssse3,
+        _ => Level::Avx2,
+    });
+    println!("kernels: {}", level.name());
     let mut seed = 0x9e3779b97f4a7c15u64;
     let mut rnd = move || {
         seed ^= seed << 13;

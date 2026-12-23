@@ -1,0 +1,11 @@
+[package]
+name = "foddifs"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiFS filesystem server (ADR-0091)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-foddifs = { path = "../../../libc/foddifs" }
+foddi-locale = { path = "../../../libc/locale" }

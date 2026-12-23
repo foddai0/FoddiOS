@@ -61,6 +61,14 @@ impl<'a> Writer<'a> {
         self.bytes(b"\"");
     }
 
+    /// Takes out the byte at `at`, already written.
+    pub fn remove(&mut self, at: usize) {
+        if at < self.len {
+            self.buf.copy_within(at + 1..self.len, at);
+            self.len -= 1;
+        }
+    }
+
     pub fn as_bytes(&self) -> &[u8] {
         &self.buf[..self.len]
     }
@@ -184,6 +192,14 @@ pub fn members<'a>(obj: &'a [u8], mut f: impl FnMut(&'a [u8], &'a [u8])) -> bool
             _ => return false,
         }
     }
+}
+
+/// The first value of `s` and what follows it, without the white space
+/// around: reads values that are not inside an array.
+pub fn first(s: &[u8]) -> Option<(&[u8], &[u8])> {
+    let i = skip_ws(s, 0);
+    let end = value_end(s, i)?;
+    Some((&s[i..end], &s[skip_ws(s, end)..]))
 }
 
 /// Calls `f` with each raw item of the array `arr`. Returns false if

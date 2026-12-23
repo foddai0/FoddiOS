@@ -27,12 +27,12 @@ use foddi_http::{self as web, Out};
 use foddi_locale::{Lang, tr};
 use foddi_tls::server::Server as Tls;
 use https::Https;
-use libfoddi::fs::{FileInfo, Mount};
+use libfoddi::fs::{ActingFor, FileInfo, Mount, RIGHT_READ};
 use libfoddi::ipc::Handle;
 use libfoddi::net::{Ipv4, Net};
 use libfoddi::println;
 use libfoddi::syscall::{
-    self, EAGAIN, EEXIST, EIO, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms,
+    self, EACCES, EAGAIN, EEXIST, EIO, ENODEV, ENOENT, ENOTEMPTY, sleep_ms, uptime_ms,
 };
 use libfoddi::volumes::Volumes;
 
@@ -74,6 +74,8 @@ struct Target<'a> {
     base: &'a str,
     /// Changes are allowed.
     write: bool,
+    /// Whose permissions count; `None` for administrators.
+    who: Option<ActingFor>,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -295,6 +297,7 @@ fn fs_error(e: i64) -> &'static str {
         ENOTEMPTY => "web.error.not_empty",
         EEXIST => "web.error.exists",
         ENODEV => "web.error.no_disk",
+        EACCES => "web.error.no_access",
         _ => "web.error.disk",
     }
 }
@@ -303,6 +306,7 @@ fn status_of(e: i64) -> u16 {
     match e {
         ENOENT => 404,
         EEXIST | ENOTEMPTY => 409,
+        EACCES => 403,
         _ => 500,
     }
 }
@@ -442,11 +446,15 @@ impl Server {
     }
 
     /// The mount behind `place`.
+    /// The mount of `place`, for the panel itself: no permissions count
+    /// until somebody else is named ([`Mount::act_as`]).
     fn mount(&mut self, place: Place) -> Option<&mut Mount> {
-        match place {
+        let m = match place {
             Place::Disk => self.disk.as_mut(),
             Place::Vol(i) => self.vols.get(i).map(|v| &mut v.mount),
-        }
+        }?;
+        m.act_as(None).ok()?;
+        Some(m)
     }
 
     /// Where a share's `on` (`disk` or a volume label) is mounted now.
@@ -466,6 +474,9 @@ impl Server {
     /// Handles one complete request head (and its form body, if any).
     fn handle(&mut self, c: &mut Conn, r: &Req, body: &str) {
         let path = r.path();
+        if let Some(disk) = self.disk.as_mut() {
+            let _ = disk.act_as(None);
+        }
         let user = self.auth.session_user(r.token());
         let signed_in = user.is_some();
         let admin = user.is_some_and(|u| self.auth.is_admin(u));
@@ -530,7 +541,13 @@ impl Server {
                         pages::message(o, l, "web.error.forbidden", "/files/", s)
                     });
                 }
-                let t = Target { place: Place::Disk, prefix: "", base: "/files", write: true };
+                let t = Target {
+                    place: Place::Disk,
+                    prefix: "",
+                    base: "/files",
+                    write: true,
+                    who: None,
+                };
                 self.files(c, r, &t, rel, body);
             }
             (p, _) if p == "/shares" || p.starts_with("/shares/") => {
@@ -661,8 +678,22 @@ impl Server {
             prefix: share.path(),
             base,
             write: access == foddi_accounts::Access::Write,
+            who: self.identity(user),
         };
         self.files(c, r, &t, rel, body);
+    }
+
+    /// Whom the permissions of files see in `user`.
+    fn identity(&self, user: usize) -> Option<ActingFor> {
+        let accounts = &self.auth.accounts;
+        match accounts.user(user) {
+            Some(u) if u.admin => None,
+            Some(u) => {
+                let mut groups = [0; foddi_accounts::MAX_GROUPS];
+                Some(ActingFor::new(u.id, accounts.group_ids(u, &mut groups)))
+            }
+            None => Some(ActingFor::new(foddi_accounts::NOBODY, &[])),
+        }
     }
 
     fn setup(&mut self, c: &mut Conn, body: &str) {
@@ -733,7 +764,7 @@ impl Server {
         let head_only = r.method == Method::Head;
         let mut full_buf = [0u8; 1400];
         let full = join(t.prefix, rel, &mut full_buf);
-        let Some(disk) = self.mount(t.place) else {
+        let Some(disk) = self.mount(t.place).and_then(|m| m.act_as(t.who).ok().map(|_| m)) else {
             return page(c, 503, "", head_only, |o, l, s| {
                 pages::message(o, l, "web.error.no_disk", "/", s)
             });
@@ -747,6 +778,12 @@ impl Server {
         }
         match r.method {
             Method::Get | Method::Head => match disk.open(full) {
+                Ok(f) if f.denied & RIGHT_READ != 0 => {
+                    disk.close(f);
+                    page(c, 403, "", head_only, |o, l, s| {
+                        pages::message(o, l, fs_error(EACCES), back, s)
+                    })
+                }
                 Ok(f) if f.is_dir => {
                     listing(c, disk, f, t, rel, head_only);
                     disk.close(f);

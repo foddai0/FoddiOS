@@ -1,0 +1,9 @@
+[package]
+name = "foddi-vault"
+version = "0.1.0"
+edition = "2024"
+description = "FoddiOS sign-in password and the encrypted storage it opens: key file, secret stores, sign-in pauses"
+publish = false
+
+[dependencies]
+foddi-crypto = { path = "../crypto" }

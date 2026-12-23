@@ -20,8 +20,9 @@ composed by the CPU, so a blur must stay cheap.
 - **A cheap blur** (`foddi_gfx::frost`): the area is averaged down to a
   quarter of its size (4 x 4 cells), blurred with two box passes on the small copy and stretched back
   with bilinear interpolation. Each screen pixel is read once and written
-  once whatever the blur radius. The working memory is a fixed 320 KiB
-  table in the display server, enough for a pane of 1024 x 640 pixels; a
+  once whatever the blur radius. The working memory is a fixed table
+  in the display server: 880 KiB, enough for a pane of 1600 x 1100 pixels
+  (320 KiB and 1024 x 640 before ADR-0095); a
   larger pane is simply not blurred.
 - **Only what is being redrawn is read.** The blur reads pixels inside
   the pane only, and the server grows a redraw that touches a pane to the

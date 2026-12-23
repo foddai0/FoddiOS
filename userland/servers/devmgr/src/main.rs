@@ -13,12 +13,14 @@
 //! and mice), 10 = the USB disk's block endpoint (for the USB driver),
 //! 11 = netd with the NVIDIA driver's badge and 12 = the NVIDIA driver's
 //! endpoint (RECV), both for the NVIDIA driver (ADR-0049), 13 = the sound
-//! card endpoint (for the HD Audio driver, ADR-0083).
+//! card endpoint (for the HD Audio driver, ADR-0083), 14 = the Wi-Fi
+//! card's endpoint (ADR-0097).
 //!
 //! Start arguments: 1 = text mode (a short device list), 2 = the internal
 //! disks are read only (the hardware test session), 3 = 1 under the
 //! network boot test (the NVIDIA driver is started without a card,
-//! against the test firmware server).
+//! against the test firmware server), 2 in the Wi-Fi boot test (the
+//! wired card carries the frames of a stand-in Wi-Fi card).
 //!
 //! Disks: one driver per disk controller (virtio-blk, AHCI, NVMe). With a
 //! single controller its driver serves the block endpoint itself; with
@@ -55,6 +57,7 @@ const USB_BLOCK_ENDPOINT: Handle = 10;
 const NVGPU_NET: Handle = 11;
 const NVGPU_ENDPOINT: Handle = 12;
 const AUDIO_ENDPOINT: Handle = 13;
+const WIFI_ENDPOINT: Handle = 14;
 /// Where devmgr maps MSI-X tables while programming them.
 const MSIX_WINDOW: u64 = 0x3000_0000;
 static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
@@ -62,6 +65,9 @@ static NEXT_WINDOW: AtomicU64 = AtomicU64::new(0);
 static DISK_STARTED: AtomicBool = AtomicBool::new(false);
 /// Set once a network driver serves the NIC endpoint.
 static NIC_STARTED: AtomicBool = AtomicBool::new(false);
+/// In the Wi-Fi boot test, the endpoint and the notification the wired
+/// driver works for in place of netd's: the stand-in card's.
+static STAND_IN: AtomicU64 = AtomicU64::new(0);
 /// USB controllers started so far (the first one serves the USB disk).
 static USB_CONTROLLERS: AtomicU64 = AtomicU64::new(0);
 
@@ -75,6 +81,41 @@ const VIRTIO_GPU: u32 = 0x1050;
 const NVIDIA_VENDOR: u32 = 0x10de;
 const CONFIG_ADDRESS: u16 = 0xcf8;
 const CONFIG_DATA: u16 = 0xcfc;
+
+/// The endpoint the wired card's driver serves.
+fn nic_endpoint() -> Handle {
+    match STAND_IN.load(Ordering::Relaxed) {
+        0 => NIC_ENDPOINT,
+        both => both as u32 as Handle,
+    }
+}
+
+/// The notification it signals.
+fn nic_events() -> Handle {
+    match STAND_IN.load(Ordering::Relaxed) {
+        0 => NETD_EVENTS,
+        both => (both >> 32) as Handle,
+    }
+}
+
+/// The Wi-Fi boot test: makes the endpoint and the notification between
+/// the wired card's driver and the stand-in card, and starts the latter.
+fn start_wifi_sim() {
+    let (Ok(ep), Ok(events)) = (ipc::endpoint_create(), ipc::notify_create()) else {
+        return println!("devmgr: cannot start wifi-sim");
+    };
+    STAND_IN.store(ep as u64 | (events as u64) << 32, Ordering::Relaxed);
+    let grants = [
+        Grant::only(WIFI_ENDPOINT, rights::RECV),
+        Grant::only(NETD_EVENTS, rights::SEND),
+        Grant::only(ep, rights::SEND),
+        Grant::all(events),
+    ];
+    match process::spawn("wifi-sim", &grants, [0; 4]) {
+        Ok(p) => println!("devmgr: started wifi-sim (pid {}, boot test)", process::pid(p)),
+        Err(e) => println!("devmgr: cannot start wifi-sim: error {e}"),
+    }
+}
 
 fn address(bus: u8, dev: u8, func: u8, offset: u8) -> u32 {
     1 << 31 | (bus as u32) << 16 | (dev as u32) << 11 | (func as u32) << 8 | (offset as u32 & 0xfc)
@@ -225,8 +266,8 @@ fn irq_kind(kind: u64) -> &'static str {
 fn spawn_nic(name: &str, device: Handle, irq: Option<Handle>, args: [u64; 4]) {
     let mut grants = [
         Grant::all(device),
-        Grant::only(NIC_ENDPOINT, rights::RECV),
-        Grant::only(NETD_EVENTS, rights::SEND),
+        Grant::only(nic_endpoint(), rights::RECV),
+        Grant::only(nic_events(), rights::SEND),
         Grant::all(0),
     ];
     let mut count = 3;
@@ -313,8 +354,8 @@ fn start_e1000(bus: u8, dev: u8, func: u8, device: u32, family: u64) {
     };
     let grants = [
         Grant::all(mem),
-        Grant::only(NIC_ENDPOINT, rights::RECV),
-        Grant::only(NETD_EVENTS, rights::SEND),
+        Grant::only(nic_endpoint(), rights::RECV),
+        Grant::only(nic_events(), rights::SEND),
     ];
     match process::spawn("e1000", &grants, [size, family, device as u64, 0]) {
         Ok(p) => {
@@ -399,8 +440,8 @@ fn start_r8169(bus: u8, dev: u8, func: u8, device: u32) {
     };
     let grants = [
         Grant::all(mem),
-        Grant::only(NIC_ENDPOINT, rights::RECV),
-        Grant::only(NETD_EVENTS, rights::SEND),
+        Grant::only(nic_endpoint(), rights::RECV),
+        Grant::only(nic_events(), rights::SEND),
     ];
     match process::spawn("r8169", &grants, [size, 0, device as u64, 0]) {
         Ok(p) => {
@@ -882,6 +923,10 @@ fn main() -> i32 {
     if mode == NO_DEVICE {
         return serve_no_device();
     }
+    // Asked for by init in the Wi-Fi boot test, never by a release image.
+    if mode == 0 && net_test == 2 && option_env!("FODDIOS_RELEASE").is_none() {
+        start_wifi_sim();
+    }
     if mode == DISK_MUX {
         return blkmux::serve(summary as usize, readonly != 0);
     }
@@ -1025,6 +1070,8 @@ fn main() -> i32 {
         println!("devmgr: no sound card found");
     }
     let _ = ipc::cap_close(AUDIO_ENDPOINT);
+    // The same for the Wi-Fi card: no driver yet but the stand-in's.
+    let _ = ipc::cap_close(WIFI_ENDPOINT);
     if !DISK_STARTED.load(Ordering::Relaxed) {
         answer_no_device(BLOCK_ENDPOINT, "disk");
     }

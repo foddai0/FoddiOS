@@ -78,6 +78,8 @@ pub const POWER_BUTTON: u64 = 57;
 /// How many references keep a memory object alive (ADR-0090).
 pub const MEM_REFS: u64 = 58;
 pub const SYS_PERF: u64 = 60;
+pub const FIRMWARE_GET: u64 = 61;
+pub const FIRMWARE_SET: u64 = 62;
 /// Unix times `time_set` accepts: 2020-01-01 to 2200-01-01 (ms).
 const TIME_MIN_MS: u64 = 1_577_836_800_000;
 const TIME_MAX_MS: u64 = 7_258_118_400_000;
@@ -111,6 +113,9 @@ pub const EINVAL: i64 = -22;
 pub const ENOSYS: i64 = -38;
 pub const ENODEV: i64 = -19;
 pub const EBUSY: i64 = -16;
+pub const ENOENT: i64 = -2;
+pub const EIO: i64 = -5;
+pub const ENOSPC: i64 = -28;
 pub const ETIMEDOUT: i64 = -110;
 
 /// Most threads one process may have.
@@ -756,6 +761,24 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             root_cap(a0, |o| matches!(o, Object::System))?;
             let n = notification(a1, Rights::SEND)?;
             Ok(crate::power::bind_button(n, a2) as i64)
+        }
+        FIRMWARE_GET => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            let value = crate::efi::get(a1)?;
+            let mut out = Vec::with_capacity(8 + value.len());
+            out.extend_from_slice(&(value.len() as u64).to_le_bytes());
+            out.extend_from_slice(&value);
+            copy_to_user(a2, &out)?;
+            Ok(value.len() as i64)
+        }
+        FIRMWARE_SET => {
+            root_cap(a0, |o| matches!(o, Object::System))?;
+            let len = words(&copy_from_user(a2, 8)?).next().ok_or(EINVAL)?;
+            if len > crate::efi::MAX_VALUE as u64 {
+                return Err(EINVAL);
+            }
+            let value = copy_from_user(a2.checked_add(8).ok_or(EFAULT)?, len)?;
+            crate::efi::set(a1, &value).map(|()| 0)
         }
         LOG_READ => {
             root_cap(a0, |o| matches!(o, Object::System))?;
