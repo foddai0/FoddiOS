@@ -1561,6 +1561,11 @@ impl Server {
         }
         if (nx, ny) != (self.x, self.y) {
             self.move_pointer(nx, ny);
+            if (nx, ny) == (0, 0) {
+                // The boot tests start each click from this corner and wait
+                // for this line (tools/qemu-keys.py).
+                println!("display: pointer in the top left corner");
+            }
         }
         let changed = buttons ^ self.buttons;
         self.buttons = buttons;

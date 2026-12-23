@@ -119,6 +119,14 @@ DUMP_SECONDS = 20
 # stops there), so it goes in larger steps.
 MOVE_STEP = 100
 RESET_STEP = 200
+# What the display server prints when the pointer arrives in the top left
+# corner, and how long a reset waits for it (a screen elsewhere than at
+# 0,0 never says it, and then the reset goes on after this time).
+CORNER_LINE = b"display: pointer in the top left corner"
+CORNER_SECONDS = 20
+# Whether the pointer is known to be in that corner already (no line comes
+# then); at boot it is in the middle of the screen.
+at_corner = False
 
 # Each wait looks only at the log after the previous match, so a line
 # that appears several times (such as "created folder") is waited for anew.
@@ -216,6 +224,10 @@ def run(action):
         dx, dy = (int(v) for v in action[5:].split(","))
         # PS/2 packets carry at most 255 per axis, and QEMU drops motion
         # when many large moves come quickly: move in small steps.
+        global at_corner
+        reset = dx <= -1000 and dy <= -1000 and not at_corner
+        at_corner = dx <= -1000 and dy <= -1000 or at_corner and dx <= 0 and dy <= 0
+        corner_from = len(read_log()) if reset else 0
         step = RESET_STEP if dx <= 0 and dy <= 0 else MOVE_STEP
         while dx or dy:
             sx = max(-step, min(step, dx))
@@ -229,6 +241,18 @@ def run(action):
         for _ in range(4):
             monitor("mouse_move 0 0", 0.1)
         time.sleep(0.1)
+        if reset:
+            # A busy guest reads the mouse late, and QEMU then adds motion
+            # that has not been sent yet to the next move: what is left of
+            # this one would be taken off the move that follows. Wait until
+            # the display server says the pointer reached the corner.
+            deadline = time.time() + CORNER_SECONDS
+            while time.time() < deadline:
+                if read_log().find(CORNER_LINE, corner_from) >= 0:
+                    break
+                monitor("mouse_move 0 0", 0.2)
+            else:
+                print("qemu-keys: the pointer did not report the top left corner", file=sys.stderr)
     elif action.startswith("wheel:"):
         # One monitor command is one wheel step, whatever its size, and a
         # positive value turns the wheel away from the user (up).

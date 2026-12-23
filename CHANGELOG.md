@@ -442,6 +442,10 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- Boot tests no longer click beside their target on a busy machine: after
+  moving the pointer to the top left corner they wait until the display
+  server says it is there, since QEMU adds motion it has not sent yet to
+  the next move. The display server prints that line.
 - The virtual machines test waits up to five minutes for the Linux guest
   to shut down and never clicks Stop again: a second click started the
   machine anew on a slow emulated disk.
