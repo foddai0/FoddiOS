@@ -22,7 +22,7 @@ release moves it under its version when `develop` is merged into `main`.
   wait until the user has signed in. New service `authd`, which can also
   keep the secrets of apps, each apart from the others
   (`docs/abi/auth.md`). Backups no longer contain
-  these keys, but ones made before this version can: after setting a
+  the keys of AI services, but ones made before this version can: after setting a
   password, replace the API keys at the provider or delete those backups.
 - Setup in steps: language, keyboard, name, password, Claude (now or
   later). It needs no network and no account, and makes the user's Desktop
@@ -121,8 +121,9 @@ release moves it under its version when `develop` is merged into `main`.
 - Notification cards no longer take the keyboard: what is being typed keeps
   going to the window it was in.
 - Backups: the passphrase and the destinations' passwords, keys and tokens are
-  saved encrypted, with a key kept on the same disk; backups no longer hold
-  the AI agents' saved keys or the remote desktop's key. Backups made before
+  saved encrypted (with the user's password when there is one, see "Secrets
+  on the disk"; without one, the key is on the same disk). Backups no longer
+  hold the AI agents' saved keys or the remote desktop's key. Backups made before
   may still hold them until they are removed; whoever has the passphrase or
   the recovery code can read them.
 - The taskbar floats by default, at the bottom, with soft icons

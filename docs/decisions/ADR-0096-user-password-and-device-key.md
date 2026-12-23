@@ -83,13 +83,15 @@ documented here.
 
 - **Files are not encrypted.** Whoever holds the disk can read documents,
   the profile and the logs. Encrypting the disk is separate work.
-- **The backup credentials' old key.** Before SEC5b `backupd` sealed the
+- **Older copies of the backup secrets.** FoddiOS 1.1.0 kept the backup
   passphrase and the credentials (passwords, keys, cloud sign-in tokens) in
-  `FoddiOS/backup/` with a key of its own beside them. At the first start,
-  or sign-in, that gives it the device key it seals them again with that and
-  overwrites and removes the old key. What the next points say about flash
-  disks and old copies holds for these files too: a passphrase or token that
-  matters should be replaced if the disk leaves the user's hands.
+  `FoddiOS/backup/` in plain text; later builds sealed them with a key of
+  `backupd`'s own beside them. When `backupd` first gets the device key it
+  seals these files again with it and overwrites the old ones. It overwrites
+  and removes its old key once both files open with the new one. What the
+  next points say about flash disks and old copies holds for these files
+  too: a passphrase or token that matters should be replaced if the disk
+  leaves the user's hands.
 - **Somebody who can change the disk** can delete `user-keys`: FoddiOS then
   starts without a password. The secrets stay closed, since their key is
   gone with the file. The same happens when the file is damaged beyond

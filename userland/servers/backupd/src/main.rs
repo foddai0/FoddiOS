@@ -359,6 +359,8 @@ impl Backupd {
             }
         };
         self.locked = false;
+        self.finish_save(&key, PASSPHRASE);
+        self.finish_save(&key, SECRETS);
         self.passphrase = self.read_sealed(&key, PASSPHRASE);
         if let Some(mut t) = self.read_sealed(&key, SECRETS) {
             self.secrets = parse_secrets(&t);
@@ -430,15 +432,39 @@ impl Backupd {
         Some(text)
     }
 
-    /// Saves `text` sealed, over what was there.
+    /// Saves `text` sealed in place of what was there. The new file is
+    /// written and read back beside the old one first, so a power cut leaves
+    /// one that opens ([`Self::finish_save`]).
     fn save_sealed(&mut self, path: &str, text: &str) -> Result<(), i64> {
         let mut key = auth::device_key(AUTHD)?;
         let file = sealed::seal(&key, path, text, &mut KernelRng);
         foddi_crypto::wipe(&mut key);
-        if let Some(m) = self.disk.as_mut() {
-            wipe_file(m, path);
+        let new = format!("{path}.new");
+        self.save(&new, &file)?;
+        let m = self.disk.as_mut().ok_or(ENOENT)?;
+        if read_bytes(m, &new).as_deref() != Some(file.as_slice()) {
+            let _ = m.remove(&new);
+            return Err(EIO);
         }
-        self.save(path, &file)
+        self.remove_file(path);
+        self.disk.as_mut().ok_or(ENOENT)?.rename(&new, path)
+    }
+
+    /// Ends a save that a power cut stopped: the new file counts if it was
+    /// written whole, that is if it opens with `key`.
+    fn finish_save(&mut self, key: &[u8; 32], path: &str) {
+        let new = format!("{path}.new");
+        let Some(m) = self.disk.as_mut() else { return };
+        let Some(file) = read_bytes(m, &new) else { return };
+        if let Some(mut text) = sealed::open(key, path, &file) {
+            cloud::wipe(&mut text);
+            self.remove_file(path);
+            if let Some(m) = self.disk.as_mut() {
+                let _ = m.rename(&new, path);
+            }
+        } else {
+            let _ = m.remove(&new);
+        }
     }
 
     fn save(&mut self, path: &str, data: &[u8]) -> Result<(), i64> {
