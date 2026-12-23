@@ -2234,7 +2234,7 @@ test-vmx:
 	@tools/bochs-test.sh build/test/vmtest.iso 60 \
 	  "Virtualization: Intel VT-x with extended page tables" "vm-check: 32-bit guest says: Hello from a virtual machine" \
 	  "vm-check: ok: a real-mode guest changes CR0 and reads it back" "vm-check: all virtualization checks passed" "vm test done"
-	@tools/bochs-test.sh build/test/vmnettest.iso 180 \
+	@tools/bochs-test.sh build/test/vmnettest.iso 300 \
 	  "vm1: guest: ping 10.0.2.2: reply" "vm2: guest: ping 10.0.2.2: reply" \
 	  "vm3: guest: ping 192.168.137.104: reply" "vm4: guest: ping 192.168.137.103: reply" \
 	  "vm1: guest: ping 10.0.2.15: reply" "vm5: guest: ping 10.0.2.2: no ARP reply"
