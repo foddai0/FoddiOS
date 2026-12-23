@@ -133,6 +133,16 @@ pub const SNAP_RESTORE: u64 = 3;
 /// files, `data[2]` directories, `data[3]` blocks in use, `data[4]` blocks
 /// lost.
 pub const FS_CHECK: u64 = 22;
+/// FS: says for whom the client asks from now on, until it says otherwise:
+/// `data[0]` the user's number, `data[1]` 1, `data[2]` how many groups they
+/// are in, whose numbers (4 bytes each) are in the buffer. `data[1]` 0: for
+/// itself again, as a client starts, with no limits. File servers say so
+/// before they do what somebody on the network wants. What the user may not
+/// do answers `EACCES`; a file stays open with the rights it was opened
+/// with. Servers without permissions answer `EINVAL` and refuse nothing.
+pub const FS_IDENTITY: u64 = 23;
+/// Groups of a user at most ([`FS_IDENTITY`]).
+pub const MAX_USER_GROUPS: usize = 16;
 
 pub const SET_MODE: u64 = 1;
 pub const SET_OWNER: u64 = 2;
@@ -163,10 +173,58 @@ impl Access {
     }
 }
 
+/// Somebody file servers act for: their number and their groups' numbers
+/// (`FoddiOS/accounts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActingFor {
+    pub user: u32,
+    groups: [u32; MAX_USER_GROUPS],
+    count: usize,
+}
+
+impl ActingFor {
+    /// Groups after the first [`MAX_USER_GROUPS`] are left out.
+    pub fn new(user: u32, groups: &[u32]) -> ActingFor {
+        let count = groups.len().min(MAX_USER_GROUPS);
+        let mut i = ActingFor { user, groups: [0; MAX_USER_GROUPS], count };
+        i.groups[..count].copy_from_slice(&groups[..count]);
+        i
+    }
+
+    pub fn groups(&self) -> &[u32] {
+        &self.groups[..self.count]
+    }
+
+    /// The server's side: who the request `msg` with buffer `buf` names.
+    pub fn decode(msg: &Message, buf: &[u8]) -> Result<Option<ActingFor>, i64> {
+        let (user, count) = (msg.data[0] as u32, msg.data[2] as usize);
+        match msg.data[1] {
+            0 => return Ok(None),
+            1 if count <= MAX_USER_GROUPS => {}
+            _ => return Err(EINVAL),
+        }
+        let mut i = ActingFor { user, groups: [0; MAX_USER_GROUPS], count };
+        for (g, b) in i.groups[..count].iter_mut().zip(buf.chunks_exact(4)) {
+            *g = u32::from_le_bytes(b.try_into().unwrap());
+        }
+        Ok(Some(i))
+    }
+}
+
+/// In [`Attributes::mode`]: the permissions of this file or directory
+/// count. Without it, as everything is made, the ones of the directory it
+/// is in do (the root of a volume is open to all).
+pub const MODE_OWN: u32 = 0o1000;
+/// The rights of [`Access::rights`] and [`FileInfo::denied`].
+pub const RIGHT_READ: u8 = 4;
+pub const RIGHT_WRITE: u8 = 2;
+pub const RIGHT_ENTER: u8 = 1;
+
 /// Who a file belongs to and who may do what with it ([`FS_ATTRIBUTES`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Attributes {
-    /// Nine bits: read, write, run for the owner, the group and others.
+    /// Nine bits: read, write, run for the owner, the group and others,
+    /// and [`MODE_OWN`].
     pub mode: u32,
     pub owner: u32,
     pub group: u32,
@@ -712,6 +770,9 @@ pub struct FileInfo {
     /// Last change as a FAT date and time (date in the high 16 bits);
     /// 0 when the filesystem does not record it.
     pub modified: u32,
+    /// What the user the client acts for ([`Mount::act_as`]) may not do
+    /// with it: [`RIGHT_READ`], [`RIGHT_WRITE`], [`RIGHT_ENTER`].
+    pub denied: u8,
 }
 
 /// One directory entry. The name is in the client's buffer copy.
@@ -735,6 +796,8 @@ impl DirEntry {
 pub struct Mount {
     server: Handle,
     buf: &'static mut [u8],
+    /// Whom the server knows this client acts for.
+    acting: Option<ActingFor>,
 }
 
 impl Mount {
@@ -771,7 +834,7 @@ impl Mount {
         // SAFETY: the object was just mapped there, writable, BUF_SIZE bytes,
         // and nothing else in this process uses that range.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_addr as *mut u8, BUF_SIZE) };
-        Ok(Mount { server, buf })
+        Ok(Mount { server, buf, acting: None })
     }
 
     /// Copies a path into the shared buffer at `at`; returns its length.
@@ -794,7 +857,32 @@ impl Mount {
             size: msg.data[1],
             is_dir: msg.data[2] != 0,
             modified: msg.data[3] as u32,
+            denied: msg.data[4] as u8,
         })
+    }
+
+    /// From now on asks for `who`, whose permissions then count
+    /// ([`FS_IDENTITY`]); `None`: for this program itself, without limits.
+    /// Nothing may be done for them if this fails.
+    pub fn act_as(&mut self, who: Option<ActingFor>) -> Result<(), i64> {
+        if self.acting == who {
+            return Ok(());
+        }
+        let mut msg = Message::new(FS_IDENTITY);
+        if let Some(who) = &who {
+            for (g, b) in who.groups().iter().zip(self.buf.chunks_exact_mut(4)) {
+                b.copy_from_slice(&g.to_le_bytes());
+            }
+            msg.data[..3].copy_from_slice(&[who.user as u64, 1, who.count as u64]);
+        }
+        match self.call_plain(msg) {
+            // No permissions there.
+            Ok(_) | Err(EINVAL) => {
+                self.acting = who;
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
     }
 
     /// Sends a request that only reports success or failure.

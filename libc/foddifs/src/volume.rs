@@ -39,7 +39,17 @@ const NAME_BYTES: usize = 255;
 const DIRECTORY: u32 = 0x4000;
 const FILE: u32 = 0x8000;
 const TYPE: u32 = 0xf000;
-const MODE: u32 = 0o777;
+const MODE: u32 = 0o777 | OWN;
+/// Set in the mode of a file or directory whose permissions count.
+/// Without it (as everything is made) the ones of the directory it is in
+/// do; the root without it is open to all.
+pub const OWN: u32 = 0o1000;
+/// Rights: read (a directory: list it), write (a directory: add, remove
+/// and rename what is in it), run (a directory: reach what is in it).
+pub const READ: u8 = 4;
+pub const WRITE: u8 = 2;
+pub const ENTER: u8 = 1;
+const ALL: u8 = READ | WRITE | ENTER;
 
 /// A right for one user or group besides the owner's and group's.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -165,14 +175,19 @@ impl Inode {
         })
     }
 
-    /// Whether `user` has all of `rights` (4 read, 2 write, 1 run or
-    /// enter). The owner has the owner's bits and nothing else; anyone
-    /// else has what the group, the access list and the bits for others
-    /// give together, but an entry that names the user decides alone, so
-    /// one person can be kept out.
-    pub fn allows(&self, user: &User, rights: u8) -> bool {
+    /// Whether the permissions of this file count, and not the ones of the
+    /// directory it is in ([`OWN`]).
+    pub fn has_own(&self) -> bool {
+        self.mode & OWN != 0
+    }
+
+    /// The rights the permissions of this file give `user`. The owner has
+    /// the owner's bits and nothing else; anyone else has what the group,
+    /// the access list and the bits for others give together, but an entry
+    /// that names the user decides alone, so one person can be kept out.
+    pub fn rights(&self, user: &User) -> u8 {
         if user.administrator {
-            return true;
+            return ALL;
         }
         let given = if user.id == self.owner {
             (self.mode >> 6) as u8
@@ -188,7 +203,7 @@ impl Inode {
             }
             r
         };
-        given & 7 & rights == rights
+        given & ALL
     }
 }
 
@@ -556,6 +571,19 @@ impl<D: Device> Volume<D> {
     /// The file or directory at `path`; `.snapshots/<name>/...` is the
     /// volume as it was at that snapshot.
     pub fn lookup(&mut self, path: &str) -> Result<Handle, Error> {
+        self.walk(path, None).map(|(h, _)| h)
+    }
+
+    /// As [`Volume::lookup`] for `user`, with the rights they have on what
+    /// is there; `None` is the system itself, which may do everything.
+    ///
+    /// Every directory on the way must let the user enter. A file or
+    /// directory with permissions of its own ([`OWN`]) goes by them, any
+    /// other by those of the directory it is in, so closing a directory
+    /// closes all that is in it at once. In a snapshot the permissions of
+    /// today count besides the ones of then: what was closed since does
+    /// not stay open there.
+    pub fn walk(&mut self, path: &str, user: Option<&User>) -> Result<(Handle, u8), Error> {
         let mut at = Handle { ino: ROOT_INO, snapshot: 0 };
         let mut names = parts(path).peekable();
         if names.peek().is_some_and(|n| n.eq_ignore_ascii_case(SNAPSHOT_DIR)) {
@@ -564,13 +592,47 @@ impl<D: Device> Volume<D> {
             let s = self.snapshots.iter().find(|s| s.name.eq_ignore_ascii_case(name));
             at.snapshot = s.ok_or(Error::NotFound)?.id;
         }
-        for name in names {
-            if !self.stat(at)?.is_dir() {
+        let mut rights = ALL;
+        // What the permissions of today leave of them in a snapshot.
+        let mut today = ALL;
+        loop {
+            let inode = self.stat(at)?;
+            if let Some(user) = user {
+                if inode.has_own() {
+                    rights = inode.rights(user);
+                }
+                if at.snapshot != 0 {
+                    match self.inode(at.ino) {
+                        Ok(now) if now.has_own() => today &= now.rights(user),
+                        Ok(_) | Err(Error::NotFound) => {}
+                        Err(e) => return Err(e),
+                    }
+                }
+            }
+            let Some(name) = names.next() else { return Ok((at, rights & today)) };
+            if !inode.is_dir() {
                 return Err(Error::NotDirectory);
+            }
+            if rights & today & ENTER == 0 {
+                return Err(Error::Denied);
             }
             at = self.find(at, name)?.ok_or(Error::NotFound)?;
         }
-        Ok(at)
+    }
+
+    /// Whether `user` may add, remove or rename `path`: that takes the
+    /// right to write in the directory it is in and, if it exists, on
+    /// itself.
+    pub fn may_change(&mut self, path: &str, user: &User) -> Result<(), Error> {
+        let (_, rights) = self.walk(split(path).0, Some(user))?;
+        if rights & (WRITE | ENTER) != WRITE | ENTER {
+            return Err(Error::Denied);
+        }
+        match self.walk(path, Some(user)) {
+            Ok((_, rights)) if rights & WRITE == 0 => Err(Error::Denied),
+            Ok(_) | Err(Error::NotFound) => Ok(()),
+            Err(e) => Err(e),
+        }
     }
 
     /// The live directory a new name goes into.

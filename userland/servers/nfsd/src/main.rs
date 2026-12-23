@@ -87,6 +87,8 @@ pub struct Server {
     pub next_open: usize,
     /// When the volumes and shares were last read (uptime, ms).
     pub refreshed: u64,
+    /// When they were last all closed (milliseconds since the start).
+    pub opened: u64,
     /// WRITE and COMMIT verifier: changes when the server restarts.
     pub verifier: [u8; 8],
 }
@@ -273,8 +275,16 @@ fn main() -> i32 {
     verifier.copy_from_slice(&seed[4..]);
     println!("nfsd: ready, export {address}:{}", nfs::EXPORT);
     let fs = fs::Fs::new(disk, FS_BUF + libfoddi::volumes::WINDOW);
-    let mut server =
-        Server { net, fs, handles, open: [None; 4], next_open: 0, refreshed: 0, verifier };
+    let mut server = Server {
+        net,
+        fs,
+        handles,
+        open: [None; 4],
+        next_open: 0,
+        opened: 0,
+        refreshed: 0,
+        verifier,
+    };
     // SAFETY: single-threaded; the only reference to the connections.
     let conns = unsafe { &mut *core::ptr::addr_of_mut!(CONNS) };
     loop {

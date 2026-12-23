@@ -8,7 +8,7 @@ use crate::{
     WRITE, fs_status, pipe, status,
 };
 use foddi_smb::{le, util};
-use libfoddi::fs::{FileInfo, Mount};
+use libfoddi::fs::{FileInfo, Mount, RIGHT_ENTER, RIGHT_READ, RIGHT_WRITE};
 use libfoddi::println;
 use libfoddi::syscall::ENOENT;
 
@@ -16,6 +16,15 @@ const ATTR_DIRECTORY: u32 = 0x10;
 const ATTR_ARCHIVE: u32 = 0x20;
 /// Every access right: the administrator may do anything on the share.
 const FULL_ACCESS: u32 = 0x001f_01ff;
+
+/// The access rights left on an open file by its permissions.
+fn granted(f: &FileInfo) -> u32 {
+    // FILE_GENERIC_READ, FILE_GENERIC_WRITE with DELETE, FILE_GENERIC_EXECUTE.
+    [(RIGHT_READ, 0x0012_0089), (RIGHT_WRITE, 0x0013_0156), (RIGHT_ENTER, 0x0012_00a0)]
+        .iter()
+        .filter(|(right, _)| f.denied & right == 0)
+        .fold(0, |all, (_, access)| all | access)
+}
 /// Files the client sees that are not on the disk ("." and "..").
 const DOTS: u64 = 2;
 /// Allocation unit reported to clients (4 KiB: 8 sectors).
@@ -128,14 +137,14 @@ pub fn create(
         return r.error(status::OBJECT_NAME_INVALID);
     };
     let Some((share, writable)) =
-        c.trees.iter().flatten().find(|t| t.0 == h.tree_id).map(|t| (t.1, t.2))
+        c.trees.iter().flatten().find(|t| t.id == h.tree_id).map(|t| (t.share, t.writable))
     else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     if share == IPC {
         return open_pipe(c, h, path, r, last_file);
     }
-    let Some(mut disk) = server.shares.mount(share) else {
+    let Some(mut disk) = server.shares.mount(share, &c.session.who) else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     // The system folder is on the Disk share only.
@@ -155,6 +164,9 @@ pub fn create(
         | 0x0008_0000 // WRITE_OWNER
         | 0x1000_0000 // GENERIC_ALL
         | 0x4000_0000; // GENERIC_WRITE
+    const READ_ACCESS: u32 = 0x0000_0001 // FILE_READ_DATA
+        | 0x1000_0000 // GENERIC_ALL
+        | 0x8000_0000; // GENERIC_READ
     let desired = le::u32(body, 24);
     if !writable
         && (desired & WRITE_ACCESS != 0
@@ -206,6 +218,13 @@ pub fn create(
         }
         Err(e) => return r.error(fs_status(e)),
     };
+    // What the permissions of the file refuse (on volumes that have them).
+    let write = desired & WRITE_ACCESS != 0 || options & DELETE_ON_CLOSE != 0;
+    let read = desired & READ_ACCESS != 0;
+    if (write && file.denied & RIGHT_WRITE != 0) || (read && file.denied & RIGHT_READ != 0) {
+        disk.close(file);
+        return r.error(status::ACCESS_DENIED);
+    }
     if file.is_dir {
         file.size = 0;
     }
@@ -286,11 +305,11 @@ pub fn with_file(
         return pipe_op(&server.shares, c, slot, h, body, r);
     }
     let share = c.opens[slot].map_or(IPC, |o| o.share);
-    let writable = c.trees.iter().flatten().any(|t| t.0 == h.tree_id && t.2);
+    let writable = c.trees.iter().flatten().any(|t| t.id == h.tree_id && t.writable);
     if !writable && matches!(h.command, WRITE | SET_INFO) {
         return r.error(status::ACCESS_DENIED);
     }
-    let Some(mut disk) = server.shares.mount(share) else {
+    let Some(mut disk) = server.shares.mount(share, &c.session.who) else {
         return r.error(status::NETWORK_NAME_DELETED);
     };
     if h.command == CLOSE {
@@ -326,7 +345,7 @@ fn open_pipe(c: &mut Conn, h: &Header, name: &str, r: &mut Reply, last_file: &mu
         id,
         tree: h.tree_id,
         share: IPC,
-        file: FileInfo { id: 0, size: 0, is_dir: false, modified: 0 },
+        file: FileInfo { id: 0, size: 0, is_dir: false, modified: 0, denied: 0 },
         path: [0; 512],
         path_len: 0,
         delete_on_close: false,
@@ -718,7 +737,7 @@ fn query_info(disk: &mut Mount, open: &Open, body: &[u8], r: &mut Reply) {
         }
         (1, 7) | (1, 16) | (1, 17) => (4, true),
         (1, 8) => {
-            le::put32(d, 0, FULL_ACCESS);
+            le::put32(d, 0, if f.denied == 0 { FULL_ACCESS } else { granted(&f) });
             (4, true)
         }
         (1, 14) => (8, true),
@@ -732,7 +751,7 @@ fn query_info(disk: &mut Mount, open: &Open, body: &[u8], r: &mut Reply) {
             d[60] = open.delete_on_close as u8;
             d[61] = f.is_dir as u8;
             le::put64(d, 64, path_id(open.path()));
-            le::put32(d, 76, FULL_ACCESS);
+            le::put32(d, 76, if f.denied == 0 { FULL_ACCESS } else { granted(&f) });
             let mut name = [0u8; 516];
             name[0] = b'\\';
             let p = open.path().as_bytes();
@@ -863,7 +882,7 @@ fn set_info(disk: &mut Root, open: &mut Open, body: &[u8], r: &mut Reply) {
             if delete && open.file.is_dir && dir_has_entries(disk, &open.file) {
                 return r.error(status::DIRECTORY_NOT_EMPTY);
             }
-            if delete && open.path_len == 0 {
+            if delete && (open.path_len == 0 || open.file.denied & RIGHT_WRITE != 0) {
                 return r.error(status::ACCESS_DENIED);
             }
             open.delete_on_close = delete;

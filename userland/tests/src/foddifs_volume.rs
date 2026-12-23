@@ -10,9 +10,9 @@
 
 use super::{Item, Storage, VFS, layout, stg, vol_name, write_read};
 use alloc::vec;
-use libfoddi::fs::{self, Access, Attributes, FileInfo, Mount};
+use libfoddi::fs::{self, Access, ActingFor, Attributes, FileInfo, Mount};
 use libfoddi::println;
-use libfoddi::syscall::{EINVAL, ENOENT, EROFS};
+use libfoddi::syscall::{EACCES, EINVAL, ENOENT, EROFS};
 
 pub const MODEL: &str = "FoddiOS journal";
 pub const MODEL_LARGE: &str = "FoddiOS journal 5G";
@@ -138,6 +138,22 @@ fn permissions(m: &mut Mount) -> Result<(), i64> {
         (a.mode, a.owner, a.group, a.access) == (0o640, 1001, 100, 2) && back[..2] == list,
         "permissions are not what was set",
     )?;
+    // For somebody who is not on the list, and then for one who is.
+    let folder = m.open("Documenti")?;
+    let own = Attributes { mode: fs::MODE_OWN | 0o700, ..Attributes::default() };
+    let may_look = [Access { group: true, id: 100, rights: fs::RIGHT_READ | fs::RIGHT_ENTER }];
+    m.set_attributes(&folder, what, &own, &may_look)?;
+    m.act_as(Some(ActingFor::new(1005, &[101])))?;
+    expect(m.open("Documenti/nota.txt").err() == Some(EACCES), "a closed folder was entered")?;
+    expect(m.create("Documenti/x", true).err() == Some(EACCES), "a closed folder was changed")?;
+    expect(m.set_attributes(&folder, what, &own, &[]) == Err(EACCES), "permissions were changed")?;
+    m.act_as(Some(ActingFor::new(1005, &[101, 100])))?;
+    expect(holds(m, "Documenti/nota.txt", b"Cara Anna")?, "a file open to a group")?;
+    expect(m.save("Documenti/nota.txt", b"no") == Err(EACCES), "a file to read was written")?;
+    expect(m.remove("Documenti/nota.txt") == Err(EACCES), "a file to read was removed")?;
+    m.act_as(None)?;
+    m.set_attributes(&folder, what, &Attributes { mode: 0o755, ..own }, &[])?;
+    m.close(folder);
     println!("disk-check: journal: permissions ok");
     Ok(())
 }

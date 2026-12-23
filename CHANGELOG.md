@@ -47,12 +47,20 @@ release moves it under its version when `develop` is merged into `main`.
   restarts.
 - FoddiFS, our own file system (S5, ADR-0091), as a choice when a partition
   is formatted: files larger than 4 GB, snapshots (no interface for them
-  yet), checksums, and owners and permissions stored with each file (stored
-  only: nothing enforces them yet, neither for programs nor for network
-  shares). A power cut in the middle of a write leaves the volume
-  consistent, as of its last commit; a file being written may be only partly
-  written. It is new and experimental: keep backups. FAT32 stays the
+  yet), checksums, and permissions for folders. A power cut in the middle of
+  a write leaves the volume consistent, as of its last commit; a file being
+  written may be only partly written. It is new and experimental: keep backups. FAT32 stays the
   default, no disk is converted, and only FoddiOS reads FoddiFS disks.
+- Permissions for the folders inside a shared folder, when it is on a FoddiFS
+  volume (ADR-0091): in the web panel an administrator chooses which users and
+  groups may read or change a folder. It counts at once for what is in it,
+  except files already open and folders in it with their own access, over SMB
+  and in the panel; folders with their own access are closed to NFS, which
+  has no sign-in. Administrators and the programs of the computer itself (AI
+  agents too) are not limited, the names of closed folders stay visible,
+  backups do not keep the permissions, and the files are not encrypted.
+  Windows does not show these permissions yet: its Security tab says
+  Everyone.
 - Disk drivers can empty the disk's write cache (`BLK_FLUSH`), except the
   MegaRAID one.
 - Quick panel (ADR-0095): a new button in the taskbar opens a small panel
@@ -213,6 +221,8 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The SMB server answers the pings (ECHO) that idle clients send outside
+  their session.
 - Programs get a 192 KiB stack instead of 128 KiB: Settings, with the
   Sound, Devices and History pages together, ran out of stack on the
   Appearance page.
@@ -248,6 +258,11 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
 
 ### Security
+- Open SMB connections follow, within about two seconds, the changes an
+  administrator makes to a shared folder and to who may use it; files open
+  through a connection that loses its access are closed. In FoddiOS 1.1.0
+  and earlier a connection keeps its access until the client connects
+  again: after taking access away there, restart the computer.
 - A virtual machine's guest can no longer hang the computer with debug or
   alignment check exceptions that raise each other without end
   (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are

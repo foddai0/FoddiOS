@@ -2084,7 +2084,9 @@ test-readonly: $(DISK)
 
 # FoddiFS (ADR-0091): disk-check makes volumes on empty disks, checks them
 # and writes a file until QEMU is killed in the middle of it; the next
-# boot must find everything that was synced, whole. Two boots a firmware.
+# boot must find everything that was synced, whole. A third boot shares a
+# folder of the volume and checks from the host that the permissions of the
+# folders in it hold over the web panel, SMB and NFS.
 FODDIFS_DISKS = QEMU_DISK_RW=1 QEMU_DISK2=build/journal-$$fw.img QEMU_DISK2_MODEL="FoddiOS journal" \
 	QEMU_DISK3=build/journal2-$$fw.img QEMU_DISK3_MODEL="FoddiOS second journal" QEMU_IDLE_TIMEOUT=180
 test-foddifs:
@@ -2103,6 +2105,14 @@ test-foddifs:
 	  found=$$(sed -n 's/.*journal: found \([0-9]*\) whole.*/\1/p' build/test/foddifs-$$fw.log | tail -1); \
 	  [ "$$found" -ge "$$cut" ] || { echo "FAIL: $$cut chunks were synced, $$found found after the cut"; exit 1; }; \
 	  echo "    $$fw: power cut after $$cut synced chunks, $$found found whole"; \
+	  cp $(DISK) build/disk-permissions-$$fw.img; mmd -i build/disk-permissions-$$fw.img ::/FoddiOS 2>/dev/null; \
+	  echo on | mcopy -i build/disk-permissions-$$fw.img - ::/FoddiOS/sharing || exit 1; \
+	  $(FODDIFS_DISKS) QEMU_SATA=1 QEMU_DISK=build/disk-permissions-$$fw.img QEMU_NET=1 \
+	  QEMU_HOSTFWD="tcp:127.0.0.1:18080-:80,tcp:127.0.0.1:18445-:445,tcp:127.0.0.1:18111-:111,tcp:127.0.0.1:12049-:2049" \
+	  QEMU_HOST_CHECK='python3 tools/permissions-check.py "$$SERIAL_LOG" 18080 18445 18111 12049' \
+	    tools/qemu-test.sh build/test/foddifs.iso $$fw timeout "disk-check: journal: done" \
+	    "webadmin: sharing 'Casa' on Archivio as 'Casa'" "webadmin: a folder of share 'Casa' has its own permissions" \
+	    "webadmin: a folder of share 'Casa' follows the folder above" || exit 1; \
 	done
 
 # The same with one file of 5 GiB, cut at about 3.2 GiB, finished on the
