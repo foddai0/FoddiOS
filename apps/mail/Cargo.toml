@@ -1,0 +1,17 @@
+[package]
+name = "mail"
+version = "1.0.0"
+edition = "2024"
+description = "FoddiOS app: mail of several accounts (IMAP, SMTP, Microsoft)"
+publish = false
+workspace = "../../userland"
+
+[dependencies]
+libfoddi = { path = "../../libc/libfoddi" }
+foddi-gfx = { path = "../../libc/gfx" }
+foddi-locale = { path = "../../libc/locale" }
+foddi-calendar = { path = "../../libc/calendar" }
+foddi-online = { path = "../../libc/online", features = ["system"] }
+foddi-mail = { path = "../../libc/mail" }
+foddi-tls = { path = "../../libc/tls" }
+foddi-qr = { path = "../../libc/qr" }

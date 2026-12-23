@@ -10,16 +10,17 @@
 //! firewall), 7 = the optimization service `optimd` (SEND), 8 = the
 //! time service `timed` (SEND), 9 = the Security Center, 10 = the backup
 //! service `backupd`, 11 = the NVIDIA driver (SEND and GRANT; see
-//! `graphics`), 12 = the shell's endpoint (see `winapps`), 13 = the sound
-//! server `audiod` (SEND, with the badge that may change its settings;
-//! see `sound`).
+//! `graphics`), 12 = the shell's endpoint (see `winapps`), 13 = `authd`
+//! (Settings badge, for the password), 14 = the Wi-Fi service `wifid` (SEND;
+//! see `wifi`), 15 = the sound server `audiod` (SEND, with the badge that may
+//! change its settings; see `sound`; may be missing).
 //! Start arguments: as for the welcome app (language and name length in
 //! argument 0, the name in arguments 1..3); bits 24-31 of argument 0 the
 //! page to open on (1 = Date & time, from the taskbar calendar; 2 = Sound,
 //! from the taskbar's volume and microphone).
 //!
 //! Pages: System (with Displays), Network (connection and
-//! firewall), Claude, Updates, About, and placeholders for sections
+//! firewall), Accounts, Claude, Updates, About, and placeholders for sections
 //! still to come. The Displays page shows the screens to scale: drag them
 //! to arrange them, pick the main one, and choose how the pointer crosses
 //! between them.
@@ -27,6 +28,7 @@
 #![no_std]
 #![no_main]
 
+mod accounts;
 mod agents;
 mod appearance;
 mod backup;
@@ -41,9 +43,11 @@ mod providers;
 mod security;
 mod sound;
 mod storage;
+mod wifi;
 mod winapps;
 
 use core::fmt::Write;
+use core::mem::MaybeUninit;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
@@ -121,6 +125,7 @@ const NAV_APPS: usize = 4;
 const NAV_SYSTEM: usize = 1;
 const NAV_APPEARANCE: usize = 2;
 const NAV_NETWORK: usize = 3;
+const NAV_ACCOUNTS: usize = 5;
 const NAV_TIME: usize = 6;
 const NAV_CLAUDE: usize = 7;
 const NAV_OPTIMIZE: usize = 8;
@@ -334,6 +339,8 @@ enum Page {
     Devices,
     /// Network > Devices > a device: its name, group, ports (A5).
     Device,
+    /// Network > Wi-Fi (ADR-0097).
+    Wifi,
     /// System > Storage: disks and partitions.
     Storage,
     /// System > Health: the health monitor and the repair rules.
@@ -438,6 +445,8 @@ enum Target {
     HistoryUndo(usize),
     /// The row of the Network page that opens the Devices page.
     Devices,
+    /// The Wi-Fi page, and the row that opens it.
+    Wifi(wifi::Action),
     /// The Devices page's switch that allows network discovery.
     Discovery,
     /// The Devices page: list (0) or map (1), the next part, a device.
@@ -479,6 +488,7 @@ enum Target {
     Zone(usize),
     /// The Backup page.
     Backup(backup::Action),
+    Accounts(accounts::Action),
     /// The row of the AI agents page that opens the Usage page.
     UsageLink,
     /// The row of the AI agents page that opens Agents and tasks, and
@@ -614,6 +624,7 @@ struct Settings<'a> {
     gpu: graphics::Page,
     usage: agents::Page,
     providers: providers::Page,
+    wifi: wifi::Wireless,
     devices: devices::Page,
     device: device::Page,
     /// Apps: the installed Windows programs.
@@ -623,6 +634,7 @@ struct Settings<'a> {
     backup: backup::Page,
     /// Network > Remote desktop.
     frd: frd::Page,
+    accounts: accounts::Page,
 }
 
 /// "TCP 8080", "UDP 53" or "Ping".
@@ -703,7 +715,8 @@ impl Settings<'_> {
             | Page::Connection
             | Page::Devices
             | Page::Device
-            | Page::RemoteDesktop => NAV_NETWORK,
+            | Page::RemoteDesktop
+            | Page::Wifi => NAV_NETWORK,
             Page::TimeZones => NAV_TIME,
             Page::Graphics => NAV_ABOUT,
             Page::Background | Page::Taskbar => NAV_APPEARANCE,
@@ -777,19 +790,22 @@ impl Settings<'_> {
             }
             Page::Section(NAV_NETWORK) => {
                 self.net_state?;
-                if PING_ROW.contains(x, y) {
+                if self.wifi.present() && wifi::ROW.contains(x, y) {
+                    return Some(Target::Wifi(wifi::Action::Open));
+                }
+                if self.net_rect(PING_ROW).contains(x, y) {
                     return Some(Target::Ping);
                 }
                 if NET_HEAD.contains(x, y) {
                     return Some(Target::Connection);
                 }
-                if DEVICES_ROW.contains(x, y) {
+                if self.net_rect(DEVICES_ROW).contains(x, y) {
                     return Some(Target::Devices);
                 }
-                if FRD_ROW.contains(x, y) {
+                if self.net_rect(FRD_ROW).contains(x, y) {
                     return Some(Target::FrdLink);
                 }
-                RULES_ROW.contains(x, y).then_some(Target::FirewallRules)
+                self.net_rect(RULES_ROW).contains(x, y).then_some(Target::FirewallRules)
             }
             Page::Connection => {
                 if self.crumb_rect().contains(x, y) {
@@ -809,6 +825,9 @@ impl Settings<'_> {
                 }
                 MANUAL_FIELDS.iter().position(|r| r.contains(x, y)).map(Target::V4Field)
             }
+            Page::Wifi => self
+                .wifi_target(x, y)
+                .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
             Page::Devices => self
                 .devices_target(x, y)
                 .or_else(|| self.crumb_rect().contains(x, y).then_some(Target::Crumb)),
@@ -906,6 +925,7 @@ impl Settings<'_> {
             Page::Section(NAV_APPEARANCE) => self.appearance_target(x, y),
             Page::Section(NAV_TIME) => self.datetime_target(x, y),
             Page::Section(NAV_BACKUP) => self.backup_target(x, y),
+            Page::Section(NAV_ACCOUNTS) => self.accounts_target(x, y),
             Page::TimeZones => self.zones_target(x, y),
             Page::Background => self.background_target(x, y),
             Page::Taskbar => self.taskbar_target(x, y),
@@ -995,6 +1015,7 @@ impl Settings<'_> {
             Page::Connection => self.draw_connection(c),
             Page::Devices => self.draw_devices(c),
             Page::Device => self.draw_device(c),
+            Page::Wifi => self.draw_wifi(c),
             Page::Section(NAV_UPDATES) => self.draw_updates(c),
             Page::Section(NAV_OPTIMIZE) => self.draw_optimization(c),
             Page::Section(NAV_TIME) => self.draw_datetime(c),
@@ -1003,6 +1024,7 @@ impl Settings<'_> {
             Page::Taskbar => self.draw_taskbar(c),
             Page::Section(NAV_SECURITY) => self.draw_security(c),
             Page::Section(NAV_BACKUP) => self.draw_backup(c),
+            Page::Section(NAV_ACCOUNTS) => self.draw_accounts(c),
             Page::Section(NAV_APPS) => self.draw_winapps(c),
             Page::Section(i) => self.draw_soon(c, i),
             Page::Displays => self.draw_displays(c),
@@ -1054,7 +1076,8 @@ impl Settings<'_> {
             | Page::Connection
             | Page::Devices
             | Page::Device
-            | Page::RemoteDesktop => NAV_NETWORK,
+            | Page::RemoteDesktop
+            | Page::Wifi => NAV_NETWORK,
             Page::Displays
             | Page::Sound
             | Page::Storage
@@ -1318,6 +1341,13 @@ impl Settings<'_> {
         self.f.regular14.draw(c, r.x + 76, r.y + 52, desc, color::muted());
     }
 
+    /// Where a card of the Network page is: lower when there is a Wi-Fi
+    /// row.
+    fn net_rect(&self, r: Rect) -> Rect {
+        let down = if self.wifi.present() { wifi::SHIFT } else { 0 };
+        Rect::new(r.x, r.y + down, r.w, r.h)
+    }
+
     fn draw_network(&self, c: &mut Canvas) {
         let f = self.f;
         let lang = self.lang;
@@ -1330,6 +1360,13 @@ impl Settings<'_> {
         let mut desc = Text::<96>::new();
         let v6 = n.status.filter(|s| s.online()).and_then(|s| s.ipv6[0]);
         let state = self.state(Target::Connection);
+        // With two ways out, say which one is in use.
+        let (glyph, title) = match n.status {
+            Some(s) if self.wifi.present() && !s.wifi => (icons::NETWORK, "settings.net.by_cable"),
+            Some(s) if s.wifi => (icons::WIFI, "settings.net.by_wifi"),
+            _ => (icons::WIFI, "settings.net.connected"),
+        };
+        let title = tr_dyn(lang, title);
         match (n.config, v6) {
             (Some(cfg), _) => {
                 let _ = write!(
@@ -1341,13 +1378,11 @@ impl Settings<'_> {
                     cfg.gateway,
                     cfg.dns
                 );
-                let title = tr(lang, "settings.net.connected");
-                self.head_in(c, NET_HEAD, state, icons::WIFI, title, desc.as_str());
+                self.head_in(c, NET_HEAD, state, glyph, title, desc.as_str());
             }
             (None, Some(a)) => {
                 let _ = write!(desc, "IPv6 {}", a.address);
-                let title = tr(lang, "settings.net.connected");
-                self.head_in(c, NET_HEAD, state, icons::WIFI, title, desc.as_str());
+                self.head_in(c, NET_HEAD, state, glyph, title, desc.as_str());
             }
             (None, None) => {
                 let (title, text) =
@@ -1356,9 +1391,13 @@ impl Settings<'_> {
             }
         }
         ui::chevron(c, NET_HEAD.right() - 28, NET_HEAD.y + NET_HEAD.h / 2 - 5, color::muted());
+        if self.wifi.present() {
+            self.draw_wifi_row(c);
+        }
+        let fw_head = self.net_rect(FW_HEAD);
         // Firewall: always on; the number of packets it dropped.
         let (title, text) = (tr(lang, "settings.fw.on"), tr(lang, "settings.fw.on.desc"));
-        self.head(c, FW_HEAD, icons::SHIELD_CHECK, title, text);
+        self.head(c, fw_head, icons::SHIELD_CHECK, title, text);
         let mut count = Text::<24>::new();
         let _ = write!(count, "{}", n.firewall.dropped);
         let mut buf = [0u8; 64];
@@ -1366,17 +1405,18 @@ impl Settings<'_> {
         let w = f.medium14.width(blocked);
         f.medium14.draw_centered_v(
             c,
-            FW_HEAD.right() - 20 - w,
-            FW_HEAD.y,
-            FW_HEAD.h,
+            fw_head.right() - 20 - w,
+            fw_head.y,
+            fw_head.h,
             blocked,
             color::foreground(),
         );
         // Ping.
-        Self::card(c, PING_ROW, State::Normal);
+        let ping_row = self.net_rect(PING_ROW);
+        Self::card(c, ping_row, State::Normal);
         self.toggle_row(
             c,
-            PING_ROW,
+            ping_row,
             "settings.fw.ping",
             "settings.fw.ping.desc",
             n.firewall.ping != Scope::Nobody,
@@ -1388,7 +1428,7 @@ impl Settings<'_> {
             Rect::new(card.x + 20, card.y + 40 + i as i32 * LIST_ROW_H, card.w - 40, LIST_ROW_H)
         };
         let port = port_text;
-        let r = RULES_ROW;
+        let r = self.net_rect(RULES_ROW);
         Self::card(c, r, self.state(Target::FirewallRules));
         self.icon(c, r.x + 18, r.y + 16, icons::SHIELD, true);
         f.medium14.draw(
@@ -1408,20 +1448,24 @@ impl Settings<'_> {
         f.regular14.draw(c, r.x + 66, r.y + 48, desc, color::muted());
         ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // The home network map.
-        let r = DEVICES_ROW;
+        let r = self.net_rect(DEVICES_ROW);
         Self::card(c, r, self.state(Target::Devices));
         self.icon(c, r.x + 18, r.y + 16, icons::NETWORK, true);
         f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.devices"), color::foreground());
         f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.devices.tile"), color::muted());
         ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
         // FoddiOS Remote Desktop.
-        let r = FRD_ROW;
+        let r = self.net_rect(FRD_ROW);
         Self::card(c, r, self.state(Target::FrdLink));
         self.icon(c, r.x + 18, r.y + 16, icons::MONITOR, true);
         f.medium14.draw(c, r.x + 66, r.y + 28, tr(lang, "settings.frd"), color::foreground());
         f.regular14.draw(c, r.x + 66, r.y + 48, tr(lang, "settings.frd.desc"), color::muted());
         ui::chevron(c, r.right() - 28, r.y + r.h / 2 - 5, color::muted());
-        // Blocked senders.
+        // Blocked senders. With a Wi-Fi card there is no room for them: the
+        // security log lists them too.
+        if self.wifi.present() {
+            return;
+        }
         Self::card(c, BLOCKED_CARD, State::Normal);
         let r = BLOCKED_CARD;
         f.medium14.draw(c, r.x + 20, r.y + 30, tr(lang, "settings.fw.recent"), color::foreground());
@@ -2492,6 +2536,9 @@ impl Settings<'_> {
     // ---- actions --------------------------------------------------------
 
     fn open(&mut self, page: Page) {
+        // Nothing typed about a password stays behind on another page.
+        self.accounts.clear();
+        self.wifi.close();
         self.page = page;
         let name = match page {
             Page::Displays => "displays",
@@ -2577,6 +2624,7 @@ impl Settings<'_> {
             }
             Page::Section(NAV_NETWORK) => {
                 self.load_network();
+                self.wifi.refresh();
                 match self.net_state {
                     Some(n) => println!(
                         "settings: firewall on, {} blocked, {} rule(s), ping {:?}",
@@ -2598,6 +2646,10 @@ impl Settings<'_> {
             Page::Device => {
                 self.load_device();
                 "device"
+            }
+            Page::Wifi => {
+                self.wifi.refresh();
+                "wifi"
             }
             Page::Devices => {
                 if self.net_state.is_none() {
@@ -2650,6 +2702,10 @@ impl Settings<'_> {
             Page::Section(NAV_APPS) => {
                 self.reload_winapps();
                 "apps"
+            }
+            Page::Section(NAV_ACCOUNTS) => {
+                self.accounts.reload();
+                "accounts"
             }
             Page::Section(NAV_BACKUP) => {
                 self.backup.note = None;
@@ -2749,6 +2805,7 @@ impl Settings<'_> {
             Target::HomeRow(i) => self.open(HOME_ROWS[i].2),
             Target::KeyField => {}
             Target::Backup(a) => self.backup_activate(a),
+            Target::Accounts(a) => self.accounts_activate(a),
             Target::Connect => self.connect(),
             Target::Disconnect => {
                 if let Some(cl) = self.claude.as_mut() {
@@ -2805,6 +2862,7 @@ impl Settings<'_> {
             Target::SecurityLog => self.open(Page::SecurityLog),
             Target::Connection => self.open(Page::Connection),
             Target::Devices => self.open(Page::Devices),
+            Target::Wifi(a) => self.wifi_activate(a),
             Target::Discovery => self.discovery_click(),
             Target::DevicesView(_)
             | Target::DevicesPart
@@ -2849,6 +2907,7 @@ impl Settings<'_> {
                         Err(e) => println!("settings: cannot change the main display: error {e}"),
                     }
                     self.reload(d);
+                    self.save_screens();
                 }
             }
             Target::FullControl => {
@@ -2920,7 +2979,18 @@ impl Settings<'_> {
                     println!("settings: ease {}", if on { "on" } else { "off" });
                 }
                 self.reload(d);
+                self.save_screens();
             }
+        }
+    }
+
+    /// Keeps the arrangement for the next start (without a disk there is
+    /// nowhere to).
+    fn save_screens(&self) {
+        let Ok(mut m) = disk() else { return };
+        match libfoddi::screens::save(&mut m, &self.outputs) {
+            Ok(()) => println!("settings: screen arrangement saved"),
+            Err(e) => println!("settings: screen arrangement not saved: error {e}"),
         }
     }
 
@@ -2980,13 +3050,16 @@ impl Settings<'_> {
                 || self.providers_key(e.code)
                 || self.port_key(e.code)
                 || self.manual_key(e.code)
-                || self.backup_key(e.code);
+                || self.wifi_key(e.code)
+                || self.backup_key(e.code)
+                || self.accounts_key(e.code);
         }
         if e.is(EventKind::Scroll) {
             return match self.page {
                 Page::TimeZones => self.scroll_zones(e.code as i32),
                 Page::Graphics => self.gpu.scroll_by(e.code as i32),
                 Page::Sound => self.sound.wheel(e.x, e.y, e.code as i32),
+                Page::Wifi => self.wifi_scroll(e.code as i32),
                 _ => false,
             };
         }
@@ -3051,6 +3124,7 @@ impl Settings<'_> {
                     ),
                 }
                 self.reload(d);
+                self.save_screens();
                 return true;
             }
             if let Some(t) = pressed.filter(|t| Some(*t) == target) {
@@ -3060,6 +3134,21 @@ impl Settings<'_> {
         }
         false
     }
+}
+
+/// The fonts and the state of every page, too large for the stack: the
+/// first pages' drawing (a wallpaper's preview) needs most of it.
+static mut FONTS: MaybeUninit<Fonts> = MaybeUninit::uninit();
+static mut STATE: MaybeUninit<Settings<'static>> = MaybeUninit::uninit();
+
+/// Builds the state in a call of its own, so the stack it takes is free
+/// again afterwards.
+#[inline(never)]
+fn place(
+    slot: &'static mut MaybeUninit<Settings<'static>>,
+    make: impl FnOnce() -> Settings<'static>,
+) -> &'static mut Settings<'static> {
+    slot.write(make())
 }
 
 fn main() -> i32 {
@@ -3075,7 +3164,11 @@ fn main() -> i32 {
 
     let Ok(mut d) = Display::connect(0) else { return 1 };
     foddi_gfx::theme::apply(d.appearance);
-    let f = Fonts::load();
+    // SAFETY: `main` runs once, in the program's only thread, and nothing
+    // else names these two statics.
+    let (fonts, state) =
+        unsafe { (&mut *core::ptr::addr_of_mut!(FONTS), &mut *core::ptr::addr_of_mut!(STATE)) };
+    let f: &'static Fonts = fonts.write(Fonts::load());
     let Ok(mut win) = d.create(
         W,
         H,
@@ -3088,8 +3181,8 @@ fn main() -> i32 {
     };
     let mut sharing_disk = libfoddi::fs::Mount::connect(VFS, "disk", SHARING_BUF).ok();
     let sharing = sharing_disk.as_mut().is_some_and(libfoddi::sharing::enabled);
-    let mut s = Settings {
-        f: &f,
+    let s = place(state, || Settings {
+        f,
         lang,
         name,
         page: Page::Section(NAV_HOME),
@@ -3125,11 +3218,13 @@ fn main() -> i32 {
         providers: providers::Page::new(),
         devices: devices::Page::new(),
         device: device::Page::new(),
+        wifi: wifi::Wireless::new(),
         winapps: winapps::Page::new(),
         sound: sound::Page::new(),
         security: security::Page::new(),
         frd: frd::Page::new(),
         backup: backup::Page::new(),
+        accounts: accounts::Page::new(),
         update_status: None,
         update_apps: [None; 8],
         checking: false,
@@ -3141,7 +3236,7 @@ fn main() -> i32 {
         time_info: None,
         zone_scroll: 0,
         syncing: false,
-    };
+    });
     if let Some(r) = &s.remote {
         println!("settings: remote administration at {}", r.url.as_str());
     }
@@ -3165,7 +3260,7 @@ fn main() -> i32 {
         s.draw(&mut c);
         let _ = d.present_all(win);
     };
-    redraw(&s, &mut win, &d);
+    redraw(s, &mut win, &d);
     let _ = d.show(&win, true);
     println!("settings: ready, {} display(s)", s.count());
     // storaged signals when a disk comes or goes, so the Storage page
@@ -3174,6 +3269,7 @@ fn main() -> i32 {
     let _ =
         s.storage.storage.watch(d.notification, DISKS_CHANGED, libfoddi::storage::WATCH_SETTINGS);
 
+    let mut wifi_followed = false;
     loop {
         let Ok(bits) = d.wait() else { return 1 };
         let mut dirty = false;
@@ -3200,6 +3296,9 @@ fn main() -> i32 {
                 s.frd.report();
                 dirty = true;
             }
+        }
+        if bits & wifi::WIFI_TICK != 0 {
+            wifi_followed = false;
         }
         if bits & OPT_TICK != 0 && s.page == Page::Section(NAV_OPTIMIZE) {
             s.refresh_optimization(&d);
@@ -3241,16 +3340,25 @@ fn main() -> i32 {
             s.frd.armed =
                 libfoddi::ipc::notify_after(d.notification, frd::TICK, frd::TICK_MS).is_ok();
         }
+        // The Wi-Fi page follows the networks as they come and go.
+        if s.page == Page::Wifi && !wifi_followed {
+            wifi_followed = true;
+            dirty |= s.wifi_tick(&d);
+        }
         if dirty {
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.syncing {
             s.sync_now();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
+        }
+        if s.accounts.working.is_some() {
+            s.accounts_work();
+            redraw(s, &mut win, &d);
         }
         if s.backup.signing_in {
             s.backup_sign_in();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if let Some(w) = s.backup.sign_in.as_mut()
             && s.page == Page::Section(NAV_BACKUP)
@@ -3262,25 +3370,25 @@ fn main() -> i32 {
         }
         if s.backup.setting_up {
             s.backup_setup();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.backup.running {
             s.backup_run();
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
         if s.page == Page::Devices {
             // netd keeps sweeping: show what it found since.
             let before = (s.devices.allowed, s.devices.total);
             s.reload_devices();
             if (s.devices.allowed, s.devices.total) != before {
-                redraw(&s, &mut win, &d);
+                redraw(s, &mut win, &d);
             }
         }
         if s.checking {
             // The page says "Checking..." while the service checks.
             s.refresh_updates(true);
             s.checking = false;
-            redraw(&s, &mut win, &d);
+            redraw(s, &mut win, &d);
         }
     }
 }

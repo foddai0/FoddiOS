@@ -55,6 +55,14 @@ impl core::fmt::Display for Mac {
     }
 }
 
+impl Lan {
+    /// The computer is on another network: whoever was found is not here,
+    /// and a sweep under way ends. The user's consent stays.
+    pub fn moved(&mut self) {
+        *self = Lan { consent: self.consent, ..Lan::new() };
+    }
+}
+
 impl Stack {
     /// Reads the user's consent from the disk.
     fn lan_consent(&mut self) -> bool {
@@ -91,7 +99,8 @@ impl Stack {
 
     /// Periodic work of the map: starts sweeps, sends their requests.
     pub fn lan_tick(&mut self, now: u64) {
-        if !self.has_v4_lease() {
+        // Only at home: a Wi-Fi network may be a cafe's.
+        if !self.has_v4_lease() || self.links.on_wifi() {
             return;
         }
         if self.lan.next_sweep_ms == 0 {
@@ -146,7 +155,7 @@ impl Stack {
 
     /// An ARP answer for this computer: `ip` is at `mac`.
     pub fn lan_seen(&mut self, ip: u32, mac: [u8; 6]) {
-        if !self.lan.consent || !foddi_lan::private(ip) {
+        if !self.lan.consent || self.links.on_wifi() || !foddi_lan::private(ip) {
             return;
         }
         let now = libfoddi::syscall::uptime_ms();

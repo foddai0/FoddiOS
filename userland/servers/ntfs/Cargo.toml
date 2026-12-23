@@ -1,0 +1,11 @@
+[package]
+name = "ntfs"
+version = "0.1.0"
+edition = "2024"
+description = "Read-only server of NTFS volumes (ADR-0108)"
+publish = false
+
+[dependencies]
+libfoddi = { path = "../../../libc/libfoddi" }
+foddi-ntfs = { path = "../../../libc/ntfs" }
+foddi-locale = { path = "../../../libc/locale" }

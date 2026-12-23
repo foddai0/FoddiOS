@@ -14,7 +14,7 @@ use core::fmt::Write;
 
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::icon::{self, Icon};
-use foddi_gfx::theme::{BarEdge, Taskbar};
+use foddi_gfx::theme::{BarEdge, Mode, Taskbar};
 use foddi_gfx::ui::{self, State, color};
 use foddi_gfx::{Canvas, Color, Rect, aurora, icons};
 use foddi_keymap::Layout;
@@ -30,15 +30,17 @@ use libfoddi::syscall;
 
 use crate::calendar::{self, Calendar, Part};
 use crate::health_card::HealthCard;
-use crate::lock::{Account, Lock, Taken};
+use crate::input;
+use crate::lock::Lock;
 use crate::notify::{Center, Click};
 use crate::profile;
+use crate::quick::{self, Quick};
 use crate::setup::Name;
 use crate::sound::{self, SoundUi};
 use crate::winmenu::{self, WinApp};
 use crate::{
-    APP_EXIT_SHIFT, POWER_BUTTON, SOUND, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH, TIMER_SOUND,
-    TIMER_UPDATES, TIMER_WALL,
+    APP_EXIT_SHIFT, POWER_BUTTON, SOUND, TIMER_CARET, TIMER_CLOCK, TIMER_DISKS, TIMER_HEALTH,
+    TIMER_QUICK, TIMER_SOUND, TIMER_UPDATES, TIMER_WALL,
 };
 use libfoddi::fs::Mount;
 use libfoddi::health;
@@ -115,6 +117,13 @@ enum Service {
     /// netd with a badge of its own, and the vfs (`service netfiles`: the
     /// weather app's forecasts and saved places).
     NetFiles,
+    /// As `Accounts`, with claude-d without tools and the shell to open
+    /// Calendar before `authd`, each with Mail's badge.
+    Mail,
+    /// As `NetFiles`, plus `authd` with the app's own badge (`service
+    /// accounts`): for apps that sign in to the user's accounts and keep
+    /// their passwords and tokens there (ADR-0096).
+    Accounts,
     /// The vfs, system control, claude-d and a netd badge of its own (the
     /// terminal).
     Terminal,
@@ -199,7 +208,7 @@ impl BarGeom {
             (false, true) => CLOCK_W_SLIM,
             (false, false) => CLOCK_W,
         };
-        let icons = (extras + 2) * (TRAY_W + 4);
+        let icons = (extras + 3) * (TRAY_W + 4);
         let tray = icons + if vertical { 32 } else { LANG_W } + 4 + clock;
         // The screen's size along the bar and across it.
         let (along, across) = if vertical { (h, w) } else { (w, h) };
@@ -254,16 +263,19 @@ impl BarGeom {
         self.item(self.first + k as i32 * (self.button + BUTTON_GAP), self.button, self.button)
     }
 
-    /// The tray buttons: notifications, Claude, the keyboard layout, the
-    /// clock.
-    fn tray(&self) -> [Rect; 4] {
+    /// The tray buttons: the quick panel, notifications, Claude, the
+    /// keyboard layout, the clock. Sound's buttons ([`BarGeom::extra`])
+    /// are between the first two.
+    fn tray(&self) -> [Rect; 5] {
         let cross = self.cfg.thickness() - 8;
         let (claude, lang) = (TRAY_W, if self.vertical() { 32 } else { LANG_W });
         let clock = self.tray_end - self.clock;
         let lang_at = clock - 4 - lang;
         let claude_at = lang_at - 4 - claude;
         let bell_at = claude_at - 4 - claude;
+        let quick_at = bell_at - (self.extras + 1) * (TRAY_W + 4);
         [
+            self.item(quick_at, claude, cross),
             self.item(bell_at, claude, cross),
             self.item(claude_at, claude, cross),
             self.item(lang_at, lang, cross),
@@ -274,7 +286,7 @@ impl BarGeom {
     /// Tray button number `k` before the bell, counted from the bell.
     fn extra(&self, k: i32) -> Rect {
         let step = (k + 1) * (TRAY_W + 4);
-        let bell = self.tray()[0];
+        let bell = self.tray()[1];
         let (dx, dy) = if self.vertical() { (0, -step) } else { (-step, 0) };
         Rect::new(bell.x + dx, bell.y + dy, bell.w, bell.h)
     }
@@ -322,6 +334,8 @@ enum Target {
     Start,
     /// An app button on the taskbar.
     App(usize),
+    /// The sliders among the system icons: opens the quick panel.
+    TrayQuick,
     /// The bell among the system icons: opens the notification list.
     TrayBell,
     /// The speaker among the system icons: opens the volume flyout.
@@ -329,13 +343,15 @@ enum Target {
     /// The microphone among the system icons, there while a program
     /// records: opens Settings > Sound.
     TrayMicrophone,
-    /// The Claude icon among the system icons.
+    /// The Claude icon among the system icons: opens its panel.
     TrayClaude,
     /// The keyboard layout among the system icons (a click switches it).
     TrayLayout,
     /// The time and date (a click opens the calendar).
     TrayClock,
     MenuItem(usize),
+    /// The padlock at the top of the Start menu.
+    Lock,
     /// The power buttons at the bottom of the Start menu.
     Restart,
     ShutDown,
@@ -386,12 +402,10 @@ pub struct Desktop<'a> {
     /// wallpaper stays still, since every frame of it would cross the
     /// network (or be drawn for nobody).
     away: bool,
-    /// The lock screen over the running desktop: put there when a remote
-    /// session ends, so the desktop is not left open for whoever comes
-    /// next, at the machine or from another computer.
-    lock: Option<Lock<'a>>,
     /// The account of the remote session that has the desktop now.
-    session: Option<Account>,
+    session: Option<libfoddi::remote::Name>,
+    /// The account whose remote session ended and locked the screens.
+    left_by: Option<libfoddi::remote::Name>,
     bar: Surface,
     menu: Surface,
     menu_open: bool,
@@ -417,6 +431,22 @@ pub struct Desktop<'a> {
     disk: Option<Mount>,
     /// The calendar flyout above the clock, if it could be made.
     calendar: Option<Calendar>,
+    /// The quick panel, if it could be made.
+    quick: Option<Quick>,
+    /// The display client of the assistant's panel, while it runs.
+    chat: Option<u64>,
+    /// Set while the assistant's panel is being started: the rectangle it
+    /// grows from and the character that opened it.
+    chat_from: Option<((i32, i32, i32, i32), u32)>,
+    /// netd for the quick panel's network tile (a badge of the shell's
+    /// own), connected when the panel first opens.
+    net: Option<libfoddi::net::Net>,
+    /// A panel opened next to the button clicked: no tooltip until
+    /// the pointer moves to something else.
+    no_tip: bool,
+    /// The computer had an address when the quick panel opened; `None`
+    /// when netd did not say.
+    online: Option<bool>,
     /// The volume and the microphone, with a sound card.
     sound: Option<SoundUi>,
     /// The page the next start of Settings opens on (start argument 0,
@@ -425,6 +455,14 @@ pub struct Desktop<'a> {
     /// The Windows programs of the Start menu (`winmenu`).
     win: [Option<WinApp>; winmenu::MAX],
     win_count: usize,
+    /// The lock screen, while the screens are locked.
+    lock: Option<Lock<'a>>,
+    /// The sizes of the screens when their arrangement was last put back.
+    screen_sizes: [(i32, i32); MAX_OUTPUTS],
+    /// The user asked to lock (done once the event is handled).
+    lock_wanted: bool,
+    /// The capability to `authd` that Settings gets.
+    auth_settings: Option<Handle>,
 }
 
 impl<'a> Desktop<'a> {
@@ -435,11 +473,8 @@ impl<'a> Desktop<'a> {
         name: &Name,
         mut disk: Option<Mount>,
     ) -> Result<Desktop<'a>, i64> {
-        let layout = crate::profile::load_layout(&mut disk);
-        match d.set_keyboard_layout(layout) {
-            Ok(()) => println!("shell: keyboard layout {}", layout.code()),
-            Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
-        }
+        // Set by `main` or by the setup.
+        let layout = d.keyboard_layout().unwrap_or_default();
         let outputs = d.outputs();
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
@@ -475,8 +510,8 @@ impl<'a> Desktop<'a> {
             geom,
             motion: WallClock::new(),
             away: outputs.iter().flatten().any(|o| o.away),
-            lock: None,
             session: None,
+            left_by: None,
             bar,
             menu,
             menu_open: false,
@@ -493,15 +528,35 @@ impl<'a> Desktop<'a> {
             layout,
             disk,
             calendar: None,
+            quick: None,
+            chat: None,
+            chat_from: None,
+            net: None,
+            online: None,
+            no_tip: false,
             sound,
             settings_page: 0,
             win,
             win_count,
+            lock: None,
+            screen_sizes: libfoddi::screens::sizes(&outputs),
+            lock_wanted: false,
+            auth_settings: ipc::cap_mint(
+                crate::AUTHD,
+                rights::SEND | rights::GRANT,
+                libfoddi::auth::BADGE_SETTINGS,
+            )
+            .ok(),
         };
         let (cw, ch) = calendar::size();
         let (cx, cy) = geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
         desk.calendar = Calendar::new(d, p.x + cx, p.y + cy)
             .map_err(|e| println!("shell: no calendar: error {e}"))
+            .ok();
+        let (qw, qh) = quick::size(desk.sound.is_some());
+        let (qx, qy) = geom.flyout(w, h, qw, qh, quick::MARGIN, true);
+        desk.quick = Quick::new(d, p.x + qx, p.y + qy, desk.sound.is_some())
+            .map_err(|e| println!("shell: no quick panel: error {e}"))
             .ok();
         desk.place_sound(d);
         desk.place_walls(d, &outputs);
@@ -521,6 +576,9 @@ impl<'a> Desktop<'a> {
                 .map_err(|e| println!("shell: no notification centre: error {e}"))
                 .ok();
         desk.check_notices(d, TIMER_DISKS | TIMER_UPDATES);
+        if let Some(n) = &mut desk.notices {
+            n.check_reminders(&mut desk.disk, d, desk.fonts, desk.lang);
+        }
         desk.health =
             HealthCard::new(d, crate::HEALTH, (p.x, p.y), w, h, geom.card_space(), TIMER_HEALTH)
                 .map_err(|e| println!("shell: no health card: error {e}"))
@@ -608,6 +666,11 @@ impl<'a> Desktop<'a> {
             let (cx, cy) = self.geom.flyout(w, h, cw, ch, (cw - calendar::PANEL_W) / 2, true);
             let _ = d.move_to(&cal.surface, ox + cx, oy + cy);
         }
+        if let Some(q) = &self.quick {
+            let (qw, qh) = quick::size(self.sound.is_some());
+            let (qx, qy) = self.geom.flyout(w, h, qw, qh, quick::MARGIN, true);
+            let _ = d.move_to(&q.surface, ox + qx, oy + qy);
+        }
         self.place_sound(d);
         let space = self.geom.card_space();
         if let Some(n) = &self.notices {
@@ -643,6 +706,7 @@ impl<'a> Desktop<'a> {
         if now.taskbar != before.taskbar {
             self.set_menu(d, false);
             self.set_calendar(d, false);
+            self.set_quick(d, false);
             self.set_volume_open(d, false);
             self.place_bar(d);
             self.log_bar();
@@ -658,6 +722,7 @@ impl<'a> Desktop<'a> {
         if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
             cal.draw(d, self.fonts, self.lang);
         }
+        self.draw_quick(d);
         if let Some(n) = self.notices.as_mut() {
             n.restyle(d, self.fonts, self.lang);
         }
@@ -668,59 +733,67 @@ impl<'a> Desktop<'a> {
     }
 
     /// The account connected by remote desktop now, as remoted reports it.
-    fn remote_account(&mut self) -> Option<Account> {
+    fn remote_account(&mut self) -> Option<libfoddi::remote::Name> {
         let status = self.disk.as_mut().and_then(libfoddi::remote::Status::read)?;
         status.client.map(|c| c.account)
     }
 
     /// A remote session began or ended (the screens change at both
     /// moments, and remoted has written who is connected before). When
-    /// one ends the desktop locks. When the same account comes back it is
-    /// let in again, since it has just given its password; another
-    /// account finds the lock screen, which says whose session it was.
+    /// one ends, or another account takes the desktop over, the screens
+    /// lock (ADR-0096): whoever comes next signs in at the lock screen,
+    /// with the password when there is one. Only the account whose
+    /// session ended is let in again without it: it had the desktop open
+    /// and has just signed in to the remote desktop server again.
     fn session_changed(&mut self, d: &mut Display) {
         let now = self.remote_account();
-        if let Some(lock) = &mut self.lock {
-            lock.place(d);
-        }
         if now == self.session {
             return;
         }
         let before = core::mem::replace(&mut self.session, now);
-        match (before, now) {
-            // An account that found the desktop locked and left it so has
-            // not seen it: the lock keeps the name of who has.
-            (Some(_), None) if self.lock.is_some() => {}
-            (Some(who), None) => {
-                self.set_menu(d, false);
-                self.lock = Lock::open(d, self.fonts, self.lang, self.name, Some(who));
-                // No account names in these lines: the journal may go to
-                // a diagnosis (ADR-0042).
-                if self.lock.is_some() {
-                    println!("shell: locked when a remote session ended");
-                } else {
-                    println!("shell: cannot lock the desktop after a remote session");
-                }
+        // No account names in these lines: the journal may go to a
+        // diagnosis (ADR-0042).
+        if let Some(who) = now
+            && self.lock.is_some()
+        {
+            if self.left_by == Some(who) {
+                self.unlock(d);
+                println!("shell: desktop unlocked for the account that left it");
+            } else {
+                println!("shell: the desktop stays locked for another account");
             }
-            (_, Some(who)) => {
-                let Some(left) = self.lock.as_ref().and_then(|l| l.left_by().copied()) else {
-                    return;
-                };
-                if left == who {
-                    if let Some(lock) = self.lock.take() {
-                        lock.close(d);
-                    }
-                    println!("shell: desktop unlocked for the account that left it");
-                } else {
-                    println!("shell: the desktop stays locked for another account");
-                }
+            return;
+        }
+        // A lock that was there already (the padlock, no input for a
+        // while) stays as it is, and opens for nobody by itself.
+        if let Some(who) = before
+            && self.lock.is_none()
+        {
+            self.lock(d);
+            if self.lock.is_some() {
+                self.left_by = Some(who);
+                println!("shell: locked when a remote session ended");
             }
-            (None, None) => {}
+        }
+    }
+
+    /// Takes the lock screen away.
+    fn unlock(&mut self, d: &mut Display) {
+        self.left_by = None;
+        if let Some(lock) = self.lock.take() {
+            self.motion = lock.close(d);
+            self.motion.arm(d, aurora::FRAME_MS);
+            self.draw_bar(d);
         }
     }
 
     /// Screens were added or rearranged: follow the main one.
     fn outputs_changed(&mut self, d: &mut Display) {
+        // Other screens than before: they may have a saved arrangement.
+        let sizes = libfoddi::screens::sizes(&d.outputs());
+        if core::mem::replace(&mut self.screen_sizes, sizes) != sizes {
+            profile::restore_screens(&mut self.disk, d);
+        }
         let outputs = d.outputs();
         let Some(p) = outputs.iter().flatten().find(|o| o.primary).copied() else { return };
         let away = outputs.iter().flatten().any(|o| o.away);
@@ -786,18 +859,22 @@ impl<'a> Desktop<'a> {
     }
 
     fn clock_rect(&self) -> Rect {
-        self.geom.tray()[3]
+        self.geom.tray()[4]
     }
 
     fn lang_rect(&self) -> Rect {
-        self.geom.tray()[2]
+        self.geom.tray()[3]
     }
 
     fn claude_rect(&self) -> Rect {
-        self.geom.tray()[1]
+        self.geom.tray()[2]
     }
 
     fn bell_rect(&self) -> Rect {
+        self.geom.tray()[1]
+    }
+
+    fn quick_rect(&self) -> Rect {
         self.geom.tray()[0]
     }
 
@@ -849,6 +926,9 @@ impl<'a> Desktop<'a> {
         let open: [bool; PINNED] = core::array::from_fn(|i| self.windows_of(i).next().is_some());
         let front: [bool; PINNED] =
             core::array::from_fn(|i| self.windows_of(i).any(|t| t.focused && t.visible));
+        let quick = self.quick_rect();
+        let quick_open = self.quick.as_ref().is_some_and(|q| q.open);
+        let quick_state = if quick_open { State::Hover } else { self.state(Target::TrayQuick) };
         let bell = self.bell_rect();
         let bell_state = self.state(Target::TrayBell);
         let (unread, list_open) =
@@ -869,10 +949,11 @@ impl<'a> Desktop<'a> {
         let microphone = self.microphone_rect().map(|r| (r, self.state(Target::TrayMicrophone)));
         let mut tip_text = [0u8; 160];
         let sound = self.sound.as_ref();
-        let tip = match self.hover {
+        let tip = match self.hover.filter(|_| !self.no_tip) {
             // Not over the open menu, which the tip would poke out of.
             Some(Target::Start) if !menu_open => Some((start, tr(lang, "taskbar.start"))),
             Some(Target::App(i)) if i < PINNED => Some((buttons[i], tr(lang, APPS[i].title))),
+            Some(Target::TrayQuick) => Some((quick, tr(lang, "quick.title"))),
             Some(Target::TrayBell) => Some((bell, tr(lang, "notice.title"))),
             Some(Target::TrayVolume) => volume
                 .filter(|v| v.3)
@@ -983,10 +1064,13 @@ impl<'a> Desktop<'a> {
             }
         }
 
-        // System icons: the microphone while a program records, the
-        // volume, notifications (a dot while some are unseen), Claude and
-        // the language, then the time and date.
+        // System icons: the quick panel, the microphone while a program
+        // records, the volume, notifications (a dot while some are unseen),
+        // Claude and the language, then the time and date.
         let s = 18;
+        hover_pill(&mut c, quick, quick_state, tray_round);
+        let (qx, qy) = (quick.x + (quick.w - s) / 2, quick.y + (quick.h - s) / 2);
+        icon::draw(&mut c, icons::SLIDERS_HORIZONTAL, qx, qy, s, color::foreground());
         if let Some((r, state)) = microphone {
             // Filled, so it stands out from the other icons.
             hover_pill(&mut c, r, state, tray_round);
@@ -1188,6 +1272,11 @@ impl<'a> Desktop<'a> {
         [Rect::new(m + 8, y, w, 36), Rect::new(m + 8 + w + 8, y, w, 36)]
     }
 
+    /// The padlock at the right of the user's name.
+    fn lock_rect(&self) -> Rect {
+        Rect::new(MENU_MARGIN + MENU_W - 16 - 36, MENU_MARGIN + 18, 36, 36)
+    }
+
     fn draw_menu(&mut self, d: &Display) {
         let f = self.fonts;
         let m = MENU_MARGIN;
@@ -1202,6 +1291,7 @@ impl<'a> Desktop<'a> {
         let (query, query_len) = (self.query, self.query_len);
         let power = self.power_rects();
         let power_states = [self.state(Target::Restart), self.state(Target::ShutDown)];
+        let (padlock, padlock_state) = (self.lock_rect(), self.state(Target::Lock));
         let name = self.name;
         let lang = self.lang;
         let mut c = Canvas::new_argb(self.menu.pixels(), w, h, w as usize);
@@ -1233,6 +1323,10 @@ impl<'a> Desktop<'a> {
             let text = foddi_locale::tr_fmt(lang, "menu.search", q, &mut buf);
             f.regular14.draw(&mut c, m + 68, m + 52, text, color::primary());
         }
+        if matches!(padlock_state, State::Hover | State::Pressed) {
+            c.fill_round_rect(padlock, 6, color::nav_hover());
+        }
+        icon::draw(&mut c, icons::LOCK, padlock.x + 9, padlock.y + 9, 18, color::foreground());
         c.fill_rect(Rect::new(m + 12, m + 68, MENU_W - 24, 1), color::separator());
         let mut shown = 0;
         for (row, i) in visible.iter().enumerate().filter_map(|(r, i)| Some((r, (*i)?))) {
@@ -1304,6 +1398,7 @@ impl<'a> Desktop<'a> {
             Some(
                 Target::Start
                 | Target::App(_)
+                | Target::TrayQuick
                 | Target::TrayBell
                 | Target::TrayVolume
                 | Target::TrayMicrophone
@@ -1311,7 +1406,9 @@ impl<'a> Desktop<'a> {
                 | Target::TrayLayout
                 | Target::TrayClock,
             ) => self.draw_bar(d),
-            Some(Target::MenuItem(_) | Target::Restart | Target::ShutDown) => self.draw_menu(d),
+            Some(Target::MenuItem(_) | Target::Lock | Target::Restart | Target::ShutDown) => {
+                self.draw_menu(d)
+            }
             None => {}
         }
     }
@@ -1380,9 +1477,12 @@ impl<'a> Desktop<'a> {
             if click.is_some() {
                 self.draw_bar(d);
             }
-            if let Some(Click::OpenSettings | Click::OpenHistory) = click
-                && let Some(i) = APPS.iter().position(|a| a.program == "settings")
-            {
+            let app = match click {
+                Some(Click::OpenSettings | Click::OpenHistory) => "settings",
+                Some(Click::OpenCalendar) => "calendar",
+                _ => return true,
+            };
+            if let Some(i) = APPS.iter().position(|a| a.program == app) {
                 self.set_menu(d, false);
                 if let Some(Click::OpenHistory) = click {
                     self.settings_page = SETTINGS_PAGE_HISTORY;
@@ -1455,6 +1555,186 @@ impl<'a> Desktop<'a> {
         true
     }
 
+    // ---- quick panel and assistant ----------------------------------------
+
+    fn set_quick(&mut self, d: &Display, open: bool) {
+        if self.quick.as_ref().is_none_or(|q| q.open == open) {
+            return;
+        }
+        if open {
+            self.check_online();
+            let look = self.quick_look();
+            println!("shell: quick panel open, {look:?}");
+            if let Some(q) = self.quick.as_mut() {
+                q.set_look(look);
+            }
+        }
+        let from_top = self.geom.cfg.edge == BarEdge::Top;
+        if let Some(q) = self.quick.as_mut() {
+            q.set_open(d, self.fonts, self.lang, self.name.as_str(), open, from_top);
+        }
+        self.draw_bar(d);
+    }
+
+    fn draw_quick(&mut self, d: &Display) {
+        let look = self.quick_look();
+        if let Some(q) = self.quick.as_mut().filter(|q| q.open) {
+            q.set_look(look);
+            q.draw(d, self.fonts, self.lang, self.name.as_str());
+        }
+    }
+
+    /// Asks netd whether the computer is on a network.
+    fn check_online(&mut self) {
+        if self.net.is_none() {
+            self.net_badge += 1;
+            let look = libfoddi::net::BADGE_LOOK | self.net_badge;
+            self.net = ipc::cap_mint(crate::NET, rights::SEND, look)
+                .and_then(|h| libfoddi::net::Net::connect(h, NET_BUF))
+                .map_err(|e| println!("shell: no network state: error {e}"))
+                .ok();
+        }
+        self.online = self.net.as_mut().and_then(|n| n.status().ok()).map(|s| {
+            let v6 = s.ipv6.iter().flatten().next().is_some();
+            s.ipv4.is_some() || v6
+        });
+    }
+
+    fn quick_look(&self) -> quick::Look {
+        let now = foddi_gfx::theme::get();
+        quick::Look {
+            online: self.online,
+            volume: self.sound.as_ref().map(|s| s.now),
+            quiet: self.notices.as_ref().is_some_and(|n| n.quiet()),
+            dark: now.mode == Mode::Dark,
+            motion: now.motion,
+        }
+    }
+
+    /// Input on the quick panel. Returns true when it was for it.
+    fn quick_event(&mut self, d: &Display, e: &Event) -> bool {
+        let Some(q) = self.quick.as_mut() else { return false };
+        if e.surface != q.surface.id {
+            return false;
+        }
+        if e.is(EventKind::Dismissed) {
+            q.dismissed();
+            self.draw_bar(d);
+            return true;
+        }
+        if e.is(EventKind::Key) {
+            // Typing asks the assistant; Escape closes.
+            if e.code == key::ESCAPE {
+                self.set_quick(d, false);
+            } else if let Some(ch) = typed(e.code) {
+                self.open_chat(d, ch);
+            }
+            return true;
+        }
+        let part = q.part_at(e.x, e.y);
+        if let Some(s) = self.sound.as_mut() {
+            // audiod signals the change, which draws the panel again.
+            if e.is(EventKind::Scroll) {
+                s.wheel(e.code as i32);
+                return true;
+            }
+            if q.dragging && (e.is(EventKind::MouseMove) || e.is(EventKind::ButtonUp)) {
+                s.set_volume(q.volume_at(e.x));
+                if e.is(EventKind::ButtonUp) {
+                    println!("shell: volume {}", q.volume_at(e.x));
+                    q.dragging = false;
+                }
+                return true;
+            }
+            if part == Some(quick::Part::Volume) && e.is(EventKind::ButtonDown) && e.code == 0 {
+                q.dragging = true;
+                s.set_volume(q.volume_at(e.x));
+                return true;
+            }
+        }
+        if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
+            let part = if e.is(EventKind::Leave) { None } else { part };
+            if !q.hover(part) {
+                return true;
+            }
+        } else if e.is(EventKind::ButtonDown) && e.code == 0 {
+            q.press(part);
+        } else if e.is(EventKind::ButtonUp) && e.code == 0 {
+            if let Some(p) = q.release(part) {
+                self.quick_click(d, p);
+            }
+        } else {
+            return true;
+        }
+        self.draw_quick(d);
+        true
+    }
+
+    fn quick_click(&mut self, d: &Display, p: quick::Part) {
+        println!("shell: quick panel {p:?}");
+        let mut look = foddi_gfx::theme::get();
+        match p {
+            quick::Part::Quiet => {
+                if let Some(n) = self.notices.as_mut() {
+                    n.set_quiet(d, !n.quiet());
+                }
+            }
+            quick::Part::Dark => {
+                look.mode = if look.mode == Mode::Dark { Mode::Light } else { Mode::Dark };
+            }
+            quick::Part::Motion => look.motion = !look.motion,
+            quick::Part::Mute => {
+                if let Some(s) = self.sound.as_mut() {
+                    s.set_muted(!s.now.muted);
+                }
+            }
+            quick::Part::Volume => {}
+            quick::Part::Network | quick::Part::Settings => {
+                self.set_quick(d, false);
+                if let Some(i) = APPS.iter().position(|a| a.program == "settings") {
+                    self.open_app(d, i);
+                }
+            }
+            quick::Part::ShutDown => {
+                self.set_quick(d, false);
+                self.shut_down(d);
+            }
+            quick::Part::Ask => self.open_chat(d, 0),
+        }
+        // The new appearance comes back as an event, which redraws and
+        // saves it.
+        if look != foddi_gfx::theme::get()
+            && let Err(e) = d.set_appearance(look.code())
+        {
+            println!("shell: cannot set the appearance: error {e}");
+        }
+    }
+
+    /// Shows the assistant's panel (ADR-0095), growing from where the
+    /// quick panel is; `ch` is the character that opened it, or 0. The
+    /// quick panel stays until the other one is there.
+    fn open_chat(&mut self, d: &Display, ch: u32) {
+        let (qw, qh) = quick::size(self.sound.is_some());
+        let m = quick::MARGIN;
+        let (x, y) = self.geom.flyout(self.width, self.height, qw, qh, m, true);
+        let from = (self.origin.0 + x + m, self.origin.1 + y + m, qw - 2 * m, qh - 2 * m);
+        if let Some(q) = self.quick.as_mut().filter(|q| q.open)
+            && core::mem::replace(&mut q.handing_over, true)
+        {
+            return;
+        }
+        if let Some(client) = self.chat {
+            if let Err(e) = d.summon(client, from, ch) {
+                println!("shell: cannot show the assistant's panel: error {e}");
+            }
+            return;
+        }
+        println!("shell: opening the assistant's panel");
+        self.chat_from = Some((from, ch));
+        self.start_app(d, CLAUDE_APP);
+        self.chat_from = None;
+    }
+
     // ---- sound ------------------------------------------------------------
 
     fn set_volume_open(&mut self, d: &Display, open: bool) {
@@ -1479,6 +1759,9 @@ impl<'a> Desktop<'a> {
             }
         } else if changed {
             self.draw_bar(d);
+        }
+        if changed {
+            self.draw_quick(d);
         }
     }
 
@@ -1583,6 +1866,11 @@ impl<'a> Desktop<'a> {
         println!("shell: taskbar {} {style}, buttons at {x},{y}", g.cfg.edge.id());
     }
 
+    /// Opens the Claude app, for a user who asked for it in the setup.
+    pub fn open_claude(&mut self, d: &Display) {
+        self.start_app(d, CLAUDE_APP);
+    }
+
     pub fn start_app(&mut self, d: &Display, index: usize) {
         self.start_app_for(d, index, None);
     }
@@ -1607,12 +1895,22 @@ impl<'a> Desktop<'a> {
         if app.program == "settings" {
             args[0] |= core::mem::take(&mut self.settings_page) << 24;
         }
+        let panel = self.chat_from.take();
+        if let Some(((x, y, w, h), ch)) = panel {
+            // Bit 40: the assistant's panel, with where it grows from and
+            // the character typed in place of the name.
+            args[0] |= 1 << 40;
+            args[1] = libfoddi::display::pack(x, y);
+            args[2] = libfoddi::display::pack(w, h);
+            args[3] = ch as u64;
+        }
         let mut net_cap = None;
         let mut storage_cap = None;
         let mut audio_cap = None;
         let net_grants;
         let monitor_grants;
         let net_files_grants;
+        let accounts_grants;
         let terminal_grants;
         let terminal_plain;
         let settings_grants;
@@ -1672,7 +1970,15 @@ impl<'a> Desktop<'a> {
                             // Handle 12: Apps runs and uninstalls Windows
                             // programs through the shell (ADR-0082).
                             Grant::only(crate::SHELL_APPS, rights::SEND),
-                            // Handle 13: audiod, to change the volume and
+                            // Handle 13: Accounts sets the password.
+                            Grant::only(
+                                self.auth_settings.unwrap_or(crate::SHELL_APPS),
+                                rights::SEND,
+                            ),
+                            // Handle 14: wifid (ADR-0097).
+                            Grant::only(crate::WIFI, rights::SEND),
+                            // Handle 15, last because it may be missing: audiod,
+                            // to change the volume and
                             // the microphone permissions (ADR-0090).
                             Grant::only(audio_cap.unwrap_or(crate::SHELL_APPS), rights::SEND),
                         ];
@@ -1741,6 +2047,39 @@ impl<'a> Desktop<'a> {
                     }
                 }
             }
+            Service::Accounts | Service::Mail => {
+                self.net_badge += 1;
+                let all = rights::SEND | rights::GRANT;
+                let auth = ipc::cap_mint(crate::AUTHD, all, libfoddi::auth::app_badge(app.program));
+                match (ipc::cap_mint(crate::NET, all, self.net_badge), auth) {
+                    (Ok(h), Ok(a)) => {
+                        net_cap = Some(h);
+                        storage_cap = Some(a);
+                        // `authd` last.
+                        let authd = Grant::only(a, rights::SEND);
+                        let mail = matches!(app.service, Service::Mail);
+                        accounts_grants = [
+                            Grant::all(cap),
+                            Grant::all(h),
+                            Grant::only(crate::VFS, rights::SEND),
+                            if mail {
+                                Grant::only(crate::CLAUDE_MAIL, rights::SEND)
+                            } else {
+                                authd
+                            },
+                            Grant::only(crate::SHELL_MAIL, rights::SEND),
+                            authd,
+                        ];
+                        &accounts_grants[..if mail { 6 } else { 4 }]
+                    }
+                    (h, a) => {
+                        println!("shell: not every capability for {}", app.program);
+                        net_cap = h.ok();
+                        storage_cap = a.ok();
+                        &[Grant::all(cap)][..]
+                    }
+                }
+            }
             Service::Terminal => {
                 self.net_badge += 1;
                 match ipc::cap_mint(crate::NET, rights::SEND | rights::GRANT, self.net_badge) {
@@ -1791,6 +2130,9 @@ impl<'a> Desktop<'a> {
                 let _ = process::watch(p, d.notification, 1 << (APP_EXIT_SHIFT + slot as u32));
                 println!("shell: started {} (pid {})", app.program, process::pid(p));
                 self.running[slot] = Some(Running { process: p, client, app: index, shown: None });
+                if panel.is_some() {
+                    self.chat = Some(client);
+                }
             }
             Err(e) => {
                 println!("shell: cannot start {}: error {e}", app.program);
@@ -1907,6 +2249,12 @@ impl<'a> Desktop<'a> {
 
     fn app_exited(&mut self, d: &Display, slot: usize) {
         let Some(r) = self.running[slot].take() else { return };
+        if self.chat == Some(r.client) {
+            self.chat = None;
+            if let Some(q) = self.quick.as_mut() {
+                q.handing_over = false;
+            }
+        }
         let code = process::exit_code(r.process).unwrap_or(0);
         let _ = ipc::cap_close(r.process);
         let _ = d.client_gone(r.client);
@@ -1931,6 +2279,8 @@ impl<'a> Desktop<'a> {
         let _ = d.show(&self.menu, open);
         if open {
             println!("shell: start menu open");
+        } else {
+            println!("shell: start menu closed");
         }
         self.draw_bar(d);
     }
@@ -1939,6 +2289,8 @@ impl<'a> Desktop<'a> {
         if e.surface == self.bar.id {
             if self.start_rect().contains(e.x, e.y) {
                 Some(Target::Start)
+            } else if self.quick_rect().contains(e.x, e.y) {
+                Some(Target::TrayQuick)
             } else if self.volume_rect().is_some_and(|r| r.contains(e.x, e.y)) {
                 Some(Target::TrayVolume)
             } else if self.microphone_rect().is_some_and(|r| r.contains(e.x, e.y)) {
@@ -1960,6 +2312,8 @@ impl<'a> Desktop<'a> {
                 Some(Target::Restart)
             } else if power[1].contains(e.x, e.y) {
                 Some(Target::ShutDown)
+            } else if self.lock_rect().contains(e.x, e.y) {
+                Some(Target::Lock)
             } else {
                 self.menu_rows().iter().position(|r| r.contains(e.x, e.y)).map(Target::MenuItem)
             }
@@ -2061,8 +2415,16 @@ impl<'a> Desktop<'a> {
                     self.notices.as_ref().is_some_and(|n| !n.list_open() && !n.just_dismissed());
                 self.set_notice_list(d, open);
             }
+            Target::TrayQuick => {
+                self.set_menu(d, false);
+                let open = self.quick.as_ref().is_some_and(|q| !q.open && !q.just_dismissed());
+                self.set_volume_open(d, false);
+                self.no_tip = open;
+                self.set_quick(d, open);
+            }
             Target::TrayVolume => {
                 self.set_menu(d, false);
+                self.set_quick(d, false);
                 self.set_calendar(d, false);
                 let open = self.sound.as_ref().is_some_and(|s| !s.open && !s.just_dismissed());
                 self.set_volume_open(d, open);
@@ -2073,7 +2435,9 @@ impl<'a> Desktop<'a> {
             }
             Target::TrayClaude => {
                 self.set_menu(d, false);
-                self.open_app(d, CLAUDE_APP);
+                self.open_chat(d, 0);
+                self.no_tip = true;
+                self.draw_bar(d);
             }
             Target::TrayLayout => {
                 self.set_menu(d, false);
@@ -2094,6 +2458,7 @@ impl<'a> Desktop<'a> {
                     self.open_entry(d, i);
                 }
             }
+            Target::Lock => self.lock_wanted = true,
             Target::Restart => {
                 self.set_menu(d, false);
                 self.save_sound();
@@ -2123,27 +2488,16 @@ impl<'a> Desktop<'a> {
 
     fn event(&mut self, d: &mut Display, e: Event) {
         if e.is(EventKind::WindowsChanged) {
+            // The assistant's panel took the focus: it covers the quick
+            // panel, which can go.
+            if self.quick.as_ref().is_some_and(|q| q.handing_over) {
+                self.set_quick(d, false);
+            }
             return self.refresh_tasks(d);
         }
         if e.is(EventKind::OutputsChanged) {
             self.outputs_changed(d);
             return self.session_changed(d);
-        }
-        if let Some(lock) = &mut self.lock {
-            match lock.handle(d, &e) {
-                Taken::SignedIn => {
-                    if let Some(lock) = self.lock.take() {
-                        lock.close(d);
-                    }
-                    println!("shell: desktop unlocked");
-                    return;
-                }
-                Taken::Yes => return,
-                // While it is locked the desktop takes no key and no click:
-                // not the shortcuts either, which come whatever is in front.
-                Taken::No if !e.is(EventKind::AppearanceChanged) => return,
-                Taken::No => {}
-            }
         }
         if e.is(EventKind::AppearanceChanged) {
             return self.restyle(d, e.code);
@@ -2165,8 +2519,12 @@ impl<'a> Desktop<'a> {
             return self.open_app(d, CLAUDE_APP);
         }
         if e.is(EventKind::Dismissed) && e.surface == self.menu.id {
+            println!("shell: start menu closed by a click outside it");
             self.menu_open = false;
             self.draw_bar(d);
+            return;
+        }
+        if self.quick_event(d, &e) {
             return;
         }
         if self.calendar_event(d, &e) {
@@ -2191,6 +2549,7 @@ impl<'a> Desktop<'a> {
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
             let target = if e.is(EventKind::Leave) { None } else { target };
             if target != self.hover {
+                self.no_tip = false;
                 let old = core::mem::replace(&mut self.hover, target);
                 self.redraw_target(d, old);
                 let on_bar = |t: Option<Target>| {
@@ -2199,6 +2558,7 @@ impl<'a> Desktop<'a> {
                         Some(
                             Target::Start
                                 | Target::App(_)
+                                | Target::TrayQuick
                                 | Target::TrayBell
                                 | Target::TrayVolume
                                 | Target::TrayMicrophone
@@ -2215,6 +2575,8 @@ impl<'a> Desktop<'a> {
         } else if e.is(EventKind::ButtonDown) && e.code == 0 {
             if let Some(t) = target {
                 println!("shell: click at {},{} on {:?}", e.x, e.y, t);
+            } else if e.surface == self.menu.id {
+                println!("shell: click at {},{} in the start menu, on nothing", e.x, e.y);
             }
             self.pressed = target;
             self.redraw_target(d, target);
@@ -2267,7 +2629,23 @@ impl<'a> Desktop<'a> {
                 let _ = ipc::cap_close(path);
                 result
             }
+            SHELL_OPEN_APP if badge == BADGE_MAIL => {
+                let mut name = [0u8; 32];
+                let n = unpack(&msg.data[0..2], &mut name);
+                match APPS.iter().position(|a| a.program == "calendar") {
+                    Some(i) if &name[..n] == b"calendar" => {
+                        println!("shell: Mail opens Calendar");
+                        self.set_menu(d, false);
+                        self.open_app(d, i);
+                        Ok(())
+                    }
+                    _ => Err(syscall::EPERM),
+                }
+            }
             _ if badge != 0 => Err(syscall::EPERM),
+            // Claude opens nothing and sees no window titles while the
+            // user is away.
+            _ if self.lock.is_some() => Err(syscall::EACCES),
             SHELL_OPEN_APP => {
                 let mut name = [0u8; 32];
                 let n = unpack(&msg.data[0..2], &mut name);
@@ -2304,6 +2682,72 @@ impl<'a> Desktop<'a> {
         reply
     }
 
+    // ---- locking ----------------------------------------------------------
+
+    /// Locks the screens (ADR-0096).
+    fn lock(&mut self, d: &mut Display) {
+        self.lock_wanted = false;
+        if self.lock.is_some() {
+            return;
+        }
+        self.set_menu(d, false);
+        self.set_calendar(d, false);
+        self.set_notice_list(d, false);
+        self.set_quick(d, false);
+        let motion = core::mem::replace(&mut self.motion, WallClock::new());
+        self.lock = Lock::new(d, self.fonts, self.lang, self.name, motion);
+        if self.lock.is_none() {
+            println!("shell: cannot make the lock screen");
+            self.motion.arm(d, aurora::FRAME_MS);
+        }
+    }
+
+    /// Locks after the time without input that Settings says, when there
+    /// is a password.
+    fn lock_when_idle(&mut self, d: &mut Display) {
+        let idle = d.idle_ms().unwrap_or(0);
+        if self.lock.is_some() || idle < 60_000 {
+            return;
+        }
+        let after = profile::load_lock_after(&mut self.disk);
+        if after > 0 && idle >= after * 60_000 && input::status().has_password {
+            println!("shell: no input for {} s, locking", idle / 1000);
+            self.lock(d);
+        }
+    }
+
+    /// Handles the waiting display events. While the screens are locked
+    /// only the lock screen's own and the news about windows, screens and
+    /// the theme count.
+    fn events(&mut self, d: &mut Display) {
+        while let Some(e) = d.next_event() {
+            if let Some(lock) = &mut self.lock {
+                if e.is(EventKind::OutputsChanged) {
+                    // Not when the lock is about to go because the account
+                    // that left is back (`session_changed`, below): drawn
+                    // again on its screens it would reach them first.
+                    let back = self.left_by.is_some() && self.remote_account() == self.left_by;
+                    if !back && let Some(lock) = &mut self.lock {
+                        lock.outputs_changed(d);
+                    }
+                } else if lock.event(d, &e) {
+                    self.unlock(d);
+                    continue;
+                }
+                if !(e.is(EventKind::OutputsChanged)
+                    || e.is(EventKind::WindowsChanged)
+                    || e.is(EventKind::AppearanceChanged))
+                {
+                    continue;
+                }
+            }
+            self.event(d, e);
+            if self.lock_wanted {
+                self.lock(d);
+            }
+        }
+    }
+
     pub fn run(&mut self, d: &mut Display) -> i32 {
         let ep = Self::listen(d);
         loop {
@@ -2315,9 +2759,7 @@ impl<'a> Desktop<'a> {
                         let reply = self.request(d, &msg, badge);
                         let _ = ipc::reply(token, &reply);
                         // Its effects (new windows) arrive as display events.
-                        while let Some(e) = d.next_event() {
-                            self.event(d, e);
-                        }
+                        self.events(d);
                         continue;
                     }
                     msg.data[0]
@@ -2327,27 +2769,37 @@ impl<'a> Desktop<'a> {
                     bits
                 }
             };
-            while let Some(e) = d.next_event() {
-                self.event(d, e);
+            self.events(d);
+            if let Some(lock) = &mut self.lock {
+                lock.tick(d, bits & (TIMER_CLOCK | TIMER_WALL | TIMER_CARET));
             }
             if bits & TIMER_CLOCK != 0 {
                 if (syscall::time_now_ms() / 60_000) as i64 != self.shown_minute {
-                    if let Some(lock) = &mut self.lock {
-                        lock.tick(d);
-                    }
                     self.draw_bar(d);
                     if let Some(cal) = self.calendar.as_mut().filter(|c| c.open) {
                         cal.draw(d, self.fonts, self.lang);
                     }
                 }
                 self.arm_clock(d);
-                if let Some(n) = &mut self.notices
-                    && n.check_backup(&mut self.disk, d, self.fonts, self.lang)
-                {
-                    self.draw_bar(d);
+                self.lock_when_idle(d);
+                // While locked reminders wait: the user would not see them.
+                let locked = self.lock.is_some();
+                if let Some(n) = &mut self.notices {
+                    let backup = n.check_backup(&mut self.disk, d, self.fonts, self.lang);
+                    let budget = n.check_budget(&mut self.disk, d, self.fonts, self.lang);
+                    let events =
+                        !locked && n.check_reminders(&mut self.disk, d, self.fonts, self.lang);
+                    if backup || budget || events {
+                        self.draw_bar(d);
+                    }
                 }
             }
-            if bits & TIMER_WALL != 0 {
+            if bits & TIMER_QUICK != 0
+                && let Some(q) = self.quick.as_mut()
+            {
+                q.tick(d, self.fonts, self.lang, self.name.as_str());
+            }
+            if bits & TIMER_WALL != 0 && self.lock.is_none() {
                 self.wall_frame(d);
             }
             if bits & (TIMER_DISKS | TIMER_UPDATES) != 0 {
@@ -2376,6 +2828,14 @@ impl<'a> Desktop<'a> {
         }
     }
 }
+
+/// The character a key code types, if it does.
+fn typed(code: u32) -> Option<u32> {
+    char::from_u32(code).filter(|c| !c.is_control() && code < 0xe000).map(|c| c as u32)
+}
+
+/// Where the buffer shared with netd is mapped.
+const NET_BUF: u64 = 0x1780_0000;
 
 /// Settings' start page for Date & time (start argument 0, bits 24-31).
 const SETTINGS_PAGE_TIME: u64 = 1;

@@ -10,6 +10,7 @@
 
 use core::fmt::Write;
 use foddi_agents::budget::{self, Caps, Verdict};
+use foddi_agents::pricing::{self, Rates};
 use foddi_agents::route::{Agent, Config, PER_TASK, Task};
 use foddi_agents::usage::{Feature, Ledger, Usage};
 
@@ -22,6 +23,8 @@ use libfoddi::syscall::{self, ENODEV, ENOENT};
 use crate::{BODY, ensure_dir};
 
 pub const LEDGER_PATH: &str = "FoddiOS/ai-usage.txt";
+/// Which cap stopped the system's AI work last, and since which day.
+pub const STOP_PATH: &str = "FoddiOS/ai-budget-stop";
 pub const CONFIG_PATH: &str = "FoddiOS/agents.conf";
 
 static mut LEDGER: Ledger = Ledger::new();
@@ -66,6 +69,9 @@ pub fn load(disk: &mut Mount) {
     let scratch = unsafe { &mut *core::ptr::addr_of_mut!(BODY) };
     let n = read_file(disk, CONFIG_PATH, &mut scratch[..4096]);
     *config() = Config::parse(core::str::from_utf8(&scratch[..n]).unwrap_or(""));
+    if config().claude_in_slot_0() {
+        println!("claude-d: agents.conf put another service in Claude's place: Claude is back");
+    }
     let (day, _) = today();
     let n = read_file(disk, LEDGER_PATH, &mut scratch[..]);
     // A file cut in the middle of a line still gives its whole lines.
@@ -147,19 +153,34 @@ pub fn verdict() -> Verdict {
     budget::check(ledger(), day, first, &caps())
 }
 
-/// Like `verdict`, logging why not when the budget is used up.
-pub fn allowed(what: &str) -> bool {
-    match verdict() {
-        Verdict::Allowed => true,
-        Verdict::DailyCap => {
-            println!("claude-d: the AI budget for today is used up: {what} is not sent");
-            false
-        }
-        Verdict::MonthlyCap => {
-            println!("claude-d: the AI budget for this month is used up: {what} is not sent");
-            false
-        }
+/// Like `verdict`, logging why not when the budget is used up, and
+/// leaving word for the shell, which tells the user once (its
+/// notification centre reads [`STOP_PATH`] every minute).
+pub fn allowed(disk: &mut Mount, what: &str) -> bool {
+    let v = verdict();
+    let (day, first) = today();
+    let (word, since) = match v {
+        Verdict::Allowed => return true,
+        Verdict::DailyCap => ("today", day),
+        Verdict::MonthlyCap => ("this month", first),
+    };
+    println!("claude-d: the AI budget for {word} is used up: {what} is not sent");
+    let mut line = [0u8; 48];
+    let mut out = Out::new(&mut line);
+    let kind = if v == Verdict::DailyCap { "daily" } else { "monthly" };
+    let _ = writeln!(out, "stopped={kind} since={since}");
+    let n = out.len;
+    let mut old = [0u8; 48];
+    let len = read_file(disk, STOP_PATH, &mut old);
+    if old[..len] != line[..n] {
+        let _ = ensure_dir(disk).and_then(|()| disk.save(STOP_PATH, &line[..n]));
     }
+    false
+}
+
+/// Whether the weekly security review is on.
+pub fn review_on() -> bool {
+    config().review
 }
 
 /// The agents of a task, in the user's order of preference: the slot of
@@ -172,35 +193,53 @@ pub fn agents_for(task: Task) -> [Option<(usize, Agent)>; PER_TASK] {
     out
 }
 
-/// Whether the user configured an agent besides Claude.
-pub fn has_other_agents() -> bool {
-    config().agents.iter().flatten().any(|a| a.kind != Provider::Anthropic)
-}
-
 /// Records the tokens of one request to Claude and saves the ledger.
 pub fn record(disk: &mut Mount, feature: Feature, model: &str, u: foddi_claude::Usage) {
-    let usage = Usage {
-        input: u.input,
-        cache_write: u.cache_write,
-        cache_read: u.cache_read,
-        output: u.output,
-    };
-    record_for(disk, feature, Provider::Anthropic, model, &usage);
+    let usage = from_claude(u);
+    let (cost, known) = pricing::cost(Provider::Anthropic, model, &usage);
+    save_usage(disk, feature, Provider::Anthropic, model, &usage, cost, known);
 }
 
-/// Records the tokens of one request to a provider and saves the ledger.
-pub fn record_for(
+/// Records the tokens of one request to one of the user's other agents,
+/// at the price the user gave for it if there is one, and saves the
+/// ledger.
+pub fn record_for(disk: &mut Mount, feature: Feature, agent: &Agent, usage: &Usage) {
+    let model = agent.model.as_str();
+    let (cost, known) = match agent.price {
+        Some((input, output)) if agent.kind != Provider::Local => {
+            (pricing::cost_at(&Rates::own(input, output), usage), true)
+        }
+        _ => pricing::cost(agent.kind, model, usage),
+    };
+    save_usage(disk, feature, agent.kind, model, usage, cost, known);
+}
+
+/// Records a request sent to Claude as a batch, at half the price.
+pub fn record_batch(disk: &mut Mount, feature: Feature, model: &str, u: foddi_claude::Usage) {
+    let usage = from_claude(u);
+    let (cost, known) = pricing::cost(Provider::Anthropic, model, &usage);
+    save_usage(disk, feature, Provider::Anthropic, model, &usage, cost.div_ceil(2), known);
+}
+
+fn from_claude(u: foddi_claude::Usage) -> Usage {
+    Usage { input: u.input, cache_write: u.cache_write, cache_read: u.cache_read, output: u.output }
+}
+
+/// Adds a request to the ledger and saves it.
+fn save_usage(
     disk: &mut Mount,
     feature: Feature,
     provider: Provider,
     model: &str,
     usage: &Usage,
+    cost: u64,
+    known: bool,
 ) {
     if usage.total() == 0 {
         return;
     }
     let (day, _) = today();
-    let cost = ledger().record(day, feature, provider, model, usage);
+    ledger().add(day, feature, provider, model, usage, cost, known);
     let mut money = [0u8; 24];
     let mut out = Out::new(&mut money);
     let _ = write_money(&mut out, cost);

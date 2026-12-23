@@ -1,19 +1,26 @@
-//! The first-boot welcome screen: a full-screen step with the language
-//! choice and the user's name, over the moving wallpaper. The panel rises
-//! into place when the screen opens, and a greeting with the user's name
-//! closes it (ADR-0075). With animations off both are skipped.
+//! The first-boot setup (M28, ADR-0096): full-screen steps with one main
+//! action each, over the moving wallpaper. Language, keyboard and name come
+//! first; then, with a disk to keep it on, an optional password and its
+//! recovery code; last, whether to connect Claude now. Nothing needs the
+//! network or an account. The panel rises into place when the screen
+//! opens, and a greeting with the user's name closes it (ADR-0075). With
+//! animations off both are skipped.
 
 use foddi_gfx::anim::{self, Ease, Timeline};
 use foddi_gfx::fonts::Fonts;
 use foddi_gfx::ui::{self, ButtonKind, State, color, size};
 use foddi_gfx::{Canvas, Color, Rect};
+use foddi_keymap::Layout as Keyboard;
 use foddi_locale::{Lang, tr, tr_fmt};
 use libfoddi::display::{Display, Event, EventKind, LAYER_TOP, Surface, key};
+use libfoddi::fs::Mount;
 use libfoddi::ipc;
 use libfoddi::println;
 use libfoddi::syscall;
 
 use crate::desktop::frame_wait;
+use crate::input::{self, Code, Input};
+use crate::profile;
 use crate::{TIMER_CARET, TIMER_WALL};
 
 const BLINK_MS: u64 = 530;
@@ -35,36 +42,84 @@ pub struct Name {
 }
 
 impl Name {
+    /// `text`, cut at a character boundary within 24 bytes.
+    pub fn new(text: &str) -> Name {
+        let mut name = Name { bytes: [0; 24], len: text.len().min(24) };
+        while !text.is_char_boundary(name.len) {
+            name.len -= 1;
+        }
+        name.bytes[..name.len].copy_from_slice(&text.as_bytes()[..name.len]);
+        name
+    }
+
     pub fn as_str(&self) -> &str {
         core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
     }
 }
 
+/// What the user chose.
+pub struct Choices {
+    pub lang: Lang,
+    pub name: Name,
+    /// Open the Claude app on the new desktop, to connect it.
+    pub connect_claude: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Page {
+    Welcome,
+    Password,
+    /// The recovery code, once.
+    Code,
+    Claude,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Target {
     Lang(usize),
-    Field,
-    Continue,
+    Keyboard(usize),
+    Field(usize),
+    /// The main action.
+    Next,
+    Skip,
 }
 
+/// Where the parts of the current page are; the ones it does not have are
+/// empty.
+#[derive(Default)]
 struct Layout {
     panel: Rect,
     logo: Rect,
     title_y: i32,
-    subtitle_y: i32,
-    lang_label_y: i32,
+    text_y: i32,
+    /// The baselines of the labels: language, keyboard, name.
+    labels: [i32; 3],
     langs: Rect,
-    name_label_y: i32,
-    field: Rect,
-    button: Rect,
-    footer_y: i32,
+    keyboards: Rect,
+    /// The name; or the password and the password again.
+    fields: [Rect; 2],
+    code: Rect,
+    note: Rect,
+    next: Rect,
+    skip: Rect,
 }
 
 struct Setup<'a> {
     fonts: &'a Fonts,
     surface: Surface,
+    page: Page,
     lang: Lang,
-    name: Name,
+    keyboard: Keyboard,
+    /// The user picked the keyboard: it no longer follows the language.
+    keyboard_picked: bool,
+    name: Input,
+    passwords: [Input; 2],
+    code: Option<Code>,
+    /// The field with the caret.
+    focus: usize,
+    /// Why the password was not taken, as a catalog key.
+    note: Option<&'static str>,
+    connect_claude: bool,
     caret: bool,
     hover: Option<Target>,
     pressed: Option<Target>,
@@ -83,54 +138,116 @@ impl Setup<'_> {
         anim::lerp(RISE, 0, self.rise.at(self.wall_t))
     }
 
+    /// The title, the text, the main button and the other one.
+    fn words(&self) -> (&'static str, &'static str, &'static str, Option<&'static str>) {
+        match self.page {
+            Page::Welcome => {
+                ("setup.welcome.title", "setup.welcome.subtitle", "setup.continue", None)
+            }
+            Page::Password => (
+                "setup.password.title",
+                "setup.password.text",
+                "auth.recover.go",
+                Some("setup.skip"),
+            ),
+            Page::Code => ("auth.code.title", "auth.code.text", "auth.code.done", None),
+            Page::Claude => (
+                "setup.claude.title",
+                "setup.claude.text",
+                "setup.claude.connect",
+                Some("setup.later"),
+            ),
+        }
+    }
+
     fn layout(&self) -> Layout {
         let f = self.fonts;
         let (w, h) = (self.surface.width, self.surface.height);
+        let (_, text, next, skip) = self.words();
+        let mut l = Layout::default();
         let mut y = PAD;
-        let logo = Rect::new(PAD, y, 48, 48);
+        l.logo = Rect::new(PAD, y, 48, 48);
         y += 48 + 24 + f.medium28.ascent;
-        let title_y = y;
+        l.title_y = y;
         y += f.medium28.descent + 8 + f.regular16.ascent;
-        let subtitle_y = y;
-        let subtitle = tr(self.lang, "setup.welcome.subtitle");
-        y += (f.regular16.line_count(subtitle, TEXT_W) - 1) * LINE_16;
-        y += f.regular16.descent + 28 + f.medium14.ascent;
-        let lang_label_y = y;
-        y += f.medium14.descent + 8;
-        let langs = Rect::new(PAD, y, 240, size::CONTROL_HEIGHT + 4);
-        y += langs.h + 24 + f.medium14.ascent;
-        let name_label_y = y;
-        y += f.medium14.descent + 8;
-        let field = Rect::new(PAD, y, TEXT_W, size::FIELD_HEIGHT);
-        y += field.h + 32;
-        let bw = ui::button_width(&f.medium14, tr(self.lang, "setup.continue"));
-        let button = Rect::new(PANEL_W - PAD - bw, y, bw, size::CONTROL_HEIGHT);
-        y += button.h + PAD;
-        let panel = Rect::new((w - PANEL_W) / 2, (h - y) / 2 - 12 + self.offset(), PANEL_W, y);
-        let (dx, dy) = (panel.x, panel.y);
-        let shift = |r: Rect| Rect::new(r.x + dx, r.y + dy, r.w, r.h);
-        Layout {
-            panel,
-            logo: shift(logo),
-            title_y: title_y + dy,
-            subtitle_y: subtitle_y + dy,
-            lang_label_y: lang_label_y + dy,
-            langs: shift(langs),
-            name_label_y: name_label_y + dy,
-            field: shift(field),
-            button: shift(button),
-            footer_y: h - 28,
+        l.text_y = y;
+        y += (f.regular16.line_count(tr(self.lang, text), TEXT_W) - 1) * LINE_16;
+        y += f.regular16.descent + 28;
+        match self.page {
+            Page::Welcome => {
+                for i in 0..3 {
+                    y += f.medium14.ascent;
+                    l.labels[i] = y;
+                    y += f.medium14.descent + 8;
+                    let r = Rect::new(PAD, y, 240, size::CONTROL_HEIGHT + 4);
+                    match i {
+                        0 => l.langs = r,
+                        1 => l.keyboards = r,
+                        _ => l.fields[0] = Rect::new(PAD, y, TEXT_W, size::FIELD_HEIGHT),
+                    }
+                    y += r.h + if i < 2 { 20 } else { 28 };
+                }
+            }
+            Page::Password => {
+                for r in &mut l.fields {
+                    *r = Rect::new(PAD, y, TEXT_W, size::FIELD_HEIGHT);
+                    y += r.h + 12;
+                }
+                l.note = Rect::new(PAD, y, TEXT_W, 24);
+                y += 24 + 16;
+            }
+            Page::Code => {
+                l.code = Rect::new(PAD, y, TEXT_W, 56);
+                y += 56 + 32;
+            }
+            Page::Claude => {}
         }
+        let width = |key| ui::button_width(&f.medium14, tr(self.lang, key));
+        let bw = width(next);
+        l.next = Rect::new(PANEL_W - PAD - bw, y, bw, size::CONTROL_HEIGHT);
+        if let Some(skip) = skip {
+            let sw = width(skip);
+            l.skip = Rect::new(l.next.x - 12 - sw, y, sw, size::CONTROL_HEIGHT);
+        }
+        y += size::CONTROL_HEIGHT + PAD;
+        l.panel = Rect::new((w - PANEL_W) / 2, (h - y) / 2 - 12 + self.offset(), PANEL_W, y);
+        let (dx, dy) = (l.panel.x, l.panel.y);
+        l.title_y += dy;
+        l.text_y += dy;
+        for y in &mut l.labels {
+            *y += dy;
+        }
+        let [a, b] = &mut l.fields;
+        for r in [
+            &mut l.logo,
+            &mut l.langs,
+            &mut l.keyboards,
+            a,
+            b,
+            &mut l.code,
+            &mut l.note,
+            &mut l.next,
+            &mut l.skip,
+        ] {
+            r.x += dx;
+            r.y += dy;
+        }
+        l
     }
 
     fn target_at(&self, x: i32, y: i32) -> Option<Target> {
         let l = self.layout();
-        if let Some(i) = ui::segments::<2>(l.langs).iter().position(|r| r.contains(x, y)) {
+        let segment = |r: Rect| ui::segments::<2>(r).iter().position(|r| r.contains(x, y));
+        if let Some(i) = segment(l.langs) {
             Some(Target::Lang(i))
-        } else if l.field.contains(x, y) {
-            Some(Target::Field)
-        } else if l.button.contains(x, y) {
-            Some(Target::Continue)
+        } else if let Some(i) = segment(l.keyboards) {
+            Some(Target::Keyboard(i))
+        } else if let Some(i) = l.fields.iter().position(|r| r.contains(x, y)) {
+            Some(Target::Field(i))
+        } else if l.next.contains(x, y) {
+            Some(Target::Next)
+        } else if l.skip.contains(x, y) {
+            Some(Target::Skip)
         } else {
             None
         }
@@ -140,9 +257,29 @@ impl Setup<'_> {
         let l = self.layout();
         match t {
             Target::Lang(_) => l.langs,
+            Target::Keyboard(_) => l.keyboards,
             // Room for the focus halo.
-            Target::Field => l.field.inset(-4),
-            Target::Continue => l.button,
+            Target::Field(i) => l.fields[i].inset(-4),
+            Target::Next => l.next,
+            Target::Skip => l.skip,
+        }
+    }
+
+    /// The main action can be done.
+    fn enabled(&self) -> bool {
+        match self.page {
+            Page::Welcome => !self.name.as_str().trim().is_empty(),
+            Page::Password => !self.passwords[0].is_empty(),
+            Page::Code | Page::Claude => true,
+        }
+    }
+
+    fn state(&self, t: Target) -> State {
+        match (self.pressed, self.hover) {
+            _ if t == Target::Next && !self.enabled() => State::Disabled,
+            (Some(p), Some(h)) if p == t && h == t => State::Pressed,
+            (_, Some(h)) if h == t => State::Hover,
+            _ => State::Normal,
         }
     }
 
@@ -150,21 +287,15 @@ impl Setup<'_> {
         let l = self.layout();
         let f = self.fonts;
         let lang = self.lang;
-        let enabled = self.name.len > 0;
-        let state = match (enabled, self.pressed, self.hover) {
-            (false, _, _) => State::Disabled,
-            (_, Some(Target::Continue), Some(Target::Continue)) => State::Pressed,
-            (_, _, Some(Target::Continue)) => State::Hover,
-            _ => State::Normal,
-        };
-        let lang_hover = match self.hover {
-            Some(Target::Lang(i)) => Some(i),
-            _ => None,
-        };
-        let name = self.name;
-        let caret = self.caret;
         let (w, h) = (self.surface.width, self.surface.height);
-        let mut c = Canvas::new(self.surface.pixels(), w, h, w as usize);
+        // SAFETY: the surface's memory stays mapped while `self` lives; the
+        // canvas is the only thing that writes to it here, and nothing below
+        // touches `self.surface` but for its size.
+        let pixels = unsafe {
+            let p = self.surface.pixels();
+            core::slice::from_raw_parts_mut(p.as_mut_ptr(), p.len())
+        };
+        let mut c = Canvas::new(pixels, w, h, w as usize);
         c.set_clip(region);
         if region == Rect::new(0, 0, w, h) {
             crate::desktop::paint_wallpaper(&mut c, w, h, self.wall_t);
@@ -181,35 +312,60 @@ impl Setup<'_> {
         c.fill_round_rect(l.panel.inset(1), size::PANEL_RADIUS - 1, color::canvas());
         ui::logo(&mut c, &f.medium28, l.logo);
         let x = l.panel.x + PAD;
-        f.medium28.draw(&mut c, x, l.title_y, tr(lang, "setup.welcome.title"), color::foreground());
-        let subtitle = tr(lang, "setup.welcome.subtitle");
-        f.regular16.draw_wrapped(
-            &mut c,
-            x,
-            l.subtitle_y,
-            TEXT_W,
-            LINE_16,
-            subtitle,
-            color::muted(),
-        );
-        f.medium14.draw(&mut c, x, l.lang_label_y, tr(lang, "setup.language"), color::foreground());
-        let labels = [Lang::English.native_name(), Lang::Italian.native_name()];
-        ui::segmented(&mut c, &f.medium14, l.langs, labels, lang.index() as usize, lang_hover);
-        f.medium14.draw(
-            &mut c,
-            x,
-            l.name_label_y,
-            tr(lang, "setup.name.label"),
-            color::foreground(),
-        );
-        let placeholder = tr(lang, "setup.name.placeholder");
-        ui::text_field(&mut c, &f.regular16, l.field, name.as_str(), placeholder, true, caret);
-        let label = tr(lang, "setup.continue");
-        ui::button(&mut c, &f.medium14, l.button, label, ButtonKind::Primary, state);
+        let (title, text, next, skip) = self.words();
+        f.medium28.draw(&mut c, x, l.title_y, tr(lang, title), color::foreground());
+        let text = tr(lang, text);
+        f.regular16.draw_wrapped(&mut c, x, l.text_y, TEXT_W, LINE_16, text, color::muted());
+        let caret = |i| self.focus == i && self.caret;
+        match self.page {
+            Page::Welcome => {
+                let labels = ["setup.language", "setup.keyboard", "setup.name.label"];
+                for (y, label) in l.labels.into_iter().zip(labels) {
+                    f.medium14.draw(&mut c, x, y, tr(lang, label), color::foreground());
+                }
+                let names = [Lang::English.native_name(), Lang::Italian.native_name()];
+                let over = match self.hover {
+                    Some(Target::Lang(i)) => Some(i),
+                    _ => None,
+                };
+                ui::segmented(&mut c, &f.medium14, l.langs, names, lang.index() as usize, over);
+                let names = [tr(lang, "setup.keyboard.us"), tr(lang, "setup.keyboard.it")];
+                let over = match self.hover {
+                    Some(Target::Keyboard(i)) => Some(i),
+                    _ => None,
+                };
+                let chosen = self.keyboard.index() as usize;
+                ui::segmented(&mut c, &f.medium14, l.keyboards, names, chosen, over);
+                let hint = tr(lang, "setup.name.placeholder");
+                self.name.draw(&mut c, &f.regular16, l.fields[0], hint, false, true, caret(0));
+            }
+            Page::Password => {
+                for (i, hint) in ["auth.password", "setup.password.again"].into_iter().enumerate() {
+                    let (hint, focused) = (tr(lang, hint), self.focus == i);
+                    let field = &self.passwords[i];
+                    field.draw(&mut c, &f.regular16, l.fields[i], hint, true, focused, caret(i));
+                }
+                let note = tr(lang, self.note.unwrap_or("auth.short"));
+                let ink = if self.note.is_some() { color::foreground() } else { color::muted() };
+                f.regular14.draw_centered_v(&mut c, l.note.x, l.note.y, l.note.h, note, ink);
+            }
+            Page::Code => {
+                if let Some(code) = &self.code {
+                    crate::lock::draw_code_box(&mut c, f, l.code, code);
+                }
+            }
+            Page::Claude => {}
+        }
+        let state = self.state(Target::Next);
+        ui::button(&mut c, &f.medium14, l.next, tr(lang, next), ButtonKind::Primary, state);
+        if let Some(skip) = skip {
+            let state = self.state(Target::Skip);
+            ui::button(&mut c, &f.medium14, l.skip, tr(lang, skip), ButtonKind::Secondary, state);
+        }
         let mut buf = [0u8; 64];
         let footer = tr_fmt(lang, "footer.version", libfoddi::VERSION, &mut buf);
         let fw = f.regular14.width(footer);
-        f.regular14.draw(&mut c, (w - fw) / 2, l.footer_y, footer, color::muted());
+        f.regular14.draw(&mut c, (w - fw) / 2, h - 28, footer, color::muted());
         let r = region.intersect(&c.bounds());
         let _ = d.present(&self.surface, r.x, r.y, r.w, r.h);
     }
@@ -261,7 +417,7 @@ impl Setup<'_> {
         }
         let f = self.fonts;
         let mut buf = [0u8; 64];
-        let text = tr_fmt(self.lang, "setup.greeting", self.name.as_str(), &mut buf);
+        let text = tr_fmt(self.lang, "setup.greeting", self.name.as_str().trim(), &mut buf);
         let (w, h) = (self.surface.width, self.surface.height);
         let tw = f.medium44.width(text);
         let line = Timeline::new(syscall::uptime_ms(), anim::HERO, Ease::Decelerate);
@@ -301,61 +457,166 @@ impl Setup<'_> {
         }
     }
 
+    fn go_to(&mut self, d: &Display, page: Page) {
+        self.page = page;
+        self.focus = 0;
+        self.note = None;
+        (self.hover, self.pressed) = (None, None);
+        println!("shell: setup page {page:?}");
+        self.redraw_all(d);
+    }
+
+    fn set_keyboard(&mut self, d: &Display, keyboard: Keyboard) {
+        if keyboard == self.keyboard {
+            return;
+        }
+        match d.set_keyboard_layout(keyboard) {
+            Ok(()) => {
+                self.keyboard = keyboard;
+                println!("shell: keyboard layout {}", keyboard.code());
+            }
+            Err(e) => println!("shell: cannot set the keyboard layout: error {e}"),
+        }
+    }
+
+    /// The main action of the page. Returns true when the user is done.
+    fn next(&mut self, d: &Display, disk: &mut Option<Mount>) -> bool {
+        if !self.enabled() {
+            return false;
+        }
+        match self.page {
+            Page::Welcome => {
+                let name = Name::new(self.name.as_str().trim());
+                println!("shell: name '{}' language {}", name.as_str(), self.lang.code());
+                // Saved before there can be a password, so that a machine
+                // turned off half way starts from the lock screen.
+                profile::save(disk, self.lang, &name);
+                profile::save_layout(disk, self.keyboard);
+                profile::make_folders(disk, &name);
+                // Without a disk there is nothing to protect.
+                let status = input::status();
+                let ask = status.can_set && !status.has_password;
+                self.go_to(d, if ask { Page::Password } else { Page::Claude });
+            }
+            Page::Password => {
+                let [new, again] = &self.passwords;
+                self.note = input::password_problem(new, again);
+                if self.note.is_none() {
+                    self.note = Some("auth.checking");
+                    self.redraw_all(d);
+                    match input::set_password(&self.passwords[0]) {
+                        Ok(code) => {
+                            self.passwords.iter_mut().for_each(Input::clear);
+                            self.code = Some(code);
+                            self.go_to(d, Page::Code);
+                            return false;
+                        }
+                        Err(e) => {
+                            println!("shell: password not set: error {e}");
+                            self.note = Some(input::error_key(e));
+                        }
+                    }
+                }
+                self.redraw_all(d);
+            }
+            Page::Code => {
+                self.code = None;
+                self.go_to(d, Page::Claude);
+            }
+            Page::Claude => {
+                self.connect_claude = true;
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Goes on without the page's main action, where that is allowed.
+    fn skip(&mut self, d: &Display) -> bool {
+        match self.page {
+            Page::Welcome | Page::Code => false,
+            Page::Password => {
+                self.passwords.iter_mut().for_each(Input::clear);
+                println!("shell: no password chosen");
+                self.go_to(d, Page::Claude);
+                false
+            }
+            Page::Claude => true,
+        }
+    }
+
     /// Returns true when the user is done.
-    fn activate(&mut self, d: &Display, t: Target) -> bool {
+    fn activate(&mut self, d: &Display, disk: &mut Option<Mount>, t: Target) -> bool {
         match t {
             Target::Lang(i) => {
                 let lang = Lang::ALL[i];
                 if lang != self.lang {
                     self.lang = lang;
                     println!("shell: language {}", lang.code());
+                    if !self.keyboard_picked {
+                        self.set_keyboard(d, Keyboard::ALL[i]);
+                    }
                     self.redraw_all(d);
                 }
-                false
             }
-            Target::Field => false,
-            Target::Continue => self.name.len > 0,
+            Target::Keyboard(i) => {
+                self.keyboard_picked = true;
+                self.set_keyboard(d, Keyboard::ALL[i]);
+                self.redraw_target(d, Some(t));
+            }
+            Target::Field(i) => {
+                self.focus = i;
+                self.redraw_all(d);
+            }
+            Target::Next => return self.next(d, disk),
+            Target::Skip => return self.skip(d),
         }
+        false
     }
 
-    fn key(&mut self, d: &Display, k: u32) -> bool {
-        let old = self.name.len;
+    fn key(&mut self, d: &Display, disk: &mut Option<Mount>, k: u32) -> bool {
         match k {
-            key::ENTER => return self.name.len > 0,
-            key::BACKSPACE => {
-                let n = &mut self.name;
-                if n.len > 0 {
-                    n.len -= 1;
-                    while n.len > 0 && n.bytes[n.len] & 0xc0 == 0x80 {
-                        n.len -= 1;
-                    }
-                }
+            key::ENTER if self.page == Page::Password && self.focus == 0 && self.enabled() => {
+                self.focus = 1;
+                self.redraw_all(d);
+                return false;
             }
-            k => {
-                let Some(ch) = char::from_u32(k).filter(|c| !c.is_control() && k < 0xe000) else {
-                    return false;
-                };
-                let mut buf = [0u8; 4];
-                let enc = ch.encode_utf8(&mut buf).as_bytes();
-                let n = &mut self.name;
-                if n.len + enc.len() <= n.bytes.len() {
-                    n.bytes[n.len..n.len + enc.len()].copy_from_slice(enc);
-                    n.len += enc.len();
-                }
+            key::ENTER => return self.next(d, disk),
+            key::ESCAPE => return self.skip(d),
+            key::TAB if self.page == Page::Password => {
+                self.focus = 1 - self.focus;
+                self.redraw_all(d);
+                return false;
             }
+            _ => {}
+        }
+        let before = self.enabled();
+        let changed = match self.page {
+            Page::Welcome => {
+                let room = char::from_u32(k).is_none_or(|c| {
+                    c.is_control() || self.name.as_str().len() + c.len_utf8() <= 24
+                });
+                room && self.name.key(k)
+            }
+            Page::Password => self.passwords[self.focus].key(k),
+            Page::Code | Page::Claude => false,
+        };
+        if !changed {
+            return false;
         }
         self.caret = true;
-        self.redraw_target(d, Some(Target::Field));
-        if (old == 0) != (self.name.len == 0) {
-            self.redraw_target(d, Some(Target::Continue));
+        if self.note.take().is_some() || before != self.enabled() {
+            self.redraw_all(d);
+        } else {
+            self.redraw_target(d, Some(Target::Field(self.focus)));
         }
         false
     }
 
     /// Returns true when the user is done.
-    fn event(&mut self, d: &Display, e: Event) -> bool {
+    fn event(&mut self, d: &Display, disk: &mut Option<Mount>, e: Event) -> bool {
         if e.is(EventKind::Key) {
-            return self.key(d, e.code);
+            return self.key(d, disk, e.code);
         }
         let target = if e.is(EventKind::Leave) { None } else { self.target_at(e.x, e.y) };
         if e.is(EventKind::MouseMove) || e.is(EventKind::Leave) {
@@ -373,7 +634,7 @@ impl Setup<'_> {
             let pressed = self.pressed.take();
             self.redraw_target(d, pressed);
             if let Some(t) = pressed.filter(|t| Some(*t) == target) {
-                return self.activate(d, t);
+                return self.activate(d, disk, t);
             }
         }
         false
@@ -409,16 +670,29 @@ impl Setup<'_> {
     }
 }
 
-/// Shows the welcome screen until the user continues. Returns the chosen
-/// language and name.
-pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
+/// Shows the setup until the user has gone through it, and saves what they
+/// choose on `disk`.
+pub fn run(
+    d: &mut Display,
+    fonts: &Fonts,
+    keyboard: Keyboard,
+    disk: &mut Option<Mount>,
+) -> Option<Choices> {
     let p = primary(d);
     let surface = d.create(p.w, p.h, p.x, p.y, LAYER_TOP, "").ok()?;
     let mut s = Setup {
         fonts,
         surface,
+        page: Page::Welcome,
         lang: Lang::English,
-        name: Name { bytes: [0; 24], len: 0 },
+        keyboard,
+        keyboard_picked: false,
+        name: Input::new(),
+        passwords: [const { Input::new() }; 2],
+        code: None,
+        focus: 0,
+        note: None,
+        connect_claude: false,
         caret: true,
         hover: None,
         pressed: None,
@@ -443,15 +717,18 @@ pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
                     let _ = ipc::notify_after(d.notification, TIMER_WALL, anim::FRAME_LARGE);
                 }
             } else if e.surface == s.surface.id && !done {
-                done = s.event(d, e);
+                done = s.event(d, disk, e);
             }
         }
         if done {
-            println!("shell: name '{}' language {}", s.name.as_str(), s.lang.code());
             s.greet(d);
-            let (lang, name) = (s.lang, s.name);
+            let choices = Choices {
+                lang: s.lang,
+                name: Name::new(s.name.as_str().trim()),
+                connect_claude: s.connect_claude,
+            };
             let _ = d.destroy(s.surface);
-            return Some((lang, name));
+            return Some(choices);
         }
         if bits & TIMER_WALL != 0
             && let Some(ms) = s.frame(d)
@@ -460,7 +737,9 @@ pub fn run(d: &mut Display, fonts: &Fonts) -> Option<(Lang, Name)> {
         }
         if bits & TIMER_CARET != 0 {
             s.caret = !s.caret;
-            s.redraw_target(d, Some(Target::Field));
+            if matches!(s.page, Page::Welcome | Page::Password) {
+                s.redraw_target(d, Some(Target::Field(s.focus)));
+            }
             let _ = ipc::notify_after(d.notification, TIMER_CARET, BLINK_MS);
         }
     }

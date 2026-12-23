@@ -552,7 +552,7 @@ impl Stack {
         let for_us = self.v6.is_ours(&dst, true)
             || dst == ALL_NODES
             || (is_multicast(&dst) && self.listens(&dst));
-        if !for_us || is_multicast(&src) {
+        if !for_us || is_multicast(&src) || crate::loopback::is_loopback(&src) {
             return;
         }
         // Skip hop-by-hop, routing and destination options headers.
@@ -593,13 +593,15 @@ impl Stack {
     }
 
     /// The firewall's ping policy for an IPv6 sender: "local network"
-    /// means link-local senders and those inside our on-link prefixes.
+    /// means link-local senders and those inside our on-link prefixes; on
+    /// Wi-Fi nobody is local (`link.rs`).
     fn ping6_allowed(&self, src: &Addr) -> bool {
         match self.fw.ping() {
             foddi_netfilter::Scope::Anyone => true,
             foddi_netfilter::Scope::Local => {
-                is_link_local(src)
-                    || self.v6.prefixes.iter().flatten().any(|p| same_prefix(&p.0, src, p.1))
+                let on_link = |p: &(Addr, u8, u64)| same_prefix(&p.0, src, p.1);
+                !self.links.on_wifi()
+                    && (is_link_local(src) || self.v6.prefixes.iter().flatten().any(on_link))
             }
             foddi_netfilter::Scope::Nobody => false,
         }

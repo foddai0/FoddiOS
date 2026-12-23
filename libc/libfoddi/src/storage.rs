@@ -29,15 +29,20 @@ pub const STG_CREATE: u64 = 5;
 pub const STG_DELETE: u64 = 6;
 /// Formats the partition in GPT entry `data[1]` of disk `data[0]` as
 /// FAT32, labelled by `data[3..6]` (11 characters at most), and mounts
-/// it. Reply: `data[0]` the volume number (`/volN`).
+/// it. `data[2]` picks the filesystem: [`FORMAT_FAT32`] or
+/// [`FORMAT_FODDIFS`] (labels of up to 24 bytes, not on USB disks yet).
+/// Reply: `data[0]` the volume number (`/volN`).
 pub const STG_FORMAT: u64 = 7;
+pub const FORMAT_FAT32: u64 = 0;
+pub const FORMAT_FODDIFS: u64 = 1;
 /// The health of disk `data[0]` from its self-monitoring. Reply: as
 /// [`crate::fs::BLK_HEALTH`]; a disk whose driver cannot tell is reported
 /// as not monitored.
 pub const STG_HEALTH: u64 = 8;
 /// Makes a mirrored volume (RAID1, ADR-0025) from the largest free area
 /// of disk `data[0]` and of disk `data[1]` (the smaller size for both),
-/// formats it as FAT32 labelled by `data[3..6]` and mounts it. Reply:
+/// formats it with the filesystem `data[2]` (as [`STG_FORMAT`]), labelled
+/// by `data[3..6]`, and mounts it. Reply:
 /// `data[0]` the volume number.
 pub const STG_MIRROR: u64 = 9;
 /// Takes the mirror member in GPT entry `data[1]` of disk `data[0]` out
@@ -184,6 +189,10 @@ pub const KIND_EFI: u64 = 2;
 pub const KIND_OTHER: u64 = 3;
 /// A member of a mirrored volume.
 pub const KIND_MIRROR: u64 = 4;
+/// A FoddiFS volume (ADR-0091).
+pub const KIND_FODDIFS: u64 = 5;
+/// An NTFS volume (a Windows disk), mounted read-only (ADR-0108).
+pub const KIND_NTFS: u64 = 6;
 /// Item flags.
 pub const ITEM_MOUNTED: u64 = 1 << 0;
 /// A mirror member whose mirror runs on one disk (or is being repaired).
@@ -401,9 +410,14 @@ impl Storage {
 
     /// Makes a mirrored volume on two disks; returns its volume number.
     pub fn mirror(&self, a: usize, b: usize, label: &str) -> Result<u32, i64> {
+        self.mirror_as(a, b, label, FORMAT_FAT32)
+    }
+
+    pub fn mirror_as(&self, a: usize, b: usize, label: &str, fs: u64) -> Result<u32, i64> {
         let mut msg = Message::new(STG_MIRROR);
         msg.data[0] = a as u64;
         msg.data[1] = b as u64;
+        msg.data[2] = fs;
         pack24(label, &mut msg.data[3..6]);
         Ok(self.call(msg)?.data[0] as u32)
     }
@@ -465,9 +479,16 @@ impl Storage {
     /// Formats a partition as FAT32; returns the volume number it is
     /// mounted as.
     pub fn format(&self, disk: usize, entry: usize, label: &str) -> Result<u32, i64> {
+        self.format_as(disk, entry, label, FORMAT_FAT32)
+    }
+
+    /// Formats a partition with the filesystem `fs` ([`FORMAT_FAT32`],
+    /// [`FORMAT_FODDIFS`]); returns the volume number.
+    pub fn format_as(&self, disk: usize, entry: usize, label: &str, fs: u64) -> Result<u32, i64> {
         let mut msg = Message::new(STG_FORMAT);
         msg.data[0] = disk as u64;
         msg.data[1] = entry as u64;
+        msg.data[2] = fs;
         pack24(label, &mut msg.data[3..6]);
         Ok(self.call(msg)?.data[0] as u32)
     }

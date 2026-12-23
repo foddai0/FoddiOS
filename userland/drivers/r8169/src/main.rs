@@ -275,10 +275,12 @@ impl Nic {
         Ok(())
     }
 
-    fn check_link(&mut self) {
+    /// Reads the state of the link; true when it changed.
+    fn check_link(&mut self) -> bool {
         let phy = self.r8(PHY_STATUS);
         let up = phy & PHY_LINK != 0;
-        if up != self.link {
+        let changed = up != self.link;
+        if changed {
             self.link = up;
             let speed = if phy & PHY_1000 != 0 {
                 1000
@@ -293,6 +295,7 @@ impl Nic {
                 println!("r8169: link down");
             }
         }
+        changed
     }
 }
 
@@ -329,7 +332,9 @@ fn main() -> i32 {
         if msg.label == NOTIFICATION {
             let _ = ipc::notify_after(events, POLL, POLL_MS);
             nic.w16(ISR, 0xffff);
-            nic.check_link();
+            if nic.check_link() {
+                let _ = ipc::notify_signal(NETD_EVENTS, net::NIC_LINK_EVENT);
+            }
             if nic.has_frame() {
                 let _ = ipc::notify_signal(NETD_EVENTS, 1);
             }
@@ -367,6 +372,9 @@ fn main() -> i32 {
         match result {
             Ok(v) => reply.data[0] = v,
             Err(e) => reply.label = e as u64,
+        }
+        if msg.label == net::NIC_INFO {
+            reply.data[1] = net::LINK_KNOWN | if nic.link { net::LINK_UP } else { 0 };
         }
         let _ = ipc::reply(token, &reply);
     }

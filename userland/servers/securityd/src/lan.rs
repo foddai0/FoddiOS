@@ -85,6 +85,13 @@ fn consent(d: &mut Mount) -> bool {
     n.map_or(true, |n| b[..n].trim_ascii() == b"on")
 }
 
+/// Our address and gateway on the wired network, `None` on Wi-Fi, which
+/// may be a cafe's: nobody else's computer is probed.
+fn home() -> Option<(u32, u32)> {
+    let s = crate::net().ok()?.status().ok()?;
+    s.ipv4.filter(|_| !s.wifi && s.link_up).map(|c| (c.address.0, c.gateway.0))
+}
+
 pub struct Map {
     connected: bool,
     next_connect_ms: u64,
@@ -95,6 +102,8 @@ pub struct Map {
     host: usize,
     port: usize,
     passing: bool,
+    /// The network of the current pass (see [`home`]).
+    network: Option<(u32, u32)>,
     /// The user's names for devices (`foddi_lan::names`), read after
     /// each pass.
     names: [u8; 2048],
@@ -118,6 +127,7 @@ impl Map {
             host: 0,
             port: 0,
             passing: false,
+            network: None,
             names: [0; 2048],
             names_len: 0,
             last: None,
@@ -153,6 +163,13 @@ impl Map {
             return;
         }
         for _ in 0..PER_TICK {
+            if self.network != home() {
+                // Other people's computers may have the same addresses here.
+                println!("securityd: lan: the network changed, the probe stops");
+                self.passing = false;
+                self.next_pass_ms = now + EVERY_MS;
+                return;
+            }
             if !self.step() {
                 self.end_pass(disk);
                 self.next_pass_ms = syscall::uptime_ms() + EVERY_MS;
@@ -183,6 +200,10 @@ impl Map {
     fn start_pass(&mut self, now: u64) {
         let Ok(net) = crate::net() else { return };
         self.next_pass_ms = now + RETRY_MS;
+        self.network = home();
+        if self.network.is_none() {
+            return;
+        }
         let Ok((n, allowed, records)) = net.devices() else { return };
         if !allowed || n == 0 {
             return;

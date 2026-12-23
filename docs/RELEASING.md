@@ -111,7 +111,11 @@ the boot checks, so it never writes test files to their disk.
    with that version's `CHANGELOG.md` section as its notes and how to try
    it (QEMU and VirtualBox, see `docs/BUILDING.md`) and the warning that it
    is experimental and provided as is, without warranty (see the README
-   disclaimer), ending with the README's "Trademarks" paragraph. Do not mark
+   disclaimer), that Secure Boot must be off, that turning it
+   off lowers the protection of another system on the computer and can make
+   Windows ask for the BitLocker recovery key (ADR-0099), and, until it has been
+   tried on a real computer, that installing next to another system was tested
+   on virtual disks only (ADR-0098), ending with the README's "Trademarks" paragraph. Do not mark
    it as a pre-release: GitHub's "latest
    release" skips pre-releases, and the website links there. Attach `foddios-X.Y.Z-x86_64.iso`, its `.sha256`, and
    `build/initrd/notices.txt` as `NOTICES.txt` (the licences of the

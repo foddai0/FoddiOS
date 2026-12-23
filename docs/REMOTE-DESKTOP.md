@@ -88,39 +88,22 @@ computer's Start menu with the pointer.
   desktop off its own screens altogether: its screen (if it has one)
   goes on showing the server console.
 - **The desktop locks when a session ends.** Programs keep running behind
-  the lock screen. The account that left it is let in again without the
-  lock screen, since it has just given its password. Another
-  administrator finds the lock screen, which says whose session it was.
-  **The lock screen has no password** (FoddiOS has no local passwords
-  yet): a click or a key opens it, at the machine or for another
-  administrator. It keeps the desktop out of sight and makes taking over
-  someone's open windows a deliberate step; it does not keep anyone out.
-  It shows the account name of the last remote session to anyone who sees
-  the screen. Close what others should not see before disconnecting.
-- One session at a time. A second person is told that someone else is
-  connected.
-- An administrator can end a session in Settings (inside the session) or
-  in the web panel (**Disconnect**).
-
-## Security
-
-What protects a session, and what does not yet:
-
-- Everything travels inside TLS 1.3. The computer makes its own key and
-  certificate; there is no certificate authority, so the first connection
-  is trusted by comparing the fingerprint by eye, and later ones by
-  remembering it.
-- The TLS and all cryptography are FoddiOS's own code: unaudited and
-  experimental (see `SECURITY.md`).
-- The password is sent, inside TLS, to the computer whose fingerprint you
-  accepted, and it is the web panel's password too: accepting a
-  fingerprint without comparing it can give that password to another
-  machine.
-- The computer's key is kept unencrypted on its disk (`docs/abi/frd.md`,
-  Transport).
+  the lock screen, which is the one of the user account (ADR-0096): it
+  asks for that account's password when it has one. The remote desktop
+  account that left the desktop is let in again without the lock screen,
+  since it had the desktop open and has just signed in to the remote
+  desktop server again. Another administrator finds the lock screen. A
+  desktop that was locked already (the padlock in the Start menu, or no
+  input for a while) opens for nobody by itself. **Without a password
+  on the user account** a click or a key opens the lock screen: it then
+  keeps the desktop out of sight and makes taking over someone's open
+  windows a deliberate step, and does not keep anyone out.
 - On a server without a monitor, read the fingerprint in the web panel
   over HTTPS only; over plain HTTP it can be altered on the network.
-- The lock screen that covers the desktop after a session has no
+- The lock screen that covers the desktop after a session asks for a
+  password only when the user account has one; without it anyone at the
+  machine, or any other administrator who signs in, opens it with a
+  click or a key.- The lock screen that covers the desktop after a session has no
   password: anyone at the machine, or any other administrator who signs
   in, opens it with a click or a key. Notifications may appear over it,
   and a program that opens a window meanwhile may receive the keyboard

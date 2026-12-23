@@ -27,10 +27,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "authd"
+version = "0.1.0"
+dependencies = [
+ "foddi-backup",
+ "foddi-crypto",
+ "foddi-vault",
+ "libfoddi",
+]
+
+[[package]]
 name = "backupd"
 version = "0.1.0"
 dependencies = [
  "foddi-backup",
+ "foddi-crypto",
  "foddi-locale",
  "foddi-tls",
  "libfoddi",
@@ -55,6 +66,18 @@ dependencies = [
  "foddi-calc",
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "calendar"
+version = "1.0.0"
+dependencies = [
+ "foddi-calendar",
+ "foddi-gfx",
+ "foddi-locale",
+ "foddi-online",
+ "foddi-qr",
  "libfoddi",
 ]
 
@@ -180,6 +203,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-calendar"
+version = "0.1.0"
+dependencies = [
+ "foddi-json",
+ "foddi-locale",
+ "foddi-online",
+]
+
+[[package]]
 name = "foddi-chatapi"
 version = "0.1.0"
 dependencies = [
@@ -200,11 +232,19 @@ name = "foddi-crypto"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-efiboot"
+version = "0.1.0"
+
+[[package]]
 name = "foddi-events"
 version = "0.1.0"
 
 [[package]]
 name = "foddi-fatfmt"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-foddifs"
 version = "0.1.0"
 
 [[package]]
@@ -265,11 +305,25 @@ name = "foddi-locale"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-mail"
+version = "0.1.0"
+dependencies = [
+ "foddi-calendar",
+ "foddi-json",
+ "foddi-locale",
+ "foddi-online",
+]
+
+[[package]]
 name = "foddi-math"
 version = "0.1.0"
 
 [[package]]
 name = "foddi-netfilter"
+version = "0.1.0"
+
+[[package]]
+name = "foddi-ntfs"
 version = "0.1.0"
 
 [[package]]
@@ -287,6 +341,16 @@ dependencies = [
  "foddi-crypto",
  "foddi-image",
  "foddi-json",
+]
+
+[[package]]
+name = "foddi-online"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+ "foddi-json",
+ "foddi-tls",
+ "libfoddi",
 ]
 
 [[package]]
@@ -339,12 +403,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "foddi-vault"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
+
+[[package]]
 name = "foddi-web"
 version = "0.1.0"
 
 [[package]]
+name = "foddi-wifi"
+version = "0.1.0"
+dependencies = [
+ "foddi-crypto",
+]
+
+[[package]]
 name = "foddi-winapps"
 version = "0.1.0"
+
+[[package]]
+name = "foddifs"
+version = "0.1.0"
+dependencies = [
+ "foddi-foddifs",
+ "foddi-locale",
+ "libfoddi",
+]
 
 [[package]]
 name = "games"
@@ -391,6 +478,7 @@ dependencies = [
 name = "installer"
 version = "0.1.0"
 dependencies = [
+ "foddi-efiboot",
  "foddi-fatfmt",
  "foddi-gfx",
  "foddi-locale",
@@ -408,11 +496,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "llmapi"
+version = "0.1.0"
+dependencies = [
+ "foddi-chatapi",
+ "foddi-http",
+ "foddi-json",
+ "libfoddi",
+]
+
+[[package]]
 name = "llmd"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
  "foddi-llm",
+ "foddi-tls",
+ "libfoddi",
+]
+
+[[package]]
+name = "mail"
+version = "1.0.0"
+dependencies = [
+ "foddi-calendar",
+ "foddi-gfx",
+ "foddi-locale",
+ "foddi-mail",
+ "foddi-online",
+ "foddi-qr",
  "foddi-tls",
  "libfoddi",
 ]
@@ -456,6 +568,15 @@ version = "0.1.0"
 dependencies = [
  "foddi-accounts",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "ntfs"
+version = "0.1.0"
+dependencies = [
+ "foddi-locale",
+ "foddi-ntfs",
  "libfoddi",
 ]
 
@@ -557,6 +678,7 @@ dependencies = [
  "foddi-qr",
  "foddi-scan",
  "foddi-sound",
+ "foddi-wifi",
  "foddi-winapps",
  "libfoddi",
 ]
@@ -565,6 +687,7 @@ dependencies = [
 name = "shell"
 version = "0.1.0"
 dependencies = [
+ "foddi-events",
  "foddi-gfx",
  "foddi-keymap",
  "foddi-locale",
@@ -598,6 +721,8 @@ name = "storaged"
 version = "0.1.0"
 dependencies = [
  "foddi-fatfmt",
+ "foddi-foddifs",
+ "foddi-ntfs",
  "foddi-part",
  "libfoddi",
 ]
@@ -646,10 +771,12 @@ name = "usertests"
 version = "0.1.0"
 dependencies = [
  "foddi-crypto",
+ "foddi-json",
  "foddi-llm",
  "foddi-math",
  "foddi-smb",
  "foddi-tls",
+ "foddi-wifi",
  "libfoddi",
 ]
 
@@ -742,6 +869,22 @@ version = "0.1.0"
 dependencies = [
  "foddi-gfx",
  "foddi-locale",
+ "libfoddi",
+]
+
+[[package]]
+name = "wifi-sim"
+version = "0.1.0"
+dependencies = [
+ "foddi-wifi",
+ "libfoddi",
+]
+
+[[package]]
+name = "wifid"
+version = "0.1.0"
+dependencies = [
+ "foddi-wifi",
  "libfoddi",
 ]
 

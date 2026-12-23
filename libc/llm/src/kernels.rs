@@ -9,6 +9,8 @@
 //! order of the float additions differs. Offsets of the unsigned formats
 //! (Q4_0 and Q5_0 subtract 8 and 16, Q4_1, Q5_1, Q4_K and Q5_K add a
 //! minimum) are applied once per group with the activation block's sum.
+//!
+//! Processors with AVX2 use [`crate::avx2`] instead ([`level`]).
 
 use crate::quant::{QVec, Type, half, k_group_scale_min};
 
@@ -381,28 +383,64 @@ macro_rules! q6k_asm {
     };
 }
 
-static SSSE3: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+/// The instruction sets the kernels can use, in growing order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum Level {
+    Sse2 = 1,
+    Ssse3 = 2,
+    /// AVX2 with FMA and F16C, and a system that keeps the wide registers.
+    Avx2 = 3,
+}
 
-/// True when the processor has SSSE3 (asked once, with CPUID). Tests can
-/// turn it off with [`force_sse2`].
-pub fn has_ssse3() -> bool {
-    use core::sync::atomic::Ordering;
-    match SSSE3.load(Ordering::Relaxed) {
-        1 => false,
-        2 => true,
-        _ => {
-            // CPUID leaf 1 exists on every x86-64 processor.
-            let ecx = core::arch::x86_64::__cpuid(1).ecx;
-            let yes = ecx & (1 << 9) != 0;
-            SSSE3.store(if yes { 2 } else { 1 }, Ordering::Relaxed);
-            yes
+impl Level {
+    pub fn name(self) -> &'static str {
+        match self {
+            Level::Sse2 => "SSE2",
+            Level::Ssse3 => "SSSE3",
+            Level::Avx2 => "AVX2",
         }
     }
 }
 
-/// Uses the SSE2 kernels from now on (`false`) or asks CPUID again (`true`).
-pub fn force_sse2(sse2: bool) {
-    SSSE3.store(if sse2 { 1 } else { 0 }, core::sync::atomic::Ordering::Relaxed);
+static LEVEL: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The best level of this processor and system (asked once, with CPUID).
+/// Tests can lower it with [`limit`].
+pub fn level() -> Level {
+    match LEVEL.load(core::sync::atomic::Ordering::Relaxed) {
+        1 => Level::Sse2,
+        2 => Level::Ssse3,
+        3 => Level::Avx2,
+        _ => limit(Level::Avx2),
+    }
+}
+
+/// Uses at most `most` from now on; returns what is used.
+pub fn limit(most: Level) -> Level {
+    let l = detect().min(most);
+    LEVEL.store(l as u8, core::sync::atomic::Ordering::Relaxed);
+    l
+}
+
+fn detect() -> Level {
+    use core::arch::x86_64::{__cpuid, __cpuid_count};
+    // CPUID leaves 0 and 1 exist on every x86-64 processor.
+    let c = __cpuid(1).ecx;
+    if c & (1 << 9) == 0 {
+        return Level::Sse2;
+    }
+    // FMA, OSXSAVE, AVX, F16C; then AVX2 in leaf 7.
+    let need = 1 << 12 | 1 << 27 | 1 << 28 | 1 << 29;
+    if c & need != need || __cpuid(0).eax < 7 || __cpuid_count(7, 0).ebx & (1 << 5) == 0 {
+        return Level::Ssse3;
+    }
+    let xcr0: u32;
+    // SAFETY: OSXSAVE is set, so XGETBV exists; it only reads XCR0.
+    unsafe {
+        core::arch::asm!("xgetbv", in("ecx") 0, out("eax") xcr0, out("edx") _, options(nomem, nostack));
+    }
+    if xcr0 & 0b110 == 0b110 { Level::Avx2 } else { Level::Ssse3 }
 }
 
 /// The dot product of a quantized row with `x`; the row holds `x.q.len()`
@@ -411,6 +449,12 @@ pub fn dot_row(ty: Type, row: &[u8], x: &QVec) -> f32 {
     let n = x.q.len();
     assert_eq!(row.len(), ty.row_bytes(n));
     assert!(n.is_multiple_of(32) && x.d.len() * 32 == n && x.sum.len() * 32 == n);
+    let level = level();
+    if level == Level::Avx2 {
+        // SAFETY: `level` checked the processor and the system, and the
+        // lengths were checked above (`row_bytes` takes whole blocks only).
+        return unsafe { crate::avx2::dot_row(ty, row, x) };
+    }
     // Four sets of accumulators, used in turn, so consecutive groups do
     // not wait for each other's additions.
     let mut accs = [[0.0f32; 4]; 4];
@@ -418,7 +462,7 @@ pub fn dot_row(ty: Type, row: &[u8], x: &QVec) -> f32 {
     let mut corr = 0.0f32;
     let xq = x.q.as_ptr();
     let c = &C;
-    let ss = has_ssse3();
+    let ss = level == Level::Ssse3;
     match ty {
         Type::Q8_0 => {
             for b in 0..n / 32 {

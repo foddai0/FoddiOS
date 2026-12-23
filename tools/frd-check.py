@@ -910,9 +910,10 @@ def administrator(log, port, password):
     check(signed_in(c, b"admin", password + b"x")[0] == 1, "a wrong administrator password was not refused")
     check(signed_in(c, b"admin", password)[0] == 0, "the administrator could not sign in")
     # The desktop is as the account `test` left it, so it stays locked for
-    # this one: the lock screen says whose it was, and opens with Enter.
+    # this one: the lock screen opens with Enter (the test image has no
+    # password).
     stays = rb"shell: the desktop stays locked for another account"
-    kept, opened, let_in = seen(log, stays), seen(log, rb"shell: desktop unlocked\r?\n"), seen(log, LET_IN)
+    kept, opened, let_in = seen(log, stays), seen(log, rb"shell: signed in as"), seen(log, LET_IN)
     locked = seen(log, LOCKED)
     c.send(CONTROL, MONITORS, monitors([(0, 0, 800, 600, True)]))
     layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
@@ -924,7 +925,7 @@ def administrator(log, port, password):
         c.send(INPUT, KEY, struct.pack("<HBB", 0x28, 1, 0))
         c.send(INPUT, KEY, struct.pack("<HBB", 0x28, 0, 0))
         s.quiet(1)
-    more(log, rb"shell: desktop unlocked\r?\n", opened, "the lock screen did not open with Enter")
+    more(log, rb"shell: signed in as", opened, "the lock screen did not open with Enter")
     leave(c)
     more(log, LOCKED, locked, "the desktop did not lock after the administrator's session")
     print("frd-check: another account finds the desktop locked and opens it at the lock screen")
@@ -1131,8 +1132,17 @@ def run(log, port, switch, prefix, first):
     while not re.search("shell: name 'Frdè' language en".encode(), open(log, "rb").read()):
         check(time.time() < end, "the welcome screen did not get the name typed")
         s.quiet(0.5)
+    # The steps after the name, skipped with Escape: the password, Claude.
+    for page in ("Password", "Claude"):
+        end = time.time() + 60
+        while f"shell: setup page {page}".encode() not in open(log, "rb").read():
+            check(time.time() < end, f"the setup did not get to the page {page}")
+            s.quiet(0.5)
+        shown = s.screens[0].last
+        key(0x29, 1)
+        key(0x29, 0)
     # The desktop replaces the welcome window on the first screen.
-    s.until(lambda: s.screens[0].last > shown, "a new picture of the first screen after the name", 60)
+    s.until(lambda: s.screens[0].last > shown, "a new picture of the first screen after the setup", 60)
     s.quiet(5)
     print("frd-check: keys and text typed a name into the welcome screen")
 

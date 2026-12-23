@@ -35,6 +35,8 @@ const VFS: Handle = 1;
 const NET_BUF: u64 = 0x1000_0000;
 const FS_BUF: u64 = 0x2000_0000;
 const CONFIG: &str = "FoddiOS/nfs";
+/// How old the list of volumes and shares may be when a request is served.
+const REFRESH_MS: u64 = 5000;
 
 const MAX_CONNS: usize = 4;
 /// Largest READ or WRITE.
@@ -83,6 +85,10 @@ pub struct Server {
     /// Files kept open between READs and WRITEs: (path hash, file).
     pub open: [Option<(u64, FileInfo)>; 4],
     pub next_open: usize,
+    /// When the volumes and shares were last read (uptime, ms).
+    pub refreshed: u64,
+    /// When they were last all closed (milliseconds since the start).
+    pub opened: u64,
     /// WRITE and COMMIT verifier: changes when the server restarts.
     pub verifier: [u8; 8],
 }
@@ -124,7 +130,9 @@ impl Server {
     /// are forgotten when volumes change, as their ids may now name
     /// another volume's files.
     pub fn refresh(&mut self) {
-        if self.fs.refresh(VFS) {
+        self.refreshed = uptime_ms();
+        let handles = &mut *self.handles;
+        if self.fs.refresh(VFS, |volume| handles.forget(volume)) {
             self.open = [None; 4];
         }
     }
@@ -166,7 +174,14 @@ impl Server {
         let stat = match prog {
             nfs::PORTMAP => self.portmap(vers, proc_, &mut r, &mut w),
             nfs::MOUNT => self.mount(vers, proc_, &mut r, &mut w),
-            nfs::NFS => self.nfs(vers, proc_, &mut r, &mut w),
+            nfs::NFS => {
+                // A share that was removed stops answering soon, also to
+                // clients that already hold its handles.
+                if uptime_ms() - self.refreshed >= REFRESH_MS {
+                    self.refresh();
+                }
+                self.nfs(vers, proc_, &mut r, &mut w)
+            }
             _ => nfs::PROG_UNAVAIL,
         };
         if stat != nfs::SUCCESS {
@@ -260,7 +275,16 @@ fn main() -> i32 {
     verifier.copy_from_slice(&seed[4..]);
     println!("nfsd: ready, export {address}:{}", nfs::EXPORT);
     let fs = fs::Fs::new(disk, FS_BUF + libfoddi::volumes::WINDOW);
-    let mut server = Server { net, fs, handles, open: [None; 4], next_open: 0, verifier };
+    let mut server = Server {
+        net,
+        fs,
+        handles,
+        open: [None; 4],
+        next_open: 0,
+        opened: 0,
+        refreshed: 0,
+        verifier,
+    };
     // SAFETY: single-threaded; the only reference to the connections.
     let conns = unsafe { &mut *core::ptr::addr_of_mut!(CONNS) };
     loop {
