@@ -18,6 +18,7 @@ pub const O_CREAT: i32 = 0o100;
 pub const O_EXCL: i32 = 0o200;
 pub const O_NOCTTY: i32 = 0o400;
 pub const O_NOFOLLOW: i32 = 0o400000;
+pub const O_TRUNC: i32 = 0o1000;
 pub const O_DIRECTORY: i32 = 0o200000;
 pub const O_CLOEXEC: i32 = 0o2000000;
 pub const S_IFMT: u32 = 0o170000;
@@ -313,6 +314,30 @@ pub fn execve(path: &str, args: &[alloc::string::String], env: &[alloc::string::
         Ok(_) => 0,
         Err(e) => e,
     }
+}
+
+/// A TCP socket listening on `port` of every IPv4 address (socket, bind,
+/// listen), with SO_REUSEADDR.
+pub fn tcp_listen(port: u16) -> Result<i32> {
+    // AF_INET, SOCK_STREAM | SOCK_CLOEXEC.
+    let fd = call!(41, 2usize, 1usize | 0o2000000, 0usize)? as i32;
+    let one: i32 = 1;
+    // SOL_SOCKET, SO_REUSEADDR.
+    let _ = call!(54, fd, 1usize, 2usize, &one as *const i32, 4usize);
+    let mut addr = [0u8; 16];
+    addr[0] = 2;
+    addr[2..4].copy_from_slice(&port.to_be_bytes());
+    let r = call!(49, fd, addr.as_ptr(), 16usize).and_then(|_| call!(50, fd, 8usize));
+    if let Err(e) = r {
+        close(fd);
+        return Err(e);
+    }
+    Ok(fd)
+}
+
+/// Accepts a connection on a listening socket (accept4, close on exec).
+pub fn accept(fd: i32) -> Result<i32> {
+    Ok(call!(288, fd, 0usize, 0usize, 0o2000000usize)? as i32)
 }
 
 /// Sleeps `ms` milliseconds (nanosleep; an interrupted sleep ends early).

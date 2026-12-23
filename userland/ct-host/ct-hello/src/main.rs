@@ -58,6 +58,28 @@ fn main(start: Start) -> i32 {
         sleep_ms(500);
         println!("hello: tick {i} of {ticks}");
     }
+    // --serve=PORT: answer one TCP connection with a line, then end (the
+    // published-port test).
+    if let Some(port) =
+        start.args.iter().find_map(|a| a.strip_prefix("--serve=")).and_then(|p| p.parse().ok())
+    {
+        match tcp_listen(port) {
+            Ok(l) => {
+                println!("hello: listening on port {port}");
+                match accept(l) {
+                    Ok(c) => {
+                        let _ =
+                            linux_rt::write_all(c, b"Hello from a container over the network\n");
+                        close(c);
+                        println!("hello: answered a connection");
+                    }
+                    Err(e) => println!("hello: accept failed ({e})"),
+                }
+                close(l);
+            }
+            Err(e) => println!("hello: cannot listen on port {port} ({e})"),
+        }
+    }
     start
         .args
         .iter()

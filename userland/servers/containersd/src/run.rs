@@ -35,6 +35,8 @@ const HYPERVISOR: Handle = 3;
 /// netd's switch port for the host (badge 0x100 + VM_NUMBER, from init).
 const VM_PORT: Handle = 4;
 const VM_NUMBER: u64 = 30;
+/// The container host's MAC address (vmm's for machine 30).
+const HOST_MAC: [u8; 6] = [0x02, 0xfd, 0, 0, 0, 0x1e];
 /// Memory of the host; the container's files live in it (tmpfs).
 const MEMORY_MIB: u64 = 512;
 const MODE_LINUX: u64 = 1;
@@ -264,7 +266,12 @@ fn read_outcome(disk: &mut Mount, size: u64) -> (Option<Outcome>, Vec<u8>) {
 }
 
 /// Runs the pulled image `name` with `args` and waits until it ends.
-pub fn run(disk: &mut Mount, name: &str, args: &[String]) -> Result<Ran, Failed> {
+pub fn run(
+    disk: &mut Mount,
+    name: &str,
+    args: &[String],
+    ports: &[(u16, u16)],
+) -> Result<Ran, Failed> {
     if !host_installed(disk) {
         return Err(fail(
             ENOENT,
@@ -285,10 +292,23 @@ pub fn run(disk: &mut Mount, name: &str, args: &[String]) -> Result<Ran, Failed>
         image.manifest.layers.len(),
         size
     );
+    for &(outer, inner) in ports {
+        if let Err(e) = crate::http::publish(outer, inner, HOST_MAC) {
+            crate::http::unpublish_all();
+            let _ = disk.remove(&format!("{HOST}/disk.img"));
+            return Err(fail(
+                e,
+                format!("port {outer} cannot be published (in use or not allowed)"),
+            ));
+        }
+    }
     LIVE_READ.store(false, Ordering::Relaxed);
     LIVE.store(size, Ordering::Release);
     let monitor = run_host();
     LIVE.store(0, Ordering::Release);
+    if !ports.is_empty() {
+        crate::http::unpublish_all();
+    }
     let (outcome, output) = read_outcome(disk, size);
     let _ = disk.remove(&format!("{HOST}/disk.img"));
     // The monitor saves the guest's screen; the host has none.

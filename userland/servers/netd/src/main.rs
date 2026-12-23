@@ -1327,6 +1327,28 @@ impl Stack {
         }
         let Some(buf) = clients.buffer(badge) else { return reply_err(pending, EINVAL) };
         match msg.label {
+            proto::NET_PUBLISH | proto::NET_UNPUBLISH if badge & proto::BADGE_PUBLISH == 0 => {
+                reply_err(pending, EPERM)
+            }
+            proto::NET_PUBLISH => {
+                let mut mac = [0u8; 6];
+                for (i, b) in mac.iter_mut().enumerate() {
+                    *b = (msg.data[2] >> (8 * i)) as u8;
+                }
+                let (Ok(outer), Ok(inner)) =
+                    (u16::try_from(msg.data[0]), u16::try_from(msg.data[1]))
+                else {
+                    return reply_err(pending, EINVAL);
+                };
+                match self.publish(badge, outer, inner, mac) {
+                    Ok(()) => reply_ok(pending, &[]),
+                    Err(e) => reply_err(pending, e),
+                }
+            }
+            proto::NET_UNPUBLISH => {
+                let n = self.unpublish(badge, msg.data[0] as u16);
+                reply_ok(pending, &[n as u64])
+            }
             proto::PORT_OPEN => {
                 let mut mac = [0u8; 6];
                 for (i, b) in mac.iter_mut().enumerate() {
