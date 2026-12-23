@@ -91,6 +91,8 @@ static int child(void)
     CreateDirectoryW(low, NULL);
     swprintf(file, MAX_PATH, L"%ls\\sandbox-test.txt", low);
     f = CreateFileW(file, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE)
+        printf("sandbox.exe: child: writing %ls gave error %lu\n", file, GetLastError());
     CHILD_CHECK(f != INVALID_HANDLE_VALUE, "AppData\\LocalLow can be written");
     if (f != INVALID_HANDLE_VALUE) {
         CloseHandle(f);
@@ -214,6 +216,18 @@ int main(int argc, char **argv)
     CHECK(GetUserObjectInformationW(desk, UOI_TYPE, name, sizeof name, &needed) && wcscmp(name, L"Desktop") == 0,
           "its type");
     printf("sandbox.exe: the window station and a new desktop answer\n");
+
+    /* A Windows profile always has AppData\LocalLow; the test disk may not
+     * have the profile's folders yet, so the broker (at medium integrity)
+     * makes them for its child. */
+    WCHAR folder[MAX_PATH];
+    GetEnvironmentVariableW(L"USERPROFILE", folder, MAX_PATH);
+    CreateDirectoryW(L"C:\\Users", NULL);
+    CreateDirectoryW(folder, NULL);
+    wcscat(folder, L"\\AppData");
+    CreateDirectoryW(folder, NULL);
+    wcscat(folder, L"\\LocalLow");
+    CHECK(CreateDirectoryW(folder, NULL) || GetLastError() == ERROR_ALREADY_EXISTS, "AppData\\LocalLow");
 
     /* The child, with both. */
     STARTUPINFOW si;
