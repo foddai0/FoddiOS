@@ -20,6 +20,9 @@ pub struct Secrets {
     known: Vec<(u32, String)>,
     #[cfg(feature = "system")]
     store: Option<store::Store>,
+    /// The store did not answer: it may hold secrets of earlier starts.
+    #[cfg(feature = "system")]
+    closed: bool,
 }
 
 impl Secrets {
@@ -27,7 +30,11 @@ impl Secrets {
     /// `authd`; the page at `buf` must be free ([`libfoddi::auth::PAGE`]).
     #[cfg(feature = "system")]
     pub fn open(authd: libfoddi::ipc::Handle, buf: u64) -> Secrets {
-        Secrets { known: Vec::new(), store: store::Store::open(authd, buf) }
+        let (store, closed) = match store::Store::open(authd, buf) {
+            Ok(s) => (Some(s), false),
+            Err(e) => (None, e != libfoddi::syscall::ENODEV),
+        };
+        Secrets { known: Vec::new(), store, closed }
     }
 
     pub fn get(&self, account: u32) -> Option<&str> {
@@ -70,9 +77,8 @@ impl Secrets {
     pub fn remove(&mut self, account: u32) -> bool {
         self.drop_known(account);
         #[cfg(feature = "system")]
-        if let Some(s) = &mut self.store {
-            return s.delete(account);
-        }
+        return self.store.as_mut().map_or(!self.closed, |s| s.delete(account));
+        #[cfg(not(feature = "system"))]
         true
     }
 
@@ -118,18 +124,18 @@ mod store {
     }
 
     impl Store {
-        /// `None` when nothing can be kept: no disk, nobody signed in, no
-        /// capability.
-        pub fn open(authd: Handle, addr: u64) -> Option<Store> {
-            let mut buf = Buf::new(addr).ok()?;
+        /// An error when nothing can be kept: no disk (`ENODEV`), nobody
+        /// signed in, no capability.
+        pub fn open(authd: Handle, addr: u64) -> Result<Store, i64> {
+            let mut buf = Buf::new(addr)?;
             match buf.secret_get(authd, &name(0)) {
                 Ok(_) | Err(ENOENT) => {
                     buf.clear();
-                    Some(Store { authd, buf })
+                    Ok(Store { authd, buf })
                 }
                 Err(e) => {
                     println!("accounts: no store for secrets: error {e}");
-                    None
+                    Err(e)
                 }
             }
         }

@@ -1,7 +1,8 @@
 # Security policy
 
 FoddiOS is an experimental, free-time project. Its cryptography (TLS, the
-primitives under it and the store that keeps API keys on the disk) is
+primitives under it and the store that keeps API keys, and the passwords and
+tokens of Calendar and Mail, on the disk) is
 written from scratch and has not been audited: do not rely on FoddiOS to
 protect real data or to face an untrusted network.
 

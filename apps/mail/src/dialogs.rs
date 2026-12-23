@@ -349,7 +349,9 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let w = 480;
     let inner = w - 2 * PAD;
     let how = p.tr("mail.code.how");
-    let company = p.tr("mail.code.company");
+    let kept = p.tr(if app.secrets.lasting() { "mail.code.kept" } else { "mail.code.not_kept" });
+    let company = alloc::format!("{}\n{kept}", p.tr("mail.code.company"));
+    let company = company.as_str();
     let h = height(p, how, inner)
         + 12
         + 172

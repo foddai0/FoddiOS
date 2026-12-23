@@ -122,7 +122,8 @@ after it, the task goes on to the next one, under that agent's notice.
 FoddiOS does not send your name or settings anywhere by itself. Your name is
 also the name of your folder in `Users`, so Claude sees it when it lists or
 opens files there, and backups include it, encrypted. If you set a password, the
-keys of Claude and other AI services are encrypted with it on the disk. Your
+keys of Claude and other AI services and the sign-ins of Calendar and Mail are
+encrypted with it on the disk. Your
 files are not, and neither are the backup passphrase and the passwords, keys and
 sign-in tokens of backup destinations, cloud accounts included: these are sealed
 with a key kept on the same disk. Whoever has the disk can read them all and open
@@ -175,8 +176,8 @@ encrypted backups if you set them up. The copies on your disk are not
 encrypted. Passwords, sign-in tokens and the private addresses of published
 calendars are kept there encrypted, so that you stay signed in, until you
 remove the account in the app. If you have not set a FoddiOS password, the
-key that opens them is on the same disk: whoever takes the disk could read
-them. Disconnecting a Microsoft account here does
+key that opens them is on the same disk: whoever takes the disk, or a
+program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
 [account.live.com](https://account.live.com/consent/Manage) or, for a work
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
