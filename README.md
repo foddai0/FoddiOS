@@ -82,7 +82,7 @@ make run    # boot it in QEMU
 make test   # headless boot test (BIOS + UEFI)
 ```
 
-Requirements and VirtualBox notes are in [docs/BUILDING.md](docs/BUILDING.md);
+What a computer needs to run FoddiOS is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md). Build requirements and VirtualBox notes are in [docs/BUILDING.md](docs/BUILDING.md);
 publishing updates is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Where it's going
