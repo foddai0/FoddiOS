@@ -283,7 +283,7 @@ WEB = {
     # click handler that recolours a box and arms a timer, and a timer that
     # adds a box. The test finds the colours on the screen.
     "/web/script.html": ("text/html; charset=utf-8", b"""<!doctype html><title>Script</title>
-<body style="margin:0"><div id="menu"></div><div id="box" style="height:120px;background:#ffffff">box</div>
+<body style="margin:0"><div id="menu"></div><div id="box" style="padding:40px 16px;background:#ffffff">box</div>
 <script src="menu.js"></script>
 <script>
 document.getElementById('menu').addEventListener('click', e => {
@@ -293,7 +293,8 @@ document.getElementById('menu').addEventListener('click', e => {
   console.log('clicked', e.target.textContent);
   setTimeout(() => {
     const late = document.createElement('div');
-    late.style.cssText = 'height:80px;background:#0891b2';
+    late.style.cssText = 'padding:30px 16px;background:#0891b2';
+    late.textContent = 'timer';
     document.body.appendChild(late);
     console.log('timer fired');
   }, 200);
