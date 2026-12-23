@@ -26,6 +26,7 @@ release moves it under its version when `develop` is merged into `main`.
   calendar addresses are kept encrypted by `authd`, for each app apart and
   only for the server they were given for. Without a FoddiOS password the
   key is on the same disk. Removing an account deletes them.
+- Network on the Dell PowerEdge R710's built-in ports (ADR-0102): a `bnx2` driver for the Broadcom NetXtreme II BCM5709 (first port, polled) with Broadcom's on-chip firmware, its chip logic tested on the host against a model of the controller; `make test-r710` now boots the installer from a USB stick on a USB 2 controller.
 - Mail (ADR-0093): a new app for several mailboxes at once: Microsoft
   (personal and work, in builds registered with Microsoft), Gmail and iCloud
   with an app password (where the service offers one), and other IMAP and
