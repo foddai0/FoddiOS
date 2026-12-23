@@ -223,6 +223,10 @@ release moves it under its version when `develop` is merged into `main`.
 ### Fixed
 - The SMB server answers the pings (ECHO) that idle clients send outside
   their session.
+- eventd says when an error reached the journal on the disk, and the crash
+  test waits for that before it stops the machine: on a slow disk the test
+  could stop it before the write. The crash test's journal checks now say
+  what failed instead of stopping silently.
 - The desktop test no longer types into the Start menu before it opens:
   `app:` waits for the shell's answer to its own Ctrl+Escape, not for an
   older "start menu open" line. The shell now logs when the Start menu
