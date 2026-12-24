@@ -440,7 +440,7 @@ release moves it under its version when `develop` is merged into `main`.
   ended instead of walking it from the start (writing a file in order no
   longer slows down as it grows), and a new long name's short alias is
   chosen in one pass over the folder instead of one pass for each `~N`
-  already taken. `fs-check` times a 16 MiB write and 200 files with the
+  already taken. `fs-check` times a 4 MiB write and 64 files with the
   same long start in one folder in the desktop test, and `make test`
   checks that it finishes.
 - What goes to Claude also loses file names with an apostrophe before a
