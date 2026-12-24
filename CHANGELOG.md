@@ -9,6 +9,8 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Security
+- The kernel checks the range of a narrowed I/O port capability more
+  strictly, with a new self test.
 - Release images trust no key of the build machine (LEG5, ADR-0030): neither
   the test root CA of the `foddios.test` servers nor the test update key is
   built in when `FODDIOS_RELEASE` is set; `make test-release` checks every
