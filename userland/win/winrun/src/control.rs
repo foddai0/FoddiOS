@@ -69,6 +69,8 @@ struct Child {
     ep: Handle,
     /// Let go: past its gate, answered by its service thread.
     running: bool,
+    /// The token its main thread impersonates, as this process set it.
+    main_token: Option<Arc<crate::sync::Waitable>>,
 }
 
 struct Children(UnsafeCell<Vec<Child>>);
@@ -91,7 +93,7 @@ pub fn endpoint() -> Option<Handle> {
 
 /// Remembers the child `pid` at its gate behind `ep`.
 pub fn started(pid: u32, ep: Handle) {
-    children().push(Child { pid, ep, running: false });
+    children().push(Child { pid, ep, running: false, main_token: None });
 }
 
 /// Whether the child `pid` waits at its gate.
@@ -208,15 +210,26 @@ fn read_page(mem: Handle, len: usize) -> String {
 
 /// Has the child's main thread impersonate `token` (encoded as in the
 /// launch block), or stop impersonating with `None`.
-pub fn thread_token(pid: u32, token: Option<&crate::security::Token>) -> Result<(), u32> {
+pub fn thread_token(pid: u32, token: Option<crate::security::Token>) -> Result<(), u32> {
     let mut msg = Message::new(OP_THREAD_TOKEN);
-    if let Some(t) = token {
+    if let Some(t) = &token {
         let text = t.encode();
         msg.cap = text_page(text.as_bytes())? as u64;
         msg.data[0] = text.len() as u64;
         msg.data[1] = 1;
     }
-    request(pid, msg).map(|_| ())
+    request(pid, msg)?;
+    // Kept for `OpenThreadToken` on the child's thread handle.
+    if let Some(c) = children().iter_mut().find(|c| c.pid == pid) {
+        c.main_token = token.map(crate::security::impersonation);
+    }
+    Ok(())
+}
+
+/// The token the child's main thread impersonates, as set by
+/// `thread_token`.
+pub fn main_token(pid: u32) -> Option<Arc<crate::sync::Waitable>> {
+    children().iter().find(|c| c.pid == pid).and_then(|c| c.main_token.clone())
 }
 
 /// Maps a view of `m` in the child: returns its address there.

@@ -501,10 +501,18 @@ pub(super) extern "win64" fn OpenThreadToken(
         threads::current_id()
     } else {
         match super::synch::object(thread).map(|o| match *o.kind() {
-            Kind::Thread { id, .. } => Some(id),
+            Kind::Thread { id, .. } => Some(Ok(id)),
+            Kind::Process { pid, .. } => Some(Err(pid)),
             _ => None,
         }) {
-            Some(Some(id)) => id,
+            Some(Some(Ok(id))) => id,
+            // A child's main thread: the token this process gave it.
+            Some(Some(Err(pid))) => {
+                return match crate::control::main_token(pid) {
+                    Some(w) => put_handle(out, files::insert(Object::Waitable(w))),
+                    None => fail(ERROR_NO_TOKEN, FALSE),
+                };
+            }
             _ => return fail(error::INVALID_HANDLE, FALSE),
         }
     };
@@ -541,7 +549,7 @@ extern "win64" fn SetThreadToken(thread: *const u64, handle: u64) -> BOOL {
                         None => return fail(error::INVALID_HANDLE, FALSE),
                     }
                 };
-                return match crate::control::thread_token(pid, token.as_ref()) {
+                return match crate::control::thread_token(pid, token) {
                     Ok(()) => TRUE,
                     Err(e) => fail(e, FALSE),
                 };
