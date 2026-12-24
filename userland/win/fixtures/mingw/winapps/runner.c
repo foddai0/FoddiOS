@@ -197,7 +197,7 @@ static void chromium_tests(void)
     WriteFile(f, html, (DWORD)strlen(html), &n, NULL);
     CloseHandle(f);
     long code = run("C:\\winapps\\chromium\\content_shell.exe",
-                    "content_shell.exe --no-sandbox --run-web-tests C:\\winapps\\chromium\\hello.html",
+                    "content_shell.exe --no-sandbox --disable-system-font-check --run-web-tests C:\\winapps\\chromium\\hello.html",
                     dir, NULL, out);
     char text[1024] = {0};
     f = CreateFileA(out, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
