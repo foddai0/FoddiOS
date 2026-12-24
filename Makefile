@@ -1362,7 +1362,7 @@ test-boot-desktop: test-deps
 	      "browser: loaded https://foddios.test:8443/web/app.html (status 200" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
-	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
+	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: speed ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" \
 	      "settings: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "settings: gateway 10.0.2.2 answered in" \

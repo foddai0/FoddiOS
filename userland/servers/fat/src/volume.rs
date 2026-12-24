@@ -360,6 +360,12 @@ impl Volume {
         Ok(Some(cluster))
     }
 
+    /// Records that cluster number `index` of the chain starting at `first`
+    /// is `cluster`, for the next [`Volume::cluster_at`].
+    pub fn remember_chain(&mut self, first: u32, index: u64, cluster: u32) {
+        self.chain_cache = Some((first, index, cluster));
+    }
+
     /// The cluster after `cluster` in its chain, or `None` at the end.
     pub fn next(&mut self, cluster: u32) -> Result<Option<u32>, i64> {
         let next = self.fat_get(cluster)?;

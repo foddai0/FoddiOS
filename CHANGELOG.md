@@ -433,6 +433,13 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- The FAT server writes large files and creates many files faster: a
+  write continues the file's cluster chain from where the last request
+  ended instead of walking it from the start (writing a file in order no
+  longer slows down as it grows), and a new long name's short alias is
+  chosen in one pass over the folder instead of one pass for each `~N`
+  already taken. `fs-check` times a 16 MiB write and 200 files with the
+  same long start in one folder, and `make test` checks that it finishes.
 - What goes to Claude also loses file names with an apostrophe before a
   space, such as `'Downloads/Mario' notes.pdf'`: the filter used to see the
   name end at that apostrophe and kept the rest (LEG16, ADR-0042).
