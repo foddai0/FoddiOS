@@ -124,6 +124,22 @@ the boot checks, so it never writes test files to their disk.
    API and links to `https://github.com/foddai0/foddios/releases/latest`,
    so nothing needs to change there.
 
+## Checking the real path
+
+`tools/real-update-check.sh [FROM-TAG]` installs a published release's ISO
+(default `v1.0.0`) on an empty virtual disk, puts a file on its data
+partition, boots it with a network that reaches the internet, waits until it
+has downloaded and installed the latest GitHub Release into slot b, restarts
+into it and checks that the new version confirms its trial boot and that the
+file is still there. It uses the real published files, so it needs a direct
+internet connection from QEMU (no proxy). Run it from `FROM-TAG` = the
+previous release after publishing a release. Before a release becomes the
+latest, attach its files to a pre-release `vX.Y.Z` and run the check with
+`SERVER=https://github.com/foddai0/foddios/releases/download/vX.Y.Z` from the
+previous release: the installed system is pointed at the pre-release's files,
+which installed machines do not see yet. It passed from 1.0.0 to
+1.1.0 on 2026-12-24.
+
 ## Testing locally
 
 `make test-install` runs the whole path against `tools/nethelper.py`, which
