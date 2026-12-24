@@ -1,11 +1,13 @@
 # ADR-0133: Chromium's content_shell in winrun, part 1
 
-- Status: accepted (2026-12-23)
+- Status: accepted (2026-12-23, completed 2026-12-24)
 
 ## Context
 Day 46 of the Windows plan (ADR-0040): Chromium's `content_shell`, the
 smallest program that runs Chromium's browser engine, must start in
-winrun and print its version (`content_shell --version`). It is the
+winrun and load a page. (The first plan was `content_shell --version`,
+but content_shell has no such switch: it opens its browser window
+whatever the arguments.) It is the
 first program of that size (a 250 MB executable, 506 124 relocations,
 about 4 000 imports from 60 DLLs, a third of them delay-loaded), and the
 first built with Microsoft's toolchain rather than MinGW.
@@ -15,9 +17,15 @@ Sources: Microsoft's public documentation on learn.microsoft.com
 `ACL`, `ACE_HEADER`, `EXPLICIT_ACCESS_W`, `TRUSTEE_W`, the Security
 Descriptor Definition Language, `IO_STATUS_BLOCK`,
 `FILE_FS_DEVICE_INFORMATION`, the delay-load helper's `DelayLoadInfo`
-and its exception codes, and `ProcessPrng`; the PE format specification.
+and its exception codes, `ProcessPrng`, GDI regions, DirectWrite
+(`IDWriteFactory1` to `3`, `IDWriteGlyphRunAnalysis`, font sets, font
+face references, `IDWriteFontFallback`), Active Accessibility, UI
+Automation providers, DbgHelp, `RTL_USER_PROCESS_PARAMETERS` and the
+growable function tables; the PE format specification.
 Chromium's own sources (BSD-style licence) were read only to learn why
-the program stopped where it did (for example `base/win/iat_patch_function.cc`);
+the program stopped where it did (for example
+`base/win/iat_patch_function.cc`, `base/memory/platform_shared_memory_region_win.cc`,
+`sandbox/win/src/broker_services.cc`, `ui/base/resource/resource_bundle.cc`);
 nothing from them is in FoddiOS. The MinGW-w64 headers served only to
 check constant values and structure offsets.
 
@@ -65,17 +73,69 @@ check constant values and structure offsets.
   rather than make up an answer. Event tracing has no sessions: events
   are dropped, as Windows drops them when nobody listens; event log
   entries go to the FoddiOS log.
+  - USER32 (`api/user32extra.rs`, about 60): hooks and event hooks
+    (registered, never called), display devices and settings from the
+    screen, `SetParent`, `FindWindowEx`, `SendMessageTimeout`, drawing
+    helpers; raw input, hot keys and layered windows are refused.
+  - GDI32 (`api/gdiextra.rs`): regions as lists of disjoint rectangles
+    (exact combinations; a selected clip region clips to its bounding
+    box), a DC for the display, `SetDIBits`, identity world transforms;
+    no OpenGL pixel formats.
+  - DirectWrite: glyph run analysis (`api/dwglyphs.rs`, alpha textures
+    from the bundled bitmap faces) and the later factory interfaces
+    (`api/dwrite3.rs`): font sets and their builder, face references,
+    the system fallback (every character to the bundled family closest
+    to the one asked for), `IDWriteFontCollection1`. Collections hold
+    only the bundled fonts: font files cannot become faces yet.
+  - Small DLLs and additions (`api/smalldlls.rs`): SHLWAPI, WTSAPI32,
+    PROPSYS, OLEACC and UIAutomationCore (no accessibility clients, so
+    no accessible objects), DbgHelp (no symbols; a stack walk stops at
+    once), and additions to OLE32, OLEAUT32 (by ordinal too), SHELL32,
+    USERENV, DWMAPI, UxTheme, IPHLPAPI, WinHTTP, URLMON; WinRT's
+    activation and HSTRING functions; registered waits and waitable
+    timers (`api/waits.rs`); more of Winsock and CRYPT32;
+    `NtQuerySection`; `RtlAddGrowableFunctionTable` (accepted: winrun's
+    unwinder walks the images' own tables only).
+- **Children stay reachable.** A child process winrun starts keeps a
+  thread answering its parent's control channel (ADR-0129) after it
+  runs, so the parent can still duplicate sections, files and pipe ends
+  into it, map views there and set its main thread's token
+  (`SetThreadToken`, which Chromium's sandbox calls). Named pipe ends
+  are passed on to children (Chromium's Mojo channel is one), and a
+  handle given to a child can be duplicated back from it.
+- **Handles keep their access.** `DuplicateHandle` records the access
+  asked for, and `NtQueryObject` reports it. A section duplicated
+  without write access is read-only, and asking write access to a
+  read-only section is refused: Chromium tells read-only shared memory
+  apart exactly that way.
+- **The PEB has process parameters** (sizes and flags only), which the
+  C runtime reads when a process ends.
 - **Clearer failures.** A delay-loaded import that is missing now names
   the DLL and function in the log (from the helper's `DelayLoadInfo`),
   as a missing ordinary import already did, and a failed `LoadLibrary`
   names the DLL. `LoadLibrary` of the program's own file name returns
-  the program.
+  the program. An unhandled exception prints the image offsets of the
+  frames above it (walked with the program's unwind information), and a
+  Chromium-style child names its role when it starts.
+- **The test.** `make test-winapps` writes a page whose script logs a
+  line to the console and closes the window, runs
+  `content_shell --no-sandbox --single-process --disable-gpu
+  --enable-logging=stderr` on it and looks for the line in the browser's
+  log; content_shell then ends by itself with code 0. One process for
+  now: in the multi-process mode the GPU and network processes start but
+  end at once and are started again (next step). Chromium's sandbox is
+  not supported (`--no-sandbox`): it writes into its children's memory.
+  The snapshot has no ANGLE or SwiftShader, so there is no GPU
+  (`--disable-gpu`).
 
 ## Consequences
-- content_shell runs in winrun under test; the test boots with 2 GiB of
-  memory and a 768 MiB test disk, and needs the network once to fetch
-  the program.
+- content_shell loads a page in winrun under test; the test boots with
+  4 GiB of memory (every process reads the 250 MB executable into its
+  own memory; sharing image pages between processes is in
+  docs/BACKLOG.md) and a 768 MiB test disk, and needs the network once
+  to fetch the program.
 - Programs that rely on per-object security (setting a DACL to keep
   another program out) get no such protection from winrun; FoddiOS's
   sandbox gives its own.
-- Later days (47 onwards) start the GPU and renderer processes.
+- Next: the multi-process mode (GPU, network and renderer processes),
+  then Chrome itself (days 52 and 53 of the plan).

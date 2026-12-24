@@ -22,7 +22,7 @@ the program's files and shortcuts), **started** (its window appears),
 
 | Program | Built on | Downloaded | Installed | Started | Usable | Next step |
 |---------|----------|------------|-----------|---------|--------|-----------|
-| Chromium content_shell r1781464 (engine only, zip) | Chromium | yes (test disk) | not needed | starts, stops during start-up | no | days 46–49 |
+| Chromium content_shell r1781464 (engine only, zip) | Chromium | yes (test disk) | not needed | loads a local page and runs its script with `--single-process` (day 46) | no | days 47–49 |
 | Google Chrome (offline installer, x64) | Chromium | harness ready (ADR-0140) | no | no | no | days 50–52 |
 | Spotify (`SpotifySetup.exe`) | Chromium Embedded Framework | harness ready (ADR-0140) | no | no | no | days 53–55; signing in is Valerio's |
 | Microsoft Edge | Chromium, installed through Windows Installer (MSI) | no | no | no | no | after the MSI engine (day 56) |

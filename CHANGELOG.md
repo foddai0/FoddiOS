@@ -8,6 +8,9 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- Windows programs: Chromium's content_shell loads a page in winrun in one process (day 46, ADR-0133): GDI regions, DirectWrite factories 1 to 3 and glyph run analysis, accessibility stubs, named pipes and files passed to children, handle access, process parameters in the PEB.
+
 ### Security
 - Release images trust no key of the build machine (LEG5, ADR-0030): neither
   the test root CA of the `foddios.test` servers nor the test update key is

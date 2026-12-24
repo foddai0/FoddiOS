@@ -281,3 +281,12 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - Gate before speech weights are in the Models catalog (legal review 2026-12-24): the voice switch in Settings (off until the user turns it on) or a one-time notice the first time Ctrl+Shift+Space is pressed, in `locale/en.txt` and `locale/it.txt`: what is said after the assistant starts listening is turned into text on this computer and sent to the AI service like typed text, other voices in the room may be included, the sound never leaves the computer. The panel's `listen()` does nothing until it is accepted.
 - Show the transcript for about 1.5 s before it is sent, cancellable with Escape, or record in ADR-0109 that it is sent at once.
 - Question for a lawyer before release with real weights: is ADR-0109's bystander notice, with the household exemption (GDPR art. 2(2)(c)), enough for visitors' voices captured and sent as text to a US provider?
+
+## Chromium content_shell (day 46, ADR-0133)
+- Multi-process mode: the GPU and network children exit with code 0 and the browser starts them again; content_shell runs only with `--single-process` (day 47).
+- Chromium's sandbox: writing into a child's memory and the interceptions it sets are not done; the test runs with `--no-sandbox`.
+- Each process reads the whole 250 MB image again: pages of one image are not shared between processes, so `make test-winapps` needs 4 GiB.
+- Log and leveldb files fail to rename on FAT ("Could not rename file").
+- Font files cannot become faces yet (no outline rasterizer); everything draws with the bundled family.
+- Function tables added at run time (RtlAddFunctionTable, growable tables) are recorded but not used by the unwinder.
+- Events, mutexes and other kinds of handles are not passed to children by inheritance.
