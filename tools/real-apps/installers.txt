@@ -1,0 +1,13 @@
+# Official installers of real Windows programs for the boot tests (ADR-0113).
+# They are downloaded at test time on the build machine, checked against the
+# SHA-256 pinned here, and put only on a test disk: never in the repository,
+# never on a FoddiOS image, never published.
+#
+# name  file  sha256 (or "unpinned")  url
+#
+# A maker's "latest" address serves a new build after each release; the
+# pinned sum then no longer matches and the fetch stops. Run
+# `tools/fetch-winapp.sh --pin NAME` to see the new sum, check the file's
+# signature (osslsigncode verify), and pin it here.
+chrome   ChromeStandaloneSetup64.exe  unpinned  https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe
+spotify  SpotifySetup.exe             unpinned  https://download.scdn.co/SpotifySetup.exe

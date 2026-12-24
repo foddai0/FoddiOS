@@ -48,6 +48,13 @@ running OpenSSL; no OpenSSL code is used.
 | [zlib](https://github.com/madler/zlib) 1.3.1 (commit 51b7f2ab): `example` and `minigzip` | The same test, the same way | zlib licence (`LICENSE`) |
 | [bzip2](https://gitlab.com/bzip2/bzip2) 1.0.8 (commit 6a8690fc), with its sample files | The same test, the same way | bzip2's BSD-style licence (`LICENSE`) |
 
+### Makers' installers downloaded at test time (not stored in the repository or the images)
+
+| Component | Used for | Terms |
+|-----------|----------|-------|
+| Google Chrome for Windows x64, standalone offline installer (`ChromeStandaloneSetup64.exe`), from dl.google.com | The tests of real installers (ADR-0140): `tools/fetch-winapp.sh` downloads it on the build machine and checks its pinned SHA-256; `make real-apps-disk` copies it onto a test disk only. Never redistributed. | Google Chrome Terms of Service and Additional Terms |
+| Spotify for Windows (`SpotifySetup.exe`), from download.scdn.co | The same, the same way | Spotify Terms of Use |
+
 ### Test tools built from source at build time (not stored in the repository or the images)
 
 | Component | Used for | License |
