@@ -123,11 +123,11 @@ check constant values and structure offsets.
   Chromium-style child names its role when it starts.
 - **The test.** `make test-winapps` writes a page whose script logs a
   line to the console and closes the window, runs
-  `content_shell --no-sandbox --single-process --disable-gpu
-  --enable-logging=stderr` on it and looks for the line in the browser's
-  log; content_shell then ends by itself with code 0. One process for
-  now: in the multi-process mode the GPU and network processes start but
-  end at once and are started again (next step). Chromium's sandbox is
+  `content_shell --no-sandbox --disable-gpu --enable-logging=stderr` on
+  it and looks for the line in the browser's log; content_shell then
+  ends by itself with code 0. On day 46 this needed `--single-process`;
+  day 47 made the multi-process mode work (below), and the test checks
+  that a renderer and a utility process started. Chromium's sandbox is
   not supported (`--no-sandbox`): it writes into its children's memory.
   The snapshot has no ANGLE or SwiftShader, so there is no GPU
   (`--disable-gpu`).
@@ -141,5 +141,39 @@ check constant values and structure offsets.
 - Programs that rely on per-object security (setting a DACL to keep
   another program out) get no such protection from winrun; FoddiOS's
   sandbox gives its own.
-- Next: the multi-process mode (GPU, network and renderer processes),
-  then Chrome itself (days 52 and 53 of the plan).
+- Next: Chromium's sandbox, the page's pixels and input (day 48), then
+  Chrome itself.
+
+## Day 47: the multi-process mode
+
+Without `--single-process`, the browser starts a GPU process, the network
+service and the storage service (utility processes) and a renderer, each
+connected to it by a Mojo channel over a named pipe. They all ended a few
+seconds after starting: the browser closed its end of each channel.
+
+The cause: a child sends handles it made itself (shared memory for Mojo's
+buffers, mostly) by value, and the browser, which brokers handles,
+duplicates them out of the child with `DuplicateHandle` and
+`DUPLICATE_CLOSE_SOURCE`. winrun could duplicate back only the handles
+the parent had given the child, so these failed, Mojo took the message as
+bad and closed the channel, and the child, seeing the channel go, ended
+with code 0.
+
+- **A child describes its own handles.** A new set-up request
+  (`OP_EXPORT`) asks the child for one of its handles: it answers with
+  the kind (section, file, anonymous or named pipe end), what it takes to
+  open the object again (a copy of the memory object, or the path in a
+  page), and the access the handle grants. The parent makes its own
+  handle from that, as for the handles it gave, and closes the child's
+  when asked to. Other kinds (events, mutexes, semaphores) cannot cross
+  processes yet: the child logs it and the call fails with
+  `ERROR_NOT_SUPPORTED`. A failed duplication out of a child is logged.
+- **The parent keeps only a send right** on a child's set-up channel (from
+  the day 46 work), so a request to a child that has ended fails at once.
+- **Each process names its process id** when it starts ("starting ...
+  (renderer) as process N"), to match Chromium's log lines (which start
+  with the process id) to the processes.
+
+The GPU process still fails to make a GL context (the snapshot has no
+ANGLE or SwiftShader) and is started once more before the browser
+draws in software; that is expected until a GL implementation exists.

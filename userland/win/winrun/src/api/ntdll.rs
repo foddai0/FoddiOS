@@ -997,7 +997,7 @@ const OBJECT_HANDLE_FLAG_INFORMATION: u32 = 4;
 /// opened for reading and writing (FILE_GENERIC_READ | FILE_GENERIC_WRITE,
 /// without WRITE_DAC); a section by `CreateFileMapping` has all access, a
 /// read-only one read and query access.
-pub(super) fn granted_access(handle: u64, type_name: &str) -> u32 {
+pub(crate) fn granted_access(handle: u64, type_name: &str) -> u32 {
     if let Some(m) = files::access(handle) {
         return m;
     }
@@ -1017,7 +1017,7 @@ pub(super) fn default_access(handle: u64) -> u32 {
 }
 
 /// The NT type name of the object behind a handle.
-pub(super) fn kind_name(handle: u64) -> Option<&'static str> {
+pub(crate) fn kind_name(handle: u64) -> Option<&'static str> {
     type_name(handle)
 }
 
