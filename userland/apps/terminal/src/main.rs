@@ -943,11 +943,35 @@ impl<'a> Term<'a> {
         match (sub, name) {
             ("images" | "ls", _) => self.ct_images(),
             ("pull", Some(image)) => self.ct_pull(d, win, image),
-            ("run", Some("-d")) => match rest[..n_rest].split_first() {
-                Some((image, args)) => self.ct_run(d, win, image, args, true),
-                None => self.print(tr(lang, "term.ct.usage")),
-            },
-            ("run", Some(image)) => self.ct_run(d, win, image, &rest[..n_rest], false),
+            ("run", Some(first)) => {
+                // run [-d] [-p outer:inner]... <image> [args]
+                let mut all = [""; 33];
+                all[0] = first;
+                all[1..=n_rest].copy_from_slice(&rest[..n_rest]);
+                let all = &all[..=n_rest];
+                let mut i = 0;
+                let mut background = false;
+                let mut ports = [""; 8];
+                let mut n_ports = 0;
+                while i < all.len() {
+                    match all[i] {
+                        "-d" => background = true,
+                        "-p" if i + 1 < all.len() && n_ports < 8 => {
+                            i += 1;
+                            ports[n_ports] = all[i];
+                            n_ports += 1;
+                        }
+                        _ => break,
+                    }
+                    i += 1;
+                }
+                match all[i..].split_first() {
+                    Some((image, args)) => {
+                        self.ct_run(d, win, image, args, &ports[..n_ports], background)
+                    }
+                    None => self.print(tr(lang, "term.ct.usage")),
+                }
+            }
             ("ps", _) => self.ct_ps(),
             ("logs", _) => self.ct_logs(),
             ("rmi", Some(image)) => {
@@ -1063,14 +1087,36 @@ impl<'a> Term<'a> {
         win: &mut Surface,
         image: &str,
         args: &[&str],
+        ports: &[&str],
         background: bool,
     ) {
         let lang = self.lang;
+        // The same rule as containersd's and netd's, said before anything
+        // starts.
+        for p in ports {
+            let ok = p.split_once(':').is_some_and(|(o, i)| {
+                o.parse::<u16>().is_ok_and(|o| (1024..49152).contains(&o))
+                    && i.parse::<u16>().is_ok_and(|i| i != 0)
+            });
+            if !ok {
+                let mut t = Text::<240>::new();
+                let _ = write!(t, "{p}: {}", tr(lang, "term.ct.bad_port"));
+                return self.print(t.as_str());
+            }
+        }
         let Some(c) = self.containers.as_mut() else { return };
-        if let Err(e) = c.run(image, args) {
+        if let Err(e) = c.run_published(image, args, ports) {
             let mut t = Text::<240>::new();
             let _ = write!(t, "{image}: {}", ct_error(lang, e));
             return self.print(t.as_str());
+        }
+        if !ports.is_empty() {
+            let mut t = Text::<400>::new();
+            let _ = write!(t, "{}", tr(lang, "term.ct.published"));
+            for p in ports {
+                let _ = write!(t, " {p}");
+            }
+            self.print(t.as_str());
         }
         let mut t = Text::<700>::new();
         if background {

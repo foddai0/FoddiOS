@@ -184,6 +184,7 @@ fn main(_start: Start) -> i32 {
         }
     };
     println!("ct-agent: the image is ready ({} layers)", job.layers);
+    run::network();
     // The child reports a failed start through this pipe; a successful
     // execve closes it.
     let (Ok((report_r, report_w)), Ok((out_r, out_w))) = (pipe_cloexec(), pipe_cloexec()) else {

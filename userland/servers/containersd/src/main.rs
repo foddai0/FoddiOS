@@ -56,11 +56,29 @@ fn test_list(disk: &mut Mount) -> String {
     String::from_utf8(buf).unwrap_or_default()
 }
 
+/// `outer:inner`, two ports.
+/// `outer:inner`, with the outer port in the range netd publishes
+/// (1024 to 49151: never a system port, never one of NAT's own).
+fn port_pair(text: &str) -> Option<(u16, u16)> {
+    let (o, i) = text.split_once(':')?;
+    let (o, i): (u16, u16) = (o.parse().ok()?, i.parse().ok()?);
+    ((1024..49152).contains(&o) && i != 0).then_some((o, i))
+}
+
+/// A test list line `run [-p outer:inner]... <name> [args]`.
 fn run_test(disk: &mut Mount, line: &str) {
-    let mut words = line.split_whitespace();
+    let mut words = line.split_whitespace().peekable();
+    let mut ports = Vec::new();
+    while words.peek() == Some(&"-p") {
+        words.next();
+        match words.next().and_then(port_pair) {
+            Some(p) => ports.push(p),
+            None => return,
+        }
+    }
     let Some(name) = words.next() else { return };
     let args: Vec<String> = words.map(String::from).collect();
-    jobs::run_now(disk, jobs::Request::Run(String::from(name), args));
+    jobs::run_now(disk, jobs::Request::Run(String::from(name), args, ports));
 }
 
 /// The registry host of an image name, without its port.
@@ -155,12 +173,21 @@ fn answer(
         CT_RUN => {
             let text = request_text(buf, msg.data[0])?;
             let mut parts = text.split('\0').map(String::from);
+            // The first data[1] parts are published ports, `outer:inner`.
+            let mut ports = Vec::new();
+            for _ in 0..msg.data[1].min(8) {
+                ports.push(parts.next().as_deref().and_then(port_pair).ok_or(EINVAL)?);
+            }
             let name = parts.next().filter(|n| !n.is_empty()).ok_or(EINVAL)?;
             let args: Vec<String> = parts.collect();
             let d = disk.as_mut().ok_or(EIO)?;
             pull::image(d, &name)?;
-            println!("containersd: run of {name} asked for ({} arguments)", args.len());
-            jobs::start(jobs::Request::Run(name, args))?;
+            println!(
+                "containersd: run of {name} asked for ({} arguments, {} published ports)",
+                args.len(),
+                ports.len()
+            );
+            jobs::start(jobs::Request::Run(name, args, ports))?;
         }
         CT_JOB => {
             r.data = jobs::last(|o| {
@@ -216,6 +243,8 @@ fn answer(
 }
 
 fn main() -> i32 {
+    // Ports an earlier containersd left published (it ended mid-run).
+    http::unpublish_all();
     let mut disk = match Mount::connect(VFS, "disk", DISK_BUF) {
         Ok(mut disk) => match store::prepare(&mut disk) {
             Ok(()) => {

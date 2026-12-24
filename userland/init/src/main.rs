@@ -354,10 +354,12 @@ fn main() -> i32 {
     let llmapi_llmd = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 4).expect("init: mint");
     let llmd_apps = ipc::cap_mint(llmd_ep, rights::SEND | rights::GRANT, 2).expect("init: mint");
     // containersd's endpoint (containers, ADR-0056) and its network
-    // badge (56, after the ADR's number) for image pulls.
+    // badge (56, after the ADR's number) for image pulls, which may also
+    // publish the container host's ports.
     let containersd_ep = ipc::endpoint_create().expect("init: endpoint");
     let containersd_net =
-        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56).expect("init: mint");
+        ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 56 | libfoddi::net::BADGE_PUBLISH)
+            .expect("init: mint");
     // The container host's port on netd's switch: machine 30, which vmmd
     // never uses (its machines start at 32).
     let containersd_vm =

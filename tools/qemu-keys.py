@@ -27,6 +27,9 @@ Actions:
                   present end (and `seen` all of it): for a test with two
                   machines, where what this one does shows in the other's log
   mon:COMMAND     any monitor command (+ is a space), e.g. mon:device_del+usbstick
+  tcp:PORT:TEXT   connects to PORT on this machine (a QEMU_HOSTFWD forward) and
+                  waits until the answer holds TEXT (_ is a space), connecting
+                  again while it does not, for as long as an until waits
   app:ID          opens the app ID (its `id` in app.txt, ADR-0054) through the
                   Start menu's search: Ctrl+Escape, waits for the menu, the
                   id, Enter; then waits for the shell to say it opened it. Use it instead of clicking
@@ -214,6 +217,27 @@ def seen_anywhere(text, seconds):
     return False
 
 
+def tcp_answer(port, text, seconds):
+    """Connects to `port` on this machine until an answer holds `text`."""
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        answer = b""
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=10) as c:
+                while len(answer) < 4096:
+                    part = c.recv(4096)
+                    if not part:
+                        break
+                    answer += part
+        except OSError:
+            pass
+        if text.encode() in answer:
+            print(f"qemu-keys: port {port} answered {answer.decode(errors='replace').strip()!r}", file=sys.stderr)
+            return True
+        time.sleep(1)
+    return False
+
+
 def monitor(cmd, pause=0.15):
     s.sendall(f"{cmd}\n".encode())
     time.sleep(pause)
@@ -326,6 +350,12 @@ for i, action in enumerate(actions):
         replay_from = None
         continue
     start_waiting()
+    if action.startswith("tcp:"):
+        port, _, text = action[4:].partition(":")
+        text = text.replace("_", " ")
+        if not tcp_answer(int(port), text, UNTIL_SECONDS):
+            give_up(text)
+        continue
     if action.startswith("seen:"):
         text = action[5:].replace("_", " ")
         if not seen_anywhere(text, UNTIL_SECONDS):

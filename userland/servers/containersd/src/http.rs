@@ -25,13 +25,27 @@ static mut TLS: Buffers = Buffers::new();
 static mut STREAM: Streaming = Streaming::new();
 
 fn net() -> Result<&'static mut Net, i64> {
-    // SAFETY: containersd has one thread, and each caller uses the
-    // reference for one call at a time.
+    // SAFETY: network work is done by one thread at a time: the main
+    // thread before the job worker starts, then only the worker; each
+    // caller uses the reference for one call at a time.
     let slot = unsafe { &mut *core::ptr::addr_of_mut!(NET) };
     if slot.is_none() {
         *slot = Some(Net::connect(NETD, NET_BUF)?);
     }
     Ok(slot.as_mut().unwrap())
+}
+
+/// Publishes TCP port `outer` of this computer to `inner` of the NAT
+/// machine `mac` (netd, ADR-0056).
+pub fn publish(outer: u16, inner: u16, mac: [u8; 6]) -> Result<(), i64> {
+    net()?.publish(outer, inner, mac)
+}
+
+/// Ends every port containersd published.
+pub fn unpublish_all() {
+    if let Ok(n) = net() {
+        let _ = n.unpublish(0);
+    }
 }
 
 pub struct Tcp {
