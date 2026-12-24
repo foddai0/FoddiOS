@@ -405,8 +405,26 @@ impl Volume {
         Ok(c)
     }
 
-    /// Frees the chain starting at `first`.
+    /// Frees the chain starting at `first`. Each FAT sector is written once
+    /// for all the entries of the chain it holds, not once per cluster: a
+    /// file of thousands of small clusters is freed in seconds, not minutes.
+    /// A crash part-way leaves the clusters not yet freed lost, as before.
     pub fn free_chain(&mut self, first: u32) -> Result<(), i64> {
+        let per_sector = SECTOR as u32 / 4;
+        // The FAT sector (as an index) with changes not yet written.
+        let mut dirty: Option<u32> = None;
+        let r = self.free_entries(first, per_sector, &mut dirty);
+        // Written on errors too, so the disk matches the cached sector.
+        let stored = if dirty.is_some() { self.fat_store() } else { Ok(()) };
+        r.and(stored)
+    }
+
+    fn free_entries(
+        &mut self,
+        first: u32,
+        per_sector: u32,
+        dirty: &mut Option<u32>,
+    ) -> Result<(), i64> {
         let mut cluster = Some(first);
         let mut guard = 0;
         while let Some(c) = cluster {
@@ -414,8 +432,14 @@ impl Volume {
                 return Err(EIO);
             }
             guard += 1;
+            // Before the cache moves to another sector, write this one.
+            if dirty.is_some_and(|d| d != c / per_sector) {
+                self.fat_store()?;
+                *dirty = None;
+            }
             cluster = self.next(c)?;
-            self.fat_set(c, 0)?;
+            self.fat_put(c, 0)?;
+            *dirty = Some(c / per_sector);
             self.free_hint = self.free_hint.min(c);
         }
         Ok(())
