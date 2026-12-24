@@ -39,6 +39,7 @@ const TESTS: &[Test] = &[
     Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
     Test { name: "efi::fault_recovery", run: tests::efi_fault_recovery },
     Test { name: "serial::log_ring", run: tests::log_ring },
+    Test { name: "smp::threads_on_several_processors", run: tests::threads_on_several_processors },
 ];
 
 pub fn run_all() -> ! {
@@ -419,6 +420,35 @@ mod tests {
         while ticks() < start + 5 {
             wait();
         }
+    }
+
+    /// With processors that take threads (`smp`), busy threads end up on
+    /// more than one of them (ADR-0141). Without, nothing to check.
+    pub fn threads_on_several_processors() {
+        if crate::smp::scheduling_cpus() < 2 {
+            return;
+        }
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        let ticks = crate::arch::cpu::tsc_hz() / 5;
+        let ids: Vec<_> = (0..4)
+            .map(|_| {
+                sched::spawn("busy", Priority::Normal, move || {
+                    let end = crate::arch::cpu::rdtsc() + ticks;
+                    while crate::arch::cpu::rdtsc() < end {
+                        let c = crate::arch::context::without_interrupts(|| {
+                            crate::arch::percpu::this().index
+                        });
+                        SEEN.fetch_or(1 << (c % 64), Ordering::Relaxed);
+                        core::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        for id in ids {
+            sched::join(id);
+        }
+        let seen = SEEN.load(Ordering::Relaxed).count_ones();
+        assert!(seen >= 2, "busy threads ran on {seen} processor(s) only");
     }
 
     /// Frees what exited threads left before a test counts free frames:
