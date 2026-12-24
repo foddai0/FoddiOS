@@ -5,11 +5,13 @@
 //!
 //! The coverage comes from the bundled bitmap face closest to the
 //! requested pixel size, as `ID2D1RenderTarget::DrawGlyphRun` draws it.
-//! An aliased run gives the 1x1 texture (one byte a pixel, 0 or 255); any
-//! other gives the ClearType 3x1 texture, the same coverage in each of
-//! its three bytes (FoddiOS renders text in greyscale).
+//! An aliased run gives the 1x1 texture (one byte a pixel, 0 or 255), and
+//! so does a greyscale one (`IDWriteFactory2` and later); any other gives
+//! the ClearType 3x1 texture, the same coverage in each of its three bytes
+//! (FoddiOS renders text in greyscale).
 
 use super::com::{E_INVALIDARG, E_POINTER, Guid, HRESULT, S_OK, VTable, guarded};
+use super::d2d1::float_args;
 use super::dwrite::{self, font_info};
 use super::dxgi::{self, Com, make, put, query, release};
 use crate::gdi;
@@ -21,7 +23,17 @@ const E_NOT_SUFFICIENT_BUFFER: HRESULT = 0x8007_007a_u32 as i32;
 const IID_GLYPH_RUN_ANALYSIS: Guid =
     Guid::new(0x7d97dbf7, 0xe085, 0x42d4, [0x81, 0xe3, 0x6a, 0x88, 0x3b, 0xde, 0xd1, 0x18]);
 
+float_args! {
+    winrun_dw_glyph_run_analysis => f_glyph_run_analysis, 4;
+}
+
+/// The factory's entry: `pixelsPerDip` comes in XMM2.
+pub(super) const fn entry() -> *const () {
+    winrun_dw_glyph_run_analysis as *const ()
+}
+
 const RENDERING_MODE_ALIASED: u32 = 1;
+const ANTIALIAS_GRAYSCALE: u32 = 1;
 const TEXTURE_ALIASED_1X1: u32 = 0;
 const TEXTURE_CLEARTYPE_3X1: u32 = 1;
 
@@ -34,7 +46,8 @@ struct Glyph {
 }
 
 pub struct Analysis {
-    aliased: bool,
+    /// The texture it has is the 1x1 one (aliased or greyscale runs).
+    one_byte: bool,
     /// left, top, right, bottom of all coverage, in pixels.
     bounds: [i32; 4],
     glyphs: Vec<Glyph>,
@@ -70,15 +83,54 @@ fn rf(p: u64, at: u64) -> f32 {
 }
 
 /// `CreateGlyphRunAnalysis(glyphRun, pixelsPerDip, transform, renderingMode,
-/// measuringMode, baselineOriginX, baselineOriginY, out)`.
+/// measuringMode, baselineOriginX, baselineOriginY, out)` (the floats as
+/// their bits).
 #[allow(clippy::too_many_arguments)]
-pub(super) extern "win64" fn f_glyph_run_analysis(
+extern "win64" fn f_glyph_run_analysis(
     _this: u64,
     run: u64,
-    pixels_per_dip: f32,
+    pixels_per_dip: u32,
     transform: u64,
     mode: u32,
     _measuring: u32,
+    ox: u32,
+    oy: u32,
+    out: *mut u64,
+) -> HRESULT {
+    let (ppd, ox, oy) = (f32::from_bits(pixels_per_dip), f32::from_bits(ox), f32::from_bits(oy));
+    let aliased = mode == RENDERING_MODE_ALIASED;
+    analyze(run, ppd, transform, aliased, aliased, ox, oy, out)
+}
+
+/// `IDWriteFactory2::CreateGlyphRunAnalysis(glyphRun, transform,
+/// renderingMode, measuringMode, gridFitMode, antialiasMode, originX,
+/// originY, out)`, and the same in `IDWriteFactory3` (whose rendering
+/// modes number aliased the same). A greyscale run has the 1x1 texture.
+#[allow(clippy::too_many_arguments)]
+pub(super) extern "win64" fn f2_glyph_run_analysis(
+    _this: u64,
+    run: u64,
+    transform: u64,
+    mode: u32,
+    _measuring: u32,
+    _grid_fit: u32,
+    antialias: u32,
+    ox: u32,
+    oy: u32,
+    out: *mut u64,
+) -> HRESULT {
+    let aliased = mode == RENDERING_MODE_ALIASED;
+    let one_byte = aliased || antialias == ANTIALIAS_GRAYSCALE;
+    analyze(run, 1.0, transform, aliased, one_byte, f32::from_bits(ox), f32::from_bits(oy), out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn analyze(
+    run: u64,
+    pixels_per_dip: f32,
+    transform: u64,
+    aliased: bool,
+    one_byte: bool,
     ox: f32,
     oy: f32,
     out: *mut u64,
@@ -116,7 +168,6 @@ pub(super) extern "win64" fn f_glyph_run_analysis(
         let described = gdi::face(info.face);
         let drawn =
             gdi::face(gdi::match_face(-round_i(size * scale), info.weight, info.family == 1));
-        let aliased = mode == RENDERING_MODE_ALIASED;
         let mut glyphs = Vec::new();
         let mut bounds = [i32::MAX, i32::MAX, i32::MIN, i32::MIN];
         let mut pen = ox;
@@ -158,7 +209,7 @@ pub(super) extern "win64" fn f_glyph_run_analysis(
         if glyphs.is_empty() {
             bounds = [0; 4];
         }
-        put(out, make(Analysis { aliased, bounds, glyphs }));
+        put(out, make(Analysis { one_byte, bounds, glyphs }));
         S_OK
     })
 }
@@ -168,7 +219,7 @@ fn analysis(this: u64) -> &'static Analysis {
 }
 
 fn has(a: &Analysis, kind: u32) -> bool {
-    kind == if a.aliased { TEXTURE_ALIASED_1X1 } else { TEXTURE_CLEARTYPE_3X1 }
+    kind == if a.one_byte { TEXTURE_ALIASED_1X1 } else { TEXTURE_CLEARTYPE_3X1 }
 }
 
 fn write_rect(out: u64, r: [i32; 4]) {

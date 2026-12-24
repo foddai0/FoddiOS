@@ -30,6 +30,7 @@ pub mod dwglyphs;
 pub mod dwlayout;
 pub mod dwm;
 pub mod dwrite;
+pub mod dwrite3;
 pub mod dxbc;
 pub mod dxgi;
 pub mod envapi;
