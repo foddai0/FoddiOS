@@ -30,6 +30,7 @@ const STATUS_BUFFER_OVERFLOW: NTSTATUS = 0x8000_0005;
 const STATUS_PORT_NOT_SET: NTSTATUS = 0xC000_0353;
 
 exports! {
+    RtlAddGrowableFunctionTable, RtlDeleteGrowableFunctionTable, RtlGrowFunctionTable,
     NtClose, NtCreateSection, NtDuplicateObject, NtMapViewOfSection, NtOpenProcessToken,
     NtOpenProcessTokenEx, NtOpenThreadToken, NtOpenThreadTokenEx, NtQueryInformationProcess,
     NtQueryInformationToken, NtSetInformationToken, ZwOpenProcessToken, ZwOpenProcessTokenEx,
@@ -966,6 +967,32 @@ const OBJECT_TYPE_INFORMATION: u32 = 2;
 const OBJECT_HANDLE_FLAG_INFORMATION: u32 = 4;
 
 /// The NT type name of what a handle holds.
+// ---- Function tables of generated code --------------------------------------------
+
+/// `RtlAddGrowableFunctionTable(table, functions, count, max, rangeBase,
+/// rangeEnd)`: accepted like `RtlAddFunctionTable`. winrun's unwinder
+/// walks the images' own tables only, so frames of generated code (V8's)
+/// end a walk; exceptions do not pass through them in the programs seen.
+extern "win64" fn RtlAddGrowableFunctionTable(
+    table: *mut u64,
+    functions: u64,
+    _count: u32,
+    _max: u32,
+    _base: u64,
+    _end: u64,
+) -> NTSTATUS {
+    if table.is_null() || functions == 0 {
+        return 0xC000_000D; // STATUS_INVALID_PARAMETER
+    }
+    // SAFETY: the program passed room for the table's handle.
+    unsafe { table.write_unaligned(functions) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlGrowFunctionTable(_table: u64, _count: u32) {}
+
+extern "win64" fn RtlDeleteGrowableFunctionTable(_table: u64) {}
+
 /// The access a handle grants: the mask it was duplicated with, else what
 /// Windows grants by default for its kind of object. Files and pipes are
 /// opened for reading and writing (FILE_GENERIC_READ | FILE_GENERIC_WRITE,
@@ -988,6 +1015,11 @@ pub(super) fn granted_access(handle: u64, type_name: &str) -> u32 {
 /// The access a handle grants (see `granted_access`).
 pub(super) fn default_access(handle: u64) -> u32 {
     type_name(handle).map_or(0, |name| granted_access(handle, name))
+}
+
+/// The NT type name of the object behind a handle.
+pub(super) fn kind_name(handle: u64) -> Option<&'static str> {
+    type_name(handle)
 }
 
 fn type_name(handle: u64) -> Option<&'static str> {

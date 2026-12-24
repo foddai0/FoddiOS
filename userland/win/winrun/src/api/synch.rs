@@ -1036,8 +1036,10 @@ extern "win64" fn DuplicateHandle(
         }
         Err(e) => {
             if target_process != crate::process::CURRENT_PROCESS {
+                let kind = super::ntdll::kind_name(handle).unwrap_or("unknown");
+                let pid = child_pid(target_process);
                 libfoddi::println!(
-                    "winrun: DuplicateHandle into another process failed (error {e})"
+                    "winrun: DuplicateHandle of a {kind} handle into process {pid:?} failed (error {e})"
                 );
             }
             fail(e, FALSE)

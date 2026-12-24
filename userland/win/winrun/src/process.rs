@@ -34,7 +34,11 @@ pub mod teb {
 /// Offsets in the process environment block.
 pub mod peb {
     pub const IMAGE_BASE: u64 = 0x10;
+    pub const PROCESS_PARAMETERS: u64 = 0x20;
     pub const PROCESS_HEAP: u64 = 0x30;
+    /// Where the process parameters themselves are, in the PEB's page
+    /// (after the PEB's 0x7c8 bytes).
+    pub const PARAMETERS_AT: u64 = 0x800;
 }
 
 /// Handle of the one process heap (`GetProcessHeap`).
@@ -191,6 +195,18 @@ pub fn early_environment() -> Result<(), i64> {
     map_fresh(TEB, TEB_SIZE, 0, None)?;
     map_fresh(PEB, PAGE, 0, None)?;
     write64(PEB + peb::PROCESS_HEAP, PROCESS_HEAP);
+    // RTL_USER_PROCESS_PARAMETERS: only its sizes and flags (normalized,
+    // so its pointers would be addresses), which C runtimes read. The
+    // strings stay empty: programs get them from GetCommandLine and
+    // friends.
+    let params = PEB + peb::PARAMETERS_AT;
+    // SAFETY: the PEB page was just mapped; the parameters fit in it.
+    unsafe {
+        (params as *mut u32).write(0x440);
+        ((params + 4) as *mut u32).write(0x440);
+        ((params + 8) as *mut u32).write(1);
+    }
+    write64(PEB + peb::PROCESS_PARAMETERS, params);
     crate::threads::init_main()
 }
 

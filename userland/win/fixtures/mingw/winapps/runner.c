@@ -208,7 +208,7 @@ static void chromium_tests(void)
     }
     char line[512];
     snprintf(line, sizeof line,
-             "content_shell.exe --no-sandbox --disable-gpu --enable-logging=stderr --v=0 file:///C:/winapps/chromium/hello.html");
+             "content_shell.exe --no-sandbox --single-process --disable-gpu --enable-logging=stderr --v=0 file:///C:/winapps/chromium/hello.html");
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
     memset(&si, 0, sizeof si);

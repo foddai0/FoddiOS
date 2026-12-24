@@ -2784,7 +2784,7 @@ test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
-	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=2G QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=4G QEMU_DISK=$$img QEMU_DISK_RW=1 \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
 	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \

@@ -243,6 +243,10 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
 fn ntdll_lookup(name: &[u8]) -> Option<usize> {
     seh::lookup(name).or_else(|| ntdll::lookup(name)).or_else(|| match name {
         b"VerSetConditionMask" => version::lookup(name),
+        // Also exported by KERNEL32.
+        b"RtlAddFunctionTable" | b"RtlDeleteFunctionTable" | b"RtlCaptureStackBackTrace" => {
+            k32extra::lookup(name)
+        }
         _ => None,
     })
 }

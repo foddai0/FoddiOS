@@ -228,7 +228,14 @@ fn main() -> i32 {
         return 2;
     };
     let name = file.rsplit('/').next().unwrap_or(file);
-    println!("winrun: starting {path}");
+    // A Chromium-style child says what it is (`--type=renderer`).
+    let role = launch
+        .command_line
+        .as_deref()
+        .and_then(|c| c.split_whitespace().find_map(|a| a.strip_prefix("--type=")))
+        .map(|t| alloc::format!(" ({t})"))
+        .unwrap_or_default();
+    println!("winrun: starting {path}{role}");
     let win_path = files::windows_path(mount, file);
     let cwd = win_path.rsplit_once('\\').map_or("C:\\", |(d, _)| d);
     let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };
