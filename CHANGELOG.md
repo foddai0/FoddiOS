@@ -461,6 +461,9 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The account boot tests press a key at the lock screen only after the
+  shell says it is locked: on a busy machine the key could come first and
+  go to the desktop, so the sign-in screen never opened.
 - The network boot test gets 640 MiB, like the desktop one: with every
   Windows test program running at once, UEFI's 407 usable MiB ran out.
 - Boot tests no longer click beside their target on a busy machine: after

@@ -2921,15 +2921,15 @@ ACCOUNT_SCRIPT = wait:1 $(SETUP_NAME) until:shell:_setup_page_Password wait:0.5 
   a b c ret n o t t h e o n e ret n o t t h e o n e ret until:authd:_wrong_recovery_code wait:1 dump@0:build/screen-account-recover.ppm \
   esc until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_signed_in_as wait:1 dump@0:build/screen-account-back.ppm
 # On a copy of the disk whose files' key was damaged, both copies.
-ACCOUNT3_SCRIPT = wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
+ACCOUNT3_SCRIPT = seen:shell:_locked,_password_needed wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:the_key_of_the_encrypted_files_is_damaged \
   wait:1 dump@0:build/screen-account-damaged.ppm move:-3000,-2000 move:924,606 press release wait:2
 # On a copy without the files' key: the switch must not make a new one.
-ACCOUNT4_SCRIPT = wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
+ACCOUNT4_SCRIPT = seen:shell:_locked,_password_needed wait:1 a until:shell:_sign-in_screen $(ACCOUNT_KEYS) ret until:shell:_desktop_ready wait:2 \
   app:settings until:settings:_ready wait:1 move:-3000,-2000 move:144,402 press release until:settings:_page_accounts wait:1 \
   move:-3000,-2000 move:924,606 press release until:settings:_accounts:_the_key_of_the_encrypted_files_is_damaged_or_missing \
   wait:1 dump@0:build/screen-account-lost.ppm
-ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API seen:securityd:_encrypted_files_wait wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
+ACCOUNT2_SCRIPT = seen:claude-d:_ready,_API seen:securityd:_encrypted_files_wait seen:shell:_locked,_password_needed wait:1 a until:shell:_sign-in_screen x y z ret until:authd:_wrong_password $(ACCOUNT_KEYS) ret \
   until:shell:_desktop_ready seen:claude-d:_the_user_signed_in,_key_opened wait:2 \
   seen:backupd:_the_user_signed_in,_the_plan_can_run until:backupd:_backup_done wait:1 \
   app:files until:files:_ready wait:1 u s e r s ret wait:1 v a l ret wait:1 d o c ret wait:1 n o t e ctrl-c until:files:_copied \
