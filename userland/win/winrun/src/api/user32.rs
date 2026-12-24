@@ -1363,7 +1363,7 @@ extern "win64" fn FillRect(dc: u64, r: u64, brush: u64) -> i32 {
     1
 }
 
-extern "win64" fn FrameRect(dc: u64, r: u64, brush: u64) -> i32 {
+pub(super) extern "win64" fn FrameRect(dc: u64, r: u64, brush: u64) -> i32 {
     let (Some(d), Some(colour)) = (gdi::dc(dc), brush_colour(brush)) else { return 0 };
     let (l, t, rr, b) = ltrb(r);
     if rr <= l || b <= t {
@@ -1673,7 +1673,7 @@ fn sys_brush_index(h: u64) -> Option<u32> {
     sys_brushes().iter().position(|&b| b == h && b != 0).map(|i| i as u32)
 }
 
-extern "win64" fn GetSysColorBrush(i: i32) -> u64 {
+pub(super) extern "win64" fn GetSysColorBrush(i: i32) -> u64 {
     let Some(slot) = sys_brushes().get_mut(i as usize) else { return 0 };
     if *slot == 0 {
         *slot = gdi::add(Object::Brush(Some(gdi::pixel(sys_colour(i as u32)))));

@@ -84,7 +84,7 @@ pub fn bstr_text(b: *const u16) -> String {
     super::utf16_to_string(units)
 }
 
-fn free_bstr(b: *mut u16) {
+pub(super) fn free_bstr(b: *mut u16) {
     if !b.is_null() {
         // SAFETY: a BSTR's block starts 4 bytes before its text.
         HEAP.free(unsafe { (b as *mut u8).sub(4) });

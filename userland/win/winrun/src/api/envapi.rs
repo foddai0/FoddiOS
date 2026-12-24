@@ -112,7 +112,7 @@ extern "win64" fn SetEnvironmentVariableW(name: *const u16, value: *const u16) -
 /// The environment block: `NAME=value` strings, each ended by a NUL, and
 /// one more NUL, in memory the program frees with
 /// `FreeEnvironmentStrings`.
-fn block<T: Unit>() -> *mut T {
+pub(super) fn block<T: Unit>() -> *mut T {
     let mut units: Vec<T> = Vec::new();
     for s in env::strings() {
         units.extend(T::encode(&s));
@@ -149,7 +149,7 @@ extern "win64" fn FreeEnvironmentStringsA(p: *mut u8) -> BOOL {
     if HEAP.free(p) { TRUE } else { fail(error::INVALID_PARAMETER, FALSE) }
 }
 
-extern "win64" fn FreeEnvironmentStringsW(p: *mut u16) -> BOOL {
+pub(super) extern "win64" fn FreeEnvironmentStringsW(p: *mut u16) -> BOOL {
     FreeEnvironmentStringsA(p as *mut u8)
 }
 

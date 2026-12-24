@@ -718,7 +718,7 @@ extern "win64" fn GetPixel(dc: u64, x: i32, y: i32) -> u32 {
     with_dc(dc, CLR_INVALID, |d| d.get_pixel(x, y).map_or(CLR_INVALID, gdi::colorref))
 }
 
-extern "win64" fn PatBlt(dc: u64, x: i32, y: i32, w: i32, h: i32, rop: u32) -> BOOL {
+pub(super) extern "win64" fn PatBlt(dc: u64, x: i32, y: i32, w: i32, h: i32, rop: u32) -> BOOL {
     with_dc(dc, FALSE, |d| d.pat_blt(x, y, w, h, rop) as BOOL)
 }
 

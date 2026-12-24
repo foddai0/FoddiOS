@@ -27,7 +27,10 @@ exports! {
     AddVectoredExceptionHandler, AllocConsole, AreFileApisANSI, AttachConsole,
     CheckRemoteDebuggerPresent, ClearCommError, CreateRemoteThread, CreateToolhelp32Snapshot,
     DebugBreak, DecodePointer, DeviceIoControl, DiscardVirtualMemory, EncodePointer,
-    EnumSystemLocalesEx, OpenProcess, EnumSystemLocalesW, EscapeCommFunction, FlsAlloc, FlsFree, FlsGetValue,
+    EnumSystemLocalesEx, OpenProcess, CompareObjectHandles, QueryInterruptTimePrecise,
+    QueryUnbiasedInterruptTimePrecise, QueryInterruptTime, RoInitialize, RoUninitialize, RoGetActivationFactory,
+    RoActivateInstance, WindowsCreateString, WindowsCreateStringReference, WindowsDeleteString,
+    WindowsGetStringRawBuffer, WindowsGetStringLen, CallNtPowerInformation, PowerDeterminePlatformRoleEx, EnumSystemLocalesW, EscapeCommFunction, FlsAlloc, FlsFree, FlsGetValue,
     FlsSetValue, FormatMessageW, FreeLibraryAndExitThread, GetCommModemStatus, GetCommState,
     GetCurrentProcessorNumberEx, GetCurrentThreadStackLimits, GetGeoInfoW, GetLongPathNameW,
     GetNamedPipeClientProcessId, GetNamedPipeServerProcessId, GetPackagePathByFullName,
@@ -1066,4 +1069,177 @@ extern "win64" fn OpenProcess(_access: u32, inherit: BOOL, pid: u32) -> u64 {
         crate::files::set_inheritable(h, true);
     }
     h
+}
+
+/// Whether two handles name the same object.
+extern "win64" fn CompareObjectHandles(a: u64, b: u64) -> BOOL {
+    if a == b {
+        return TRUE;
+    }
+    match (super::synch::object(a), super::synch::object(b)) {
+        (Some(x), Some(y)) => BOOL::from(alloc::sync::Arc::ptr_eq(&x, &y)),
+        _ => FALSE,
+    }
+}
+
+/// Time since boot in 100 ns units (FoddiOS does not count sleep, so
+/// the biased and unbiased times are the same).
+fn interrupt_time(out: *mut u64) {
+    if !out.is_null() {
+        // SAFETY: the program's ULONGLONG.
+        unsafe { out.write_unaligned(syscall::uptime_ms() * 10_000) };
+    }
+}
+
+extern "win64" fn QueryInterruptTimePrecise(out: *mut u64) {
+    interrupt_time(out)
+}
+
+extern "win64" fn QueryInterruptTime(out: *mut u64) {
+    interrupt_time(out)
+}
+
+extern "win64" fn QueryUnbiasedInterruptTimePrecise(out: *mut u64) {
+    interrupt_time(out)
+}
+
+// ---- WinRT ----------------------------------------------------------------------
+
+type HRESULT = i32;
+const S_OK: HRESULT = 0;
+const E_INVALIDARG: HRESULT = 0x8007_0057u32 as i32;
+const E_OUTOFMEMORY: HRESULT = 0x8007_000Eu32 as i32;
+const REGDB_E_CLASSNOTREG: HRESULT = 0x8004_0154u32 as i32;
+
+/// The Windows Runtime starts, but has no classes: activation fails as
+/// for a class that is not registered.
+extern "win64" fn RoInitialize(_kind: u32) -> HRESULT {
+    S_OK
+}
+
+extern "win64" fn RoUninitialize() {}
+
+extern "win64" fn RoGetActivationFactory(_class: u64, _iid: u64, out: *mut u64) -> HRESULT {
+    if !out.is_null() {
+        // SAFETY: the program's out pointer.
+        unsafe { out.write_unaligned(0) };
+    }
+    REGDB_E_CLASSNOTREG
+}
+
+extern "win64" fn RoActivateInstance(_class: u64, out: *mut u64) -> HRESULT {
+    RoGetActivationFactory(0, 0, out)
+}
+
+// An HSTRING here is a heap block: the length in units, a flag word, then
+// the units and a NUL. A string reference (the caller's header) points at
+// the caller's units instead: its header is the caller's 24-byte
+// HSTRING_HEADER, whose first word winrun marks.
+const HSTRING_OWNED: u32 = 0;
+const HSTRING_REFERENCE: u32 = 0x5245_4621;
+
+extern "win64" fn WindowsCreateString(units: *const u16, len: u32, out: *mut u64) -> HRESULT {
+    if out.is_null() || (units.is_null() && len != 0) {
+        return E_INVALIDARG;
+    }
+    if len == 0 {
+        // SAFETY: checked above.
+        unsafe { out.write_unaligned(0) };
+        return S_OK;
+    }
+    let bytes = 8 + (len as usize + 1) * 2;
+    let p = k32::HeapAlloc(k32::GetProcessHeap(), 0, bytes);
+    if p.is_null() {
+        return E_OUTOFMEMORY;
+    }
+    // SAFETY: a fresh block of `bytes` bytes; the program's `len` units.
+    unsafe {
+        (p as *mut u32).write_unaligned(len);
+        (p.add(4) as *mut u32).write_unaligned(HSTRING_OWNED);
+        core::ptr::copy_nonoverlapping(units, p.add(8) as *mut u16, len as usize);
+        (p.add(8 + len as usize * 2) as *mut u16).write_unaligned(0);
+        out.write_unaligned(p as u64);
+    }
+    S_OK
+}
+
+extern "win64" fn WindowsCreateStringReference(
+    units: *const u16,
+    len: u32,
+    header: *mut u8,
+    out: *mut u64,
+) -> HRESULT {
+    if out.is_null() || header.is_null() || (units.is_null() && len != 0) {
+        return E_INVALIDARG;
+    }
+    if len == 0 {
+        // SAFETY: checked above.
+        unsafe { out.write_unaligned(0) };
+        return S_OK;
+    }
+    // SAFETY: the program's HSTRING_HEADER (24 bytes on x64).
+    unsafe {
+        (header as *mut u32).write_unaligned(len);
+        (header.add(4) as *mut u32).write_unaligned(HSTRING_REFERENCE);
+        (header.add(8) as *mut u64).write_unaligned(units as u64);
+        out.write_unaligned(header as u64);
+    }
+    S_OK
+}
+
+extern "win64" fn WindowsDeleteString(s: u64) -> HRESULT {
+    // SAFETY: an HSTRING made above, or 0.
+    if s != 0 && unsafe { ((s + 4) as *const u32).read_unaligned() } == HSTRING_OWNED {
+        k32::HeapFree(k32::GetProcessHeap(), 0, s as *mut u8);
+    }
+    S_OK
+}
+
+fn hstring_units(s: u64) -> (*const u16, u32) {
+    static EMPTY: u16 = 0;
+    if s == 0 {
+        return (&EMPTY, 0);
+    }
+    // SAFETY: an HSTRING made above.
+    unsafe {
+        let len = (s as *const u32).read_unaligned();
+        if ((s + 4) as *const u32).read_unaligned() == HSTRING_REFERENCE {
+            (((s + 8) as *const u64).read_unaligned() as *const u16, len)
+        } else {
+            ((s + 8) as *const u16, len)
+        }
+    }
+}
+
+extern "win64" fn WindowsGetStringRawBuffer(s: u64, len: *mut u32) -> *const u16 {
+    let (p, n) = hstring_units(s);
+    if !len.is_null() {
+        // SAFETY: the program's out pointer.
+        unsafe { len.write_unaligned(n) };
+    }
+    p
+}
+
+extern "win64" fn WindowsGetStringLen(s: u64) -> u32 {
+    hstring_units(s).1
+}
+
+// ---- Power -----------------------------------------------------------------------
+
+const STATUS_NOT_IMPLEMENTED: u32 = 0xC000_0002;
+
+/// Power information is not kept (no battery, no power plans).
+extern "win64" fn CallNtPowerInformation(
+    _level: u32,
+    _input: u64,
+    _in_len: u32,
+    _output: u64,
+    _out_len: u32,
+) -> u32 {
+    STATUS_NOT_IMPLEMENTED
+}
+
+/// PlatformRoleDesktop.
+extern "win64" fn PowerDeterminePlatformRoleEx(_version: u32) -> u32 {
+    1
 }

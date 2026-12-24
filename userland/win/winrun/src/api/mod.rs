@@ -62,6 +62,7 @@ pub mod seh;
 pub mod shell32;
 pub mod shellapi;
 pub mod shelllink;
+pub mod smalldlls;
 pub mod synch;
 pub mod sysinfo;
 pub mod thunk32;
@@ -69,6 +70,7 @@ pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;
 pub mod user32;
+pub mod user32extra;
 pub mod usp10;
 pub mod version;
 pub mod winhttp;
@@ -115,21 +117,24 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "gdi32.dll", lookup: gdi32_lookup },
     Dll { name: "comctl32.dll", lookup: comctl32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32_lookup },
-    Dll { name: "shell32.dll", lookup: shell32_lookup },
-    Dll { name: "ole32.dll", lookup: ole32_lookup },
+    Dll { name: "shell32.dll", lookup: smalldlls::shell32 },
+    Dll { name: "ole32.dll", lookup: smalldlls::ole32 },
     Dll { name: "combase.dll", lookup: ole32_lookup },
-    Dll { name: "oleaut32.dll", lookup: oleaut32::lookup },
-    Dll { name: "userenv.dll", lookup: folders::userenv::lookup },
+    Dll { name: "oleaut32.dll", lookup: smalldlls::oleaut32 },
+    Dll { name: "userenv.dll", lookup: smalldlls::userenv },
     Dll { name: "version.dll", lookup: version::dll::lookup },
-    Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
-    Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
+    Dll { name: "dwmapi.dll", lookup: smalldlls::dwmapi },
+    Dll { name: "uxtheme.dll", lookup: smalldlls::uxtheme },
     Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
     Dll { name: "ws2_32.dll", lookup: winsock::lookup },
     Dll { name: "wsock32.dll", lookup: winsock::lookup },
-    Dll { name: "iphlpapi.dll", lookup: iphlpapi::lookup },
-    Dll { name: "winhttp.dll", lookup: winhttp::lookup },
+    Dll { name: "iphlpapi.dll", lookup: smalldlls::iphlpapi },
+    Dll { name: "winhttp.dll", lookup: smalldlls::winhttp },
     Dll { name: "wininet.dll", lookup: wininet::lookup },
-    Dll { name: "urlmon.dll", lookup: urlmon::lookup },
+    Dll { name: "urlmon.dll", lookup: smalldlls::urlmon },
+    Dll { name: "shlwapi.dll", lookup: smalldlls::shlwapi::lookup },
+    Dll { name: "wtsapi32.dll", lookup: smalldlls::wtsapi32::lookup },
+    Dll { name: "propsys.dll", lookup: smalldlls::propsys::lookup },
     Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
     Dll { name: "bcryptprimitives.dll", lookup: bcrypt::primitives::lookup },
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
@@ -172,6 +177,7 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| iconapi::lookup(name))
         .or_else(|| keyboard::lookup(name))
         .or_else(|| winsta::lookup(name))
+        .or_else(|| user32extra::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.
@@ -394,7 +400,24 @@ pub fn find(name: &[u8]) -> Option<usize> {
         *d = s.to_ascii_lowercase();
     }
     let mut lower = &lower[..name.len()];
-    if lower.starts_with(b"api-ms-win-core-") {
+    // A DLL named with the system folder is the built-in one.
+    for dir in
+        [&b"c:\\windows\\system32\\"[..], b"c:\\windows\\syswow64\\", b"\\systemroot\\system32\\"]
+    {
+        if let Some(rest) = lower.strip_prefix(dir) {
+            lower = rest;
+        }
+    }
+    // api-ms-win-downlevel-NAME-l1-1-0.dll: the old name of NAME.dll's API set.
+    let mut downlevel = [0u8; 64];
+    if let Some(rest) = lower.strip_prefix(b"api-ms-win-downlevel-")
+        && let Some(end) = rest.windows(2).position(|w| w == b"-l")
+    {
+        downlevel[..end].copy_from_slice(&rest[..end]);
+        downlevel[end..end + 4].copy_from_slice(b".dll");
+        lower = &downlevel[..end + 4];
+    }
+    if lower.starts_with(b"api-ms-win-core-") || lower.starts_with(b"api-ms-win-power-") {
         lower = b"kernel32.dll";
     } else if lower.starts_with(b"api-ms-win-crt-") {
         lower = b"ucrtbase.dll";
