@@ -6,9 +6,9 @@
 //! parent's requests on an endpoint the parent gave it, then runs the
 //! program once the parent says so. While a child waits there, its parent
 //! can:
-//! - pass on the handles it inherits (sections and files keep their
-//!   values);
-//! - duplicate sections and files into it (`DuplicateHandle`,
+//! - pass on the handles it inherits (sections, files and pipe ends keep
+//!   their values);
+//! - duplicate sections, files and pipe ends into it (`DuplicateHandle`,
 //!   `NtDuplicateObject`);
 //! - map and unmap views of sections in it (`NtMapViewOfSection`,
 //!   `MapViewOfFile2`);
@@ -45,6 +45,9 @@ const OP_UNMAP: u64 = 4;
 const OP_RESUME: u64 = 5;
 const OP_LIMITS: u64 = 6;
 const OP_THREAD_TOKEN: u64 = 7;
+const OP_PIPE: u64 = 8;
+const OP_NAMED_PIPE: u64 = 9;
+const OP_CLOSE: u64 = 10;
 
 /// Reply labels.
 const OK: u64 = 0;
@@ -71,6 +74,127 @@ struct Child {
     running: bool,
     /// The token its main thread impersonates, as this process set it.
     main_token: Option<Arc<crate::sync::Waitable>>,
+    /// The handles this process gave it, to duplicate them back.
+    given: Vec<Given>,
+}
+
+/// A handle given to a child: its value there, the access it grants and
+/// how to make the same object here again.
+struct Given {
+    handle: u64,
+    access: u32,
+    recipe: Recipe,
+}
+
+enum Recipe {
+    Section(Arc<Mapping>),
+    File {
+        path: String,
+        read: bool,
+        write: bool,
+    },
+    /// An anonymous pipe end: a copy of its memory object, which end.
+    Pipe {
+        mem: Handle,
+        write: bool,
+    },
+    /// A named pipe end: a copy of the instance, the word that describes
+    /// the end, the name.
+    NamedPipe {
+        mem: Handle,
+        word: u64,
+        name: String,
+    },
+}
+
+impl Drop for Recipe {
+    fn drop(&mut self) {
+        if let Recipe::Pipe { mem, .. } | Recipe::NamedPipe { mem, .. } = self {
+            let _ = ipc::cap_close(*mem);
+        }
+    }
+}
+
+fn recipe(object: &Object) -> Option<Recipe> {
+    Some(match object {
+        Object::Mapping(m) => Recipe::Section(m.clone()),
+        Object::File(f) => {
+            Recipe::File { path: f.path.clone(), read: f.can_read, write: f.can_write }
+        }
+        Object::Pipe(e) => {
+            Recipe::Pipe { mem: ipc::cap_dup(e.map.mem, u32::MAX).ok()?, write: e.write }
+        }
+        Object::NamedPipe(p) => {
+            let (mem, word) = p.recipe().ok()?;
+            Recipe::NamedPipe { mem, word, name: p.name.clone() }
+        }
+        _ => return None,
+    })
+}
+
+/// A new object here for what `r` describes (another handle to the same
+/// section, file or pipe end).
+fn make_again(r: &Recipe) -> Result<Object, u32> {
+    let no_memory = crate::api::error::NOT_ENOUGH_MEMORY;
+    let dup = |mem: Handle| ipc::cap_dup(mem, u32::MAX).map_err(|_| no_memory);
+    match r {
+        Recipe::Section(m) => Ok(Object::Mapping(m.clone())),
+        Recipe::File { path, read, write } => {
+            let (h, _) = files::open(path, *read, *write, files::OPEN_EXISTING)?;
+            files::take(h).ok_or(crate::api::error::INVALID_HANDLE)
+        }
+        Recipe::Pipe { mem, write } => {
+            let mem = dup(*mem)?;
+            let Some(map) = crate::pipe::Mapping::new(mem, 1) else {
+                let _ = ipc::cap_close(mem);
+                return Err(no_memory);
+            };
+            Ok(Object::Pipe(crate::pipe::attach(&map, 0, *write)))
+        }
+        Recipe::NamedPipe { mem, word, name } => {
+            let mem = dup(*mem)?;
+            crate::npipe::reopen(mem, *word, name.clone())
+                .map(|p| Object::NamedPipe(alloc::boxed::Box::new(p)))
+                .ok_or(no_memory)
+        }
+    }
+}
+
+/// Another handle in this process for the object behind `handle` (a
+/// section, file or pipe end): `DuplicateHandle` within the process.
+pub fn local_copy(handle: u64) -> Result<Object, u32> {
+    let o = files::get(handle).ok_or(crate::api::error::INVALID_HANDLE)?;
+    let r = recipe(o).ok_or(crate::api::error::NOT_SUPPORTED)?;
+    let mut copy = make_again(&r)?;
+    // Windows shares one position between duplicates; the copy starts
+    // where the original is.
+    let pos = match files::get(handle) {
+        Some(Object::File(old)) => Some(old.pos),
+        _ => None,
+    };
+    if let (Object::File(new), Some(pos)) = (&mut copy, pos) {
+        new.pos = pos;
+    }
+    Ok(copy)
+}
+
+/// A handle here for the object behind `handle` in child `pid`, which
+/// this process gave it: (the object, the access it grants).
+pub fn take_back(pid: u32, handle: u64) -> Result<(Object, u32), u32> {
+    let c = children().iter().find(|c| c.pid == pid).ok_or(crate::api::error::ACCESS_DENIED)?;
+    let g = c.given.iter().find(|g| g.handle == handle).ok_or(crate::api::error::NOT_SUPPORTED)?;
+    Ok((make_again(&g.recipe)?, g.access))
+}
+
+/// Closes `handle` in child `pid` (`DUPLICATE_CLOSE_SOURCE`).
+pub fn close_in(pid: u32, handle: u64) -> Result<(), u32> {
+    let mut msg = Message::new(OP_CLOSE);
+    msg.data[0] = handle;
+    request(pid, msg)?;
+    if let Some(c) = children().iter_mut().find(|c| c.pid == pid) {
+        c.given.retain(|g| g.handle != handle);
+    }
+    Ok(())
 }
 
 struct Children(UnsafeCell<Vec<Child>>);
@@ -93,7 +217,7 @@ pub fn endpoint() -> Option<Handle> {
 
 /// Remembers the child `pid` at its gate behind `ep`.
 pub fn started(pid: u32, ep: Handle) {
-    children().push(Child { pid, ep, running: false, main_token: None });
+    children().push(Child { pid, ep, running: false, main_token: None, given: Vec::new() });
 }
 
 /// Whether the child `pid` waits at its gate.
@@ -148,9 +272,20 @@ pub fn limit(pid: u32, flags: u32, memory: u64, ui: u32) -> Result<(), u32> {
     request(pid, msg).map(|_| ())
 }
 
-/// Gives the child a handle for `object` (a section or a file), at the
-/// value `want` when it is free there; returns the child's handle.
-pub fn give(pid: u32, object: &Object, want: Option<u64>) -> Result<u64, u32> {
+/// Gives the child a handle for `object` (a section, a file or a pipe
+/// end), at the value `want` when it is free there; returns the child's
+/// handle.
+pub fn give(pid: u32, object: &Object, want: Option<u64>, access: u32) -> Result<u64, u32> {
+    let r = recipe(object);
+    let h = give_object(pid, object, want)?;
+    if let (Some(recipe), Some(c)) = (r, children().iter_mut().find(|c| c.pid == pid)) {
+        c.given.retain(|g| g.handle != h);
+        c.given.push(Given { handle: h, access, recipe });
+    }
+    Ok(h)
+}
+
+fn give_object(pid: u32, object: &Object, want: Option<u64>) -> Result<u64, u32> {
     let want = want.unwrap_or(0);
     match object {
         Object::Mapping(m) => {
@@ -167,10 +302,44 @@ pub fn give(pid: u32, object: &Object, want: Option<u64>) -> Result<u64, u32> {
             let mem = text_page(path)?;
             let mut msg = Message::new(OP_FILE);
             msg.data[0] = path.len() as u64;
-            msg.data[1] = f.can_read as u64 | (f.can_write as u64) << 1;
+            msg.data[1] = f.can_read as u64 | (f.can_write as u64) << 1 | (f.append as u64) << 2;
             msg.data[2] = f.pos;
             msg.data[3] = want;
             msg.cap = mem as u64;
+            request(pid, msg)
+        }
+        Object::Pipe(end) => {
+            let mut msg = Message::new(OP_PIPE);
+            msg.cap = copy_cap(end.map.mem)? as u64;
+            // The child's end counts from now on.
+            end.pass_on();
+            msg.data[0] = end.write as u64;
+            msg.data[1] = want;
+            request(pid, msg)
+        }
+        Object::NamedPipe(p) => {
+            // The name goes in a page, for the child's GetNamedPipeInfo
+            // and friends.
+            let page = text_page(p.name.as_bytes())?;
+            let (mem, word) = match p.pass_on() {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = ipc::cap_close(page);
+                    return Err(e);
+                }
+            };
+            // Two capabilities do not fit one message: the name's page
+            // goes first, then the instance.
+            let mut first = Message::new(OP_NAMED_PIPE);
+            first.cap = page as u64;
+            first.data[0] = p.name.len() as u64;
+            first.data[1] = 0;
+            request(pid, first)?;
+            let mut msg = Message::new(OP_NAMED_PIPE);
+            msg.cap = mem as u64;
+            msg.data[1] = 1;
+            msg.data[2] = word;
+            msg.data[3] = want;
             request(pid, msg)
         }
         _ => Err(crate::api::error::NOT_SUPPORTED),
@@ -276,8 +445,8 @@ pub fn forget(pid: u32) {
 }
 
 /// Gives the child every handle it inherits: those of `list` (a handle
-/// list attribute), or all inheritable ones. Sections and files keep
-/// their values; other kinds are not passed on yet.
+/// list attribute), or all inheritable ones. Sections, files and named
+/// pipe ends keep their values; other kinds are not passed on yet.
 pub fn pass_inherited(pid: u32, list: Option<&[u64]>) {
     let handles: Vec<u64> = match list {
         Some(l) => l.iter().copied().filter(|&h| files::inheritable(h)).collect(),
@@ -286,12 +455,15 @@ pub fn pass_inherited(pid: u32, list: Option<&[u64]>) {
     let (mut passed, mut other) = (0, 0);
     for h in handles {
         let Some(object) = files::get(h) else { continue };
-        if !matches!(object, Object::Mapping(_) | Object::File(_)) {
+        // Anonymous pipe ends reach a child as its standard handles
+        // (`adopt_std_handles`), so they are not passed twice here.
+        if !matches!(object, Object::Mapping(_) | Object::File(_) | Object::NamedPipe(_)) {
             other += 1;
             continue;
         }
         // `give` reads what it sends before it calls out.
-        match give(pid, object, Some(h)) {
+        let access = files::access(h).unwrap_or(0x0012_019f);
+        match give(pid, object, Some(h), access) {
             Ok(v) if v == h => passed += 1,
             Ok(v) => println!("winrun: inherited handle {h:#x} became {v:#x} in the child"),
             Err(e) => println!("winrun: cannot pass handle {h:#x} on to the child: error {e}"),
@@ -336,6 +508,15 @@ pub fn gate() {
         println!("winrun: set up by the parent ({requests} request(s))");
     }
 }
+
+/// The name sent ahead of a named pipe end (`OP_NAMED_PIPE`).
+struct PendingName(UnsafeCell<Option<String>>);
+
+// SAFETY: only touched while holding the winrun lock (or at the gate,
+// before other threads).
+unsafe impl Sync for PendingName {}
+
+static PIPE_NAME: PendingName = PendingName(UnsafeCell::new(None));
 
 /// The id of the main thread, which `gate` runs on.
 static MAIN_THREAD: AtomicU64 = AtomicU64::new(0);
@@ -422,6 +603,7 @@ fn serve(msg: &Message) -> Result<u64, u32> {
             let (h, _) = files::open(&path, read, write, files::OPEN_EXISTING)?;
             if let Some(f) = files::file(h) {
                 f.pos = msg.data[2];
+                f.append = msg.data[1] & 4 != 0;
             }
             let want = msg.data[3];
             if want != 0 && want != h {
@@ -451,6 +633,39 @@ fn serve(msg: &Message) -> Result<u64, u32> {
         OP_LIMITS => {
             crate::jobs::set_own(msg.data[0] as u32, msg.data[1], msg.data[2] as u32);
             Ok(0)
+        }
+        OP_CLOSE => {
+            if files::close(msg.data[0]) {
+                Ok(0)
+            } else {
+                Err(crate::api::error::INVALID_HANDLE)
+            }
+        }
+        OP_PIPE => {
+            let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
+            let end = crate::pipe::adopt(mem, msg.data[0] != 0)
+                .ok_or(crate::api::error::NOT_ENOUGH_MEMORY)?;
+            let h = place(Object::Pipe(end), msg.data[1]);
+            files::set_inheritable(h, true);
+            Ok(h)
+        }
+        OP_NAMED_PIPE if msg.data[1] == 0 => {
+            // The name of the pipe end that comes next.
+            let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
+            let name = read_page(mem, msg.data[0] as usize);
+            // SAFETY: only touched under the winrun lock.
+            unsafe { *PIPE_NAME.0.get() = Some(name) };
+            Ok(0)
+        }
+        OP_NAMED_PIPE => {
+            let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
+            // SAFETY: as above.
+            let name = unsafe { (*PIPE_NAME.0.get()).take() }.unwrap_or_default();
+            let p = crate::npipe::adopt(mem, msg.data[2], name)
+                .ok_or(crate::api::error::NOT_ENOUGH_MEMORY)?;
+            let h = place(Object::NamedPipe(alloc::boxed::Box::new(p)), msg.data[3]);
+            files::set_inheritable(h, true);
+            Ok(h)
         }
         OP_THREAD_TOKEN => {
             let main = MAIN_THREAD.load(Ordering::Relaxed) as u32;

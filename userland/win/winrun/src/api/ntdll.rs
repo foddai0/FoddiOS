@@ -966,6 +966,30 @@ const OBJECT_TYPE_INFORMATION: u32 = 2;
 const OBJECT_HANDLE_FLAG_INFORMATION: u32 = 4;
 
 /// The NT type name of what a handle holds.
+/// The access a handle grants: the mask it was duplicated with, else what
+/// Windows grants by default for its kind of object. Files and pipes are
+/// opened for reading and writing (FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+/// without WRITE_DAC); a section by `CreateFileMapping` has all access, a
+/// read-only one read and query access.
+pub(super) fn granted_access(handle: u64, type_name: &str) -> u32 {
+    if let Some(m) = files::access(handle) {
+        return m;
+    }
+    match (type_name, files::get(handle)) {
+        ("Section", Some(Object::Mapping(m))) if m.access == crate::mapping::Access::Read => {
+            0x0002_0005
+        }
+        ("Section", _) => 0x000F_001F,
+        ("File", _) => 0x0012_019F,
+        _ => 0x001F_0FFF,
+    }
+}
+
+/// The access a handle grants (see `granted_access`).
+pub(super) fn default_access(handle: u64) -> u32 {
+    type_name(handle).map_or(0, |name| granted_access(handle, name))
+}
+
 fn type_name(handle: u64) -> Option<&'static str> {
     if handle == CURRENT_PROCESS {
         return Some("Process");
@@ -1031,9 +1055,9 @@ extern "win64" fn NtQueryObject(
     let Some(name) = type_name(handle) else { return STATUS_INVALID_HANDLE };
     match class {
         OBJECT_BASIC_INFORMATION => {
-            // Attributes, granted access (all), handle count 1, pointer count 1.
+            // Attributes, granted access, handle count 1, pointer count 1.
             let mut b = [0u8; 56];
-            b[4..8].copy_from_slice(&0x001F_0FFFu32.to_le_bytes());
+            b[4..8].copy_from_slice(&granted_access(handle, name).to_le_bytes());
             b[8..12].copy_from_slice(&1u32.to_le_bytes());
             b[12..16].copy_from_slice(&1u32.to_le_bytes());
             answer(&b, out, len, ret)

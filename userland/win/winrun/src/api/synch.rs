@@ -846,6 +846,7 @@ extern "win64" fn GetThreadPriority(_handle: u64) -> i32 {
 }
 
 const DUPLICATE_CLOSE_SOURCE: u32 = 1;
+const DUPLICATE_SAME_ACCESS: u32 = 2;
 const HANDLE_FLAG_INHERIT: u32 = 1;
 
 /// The Windows process id behind a handle to a child process.
@@ -859,7 +860,6 @@ pub(super) fn child_pid(handle: u64) -> Option<u32> {
     }
 }
 
-const DUPLICATE_SAME_ACCESS: u32 = 2;
 /// Access rights that let a section be mapped for writing: SECTION_MAP_WRITE
 /// (FILE_MAP_WRITE), GENERIC_WRITE, GENERIC_ALL and MAXIMUM_ALLOWED.
 const SECTION_WRITE_RIGHTS: u32 = 0x2 | 0x4000_0000 | 0x1000_0000 | 0x0200_0000;
@@ -900,8 +900,9 @@ pub(super) fn child_alive(handle: u64, pid: u32) -> bool {
 }
 
 /// Another handle for the same object: in this process (events, mutexes,
-/// semaphores, threads, processes and sections), or in a child that waits
-/// at its start (sections and files, ADR-0129).
+/// semaphores, threads, processes, sections, files and pipe ends), in a
+/// child it started (sections, files and pipe ends, ADR-0129), or here
+/// from a handle such a child got from this process (ADR-0133).
 pub(super) fn duplicate(
     source_process: u64,
     handle: u64,
@@ -910,27 +911,31 @@ pub(super) fn duplicate(
     inherit: bool,
     options: u32,
 ) -> Result<u64, u32> {
-    if source_process != crate::process::CURRENT_PROCESS {
-        return Err(error::NOT_SUPPORTED);
+    let here = crate::process::CURRENT_PROCESS;
+    if source_process != here {
+        return duplicate_from_child(
+            source_process,
+            handle,
+            target_process,
+            access,
+            inherit,
+            options,
+        );
     }
+    // The access the new handle grants.
+    let granted =
+        if options & DUPLICATE_SAME_ACCESS != 0 { files::access(handle) } else { Some(access) };
     // A section asked for without write access gets a read-only copy, as
     // Chromium's read-only shared memory checks (it maps it for writing
     // and expects a refusal).
     let narrowed = narrowed(handle, access, options);
-    let new = if target_process == crate::process::CURRENT_PROCESS {
+    let new = if target_process == here {
         if let Some(o) = narrowed {
             files::insert(o?)
         } else if let Some(o) = object(handle) {
             files::insert(Object::Waitable(o))
         } else {
-            match files::get(handle) {
-                Some(Object::Mapping(m)) => {
-                    let m = m.clone();
-                    files::insert(Object::Mapping(m))
-                }
-                Some(_) => return Err(error::NOT_SUPPORTED),
-                None => return Err(error::INVALID_HANDLE),
-            }
+            files::insert(crate::control::local_copy(handle)?)
         }
     } else {
         let Some(pid) = child_pid(target_process) else { return Err(error::INVALID_HANDLE) };
@@ -941,19 +946,73 @@ pub(super) fn duplicate(
             // Only children this process started take handles from it.
             return Err(error::ACCESS_DENIED);
         }
+        let mask = granted.unwrap_or_else(|| super::ntdll::default_access(handle));
         match narrowed {
-            Some(o) => crate::control::give(pid, &o?, None)?,
+            Some(o) => crate::control::give(pid, &o?, None, mask)?,
             None => {
                 let Some(o) = files::get(handle) else { return Err(error::INVALID_HANDLE) };
-                crate::control::give(pid, o, None)?
+                crate::control::give(pid, o, None, mask)?
             }
         }
     };
-    if inherit && target_process == crate::process::CURRENT_PROCESS {
-        files::set_inheritable(new, true);
+    if target_process == here {
+        if inherit {
+            files::set_inheritable(new, true);
+        }
+        if let Some(m) = granted {
+            files::set_access(new, m);
+        }
     }
     if options & DUPLICATE_CLOSE_SOURCE != 0 {
         files::close(handle);
+    }
+    Ok(new)
+}
+
+/// `DuplicateHandle` from child `source_process` into this process: the
+/// handle must be one this process gave the child.
+fn duplicate_from_child(
+    source_process: u64,
+    handle: u64,
+    target_process: u64,
+    access: u32,
+    inherit: bool,
+    options: u32,
+) -> Result<u64, u32> {
+    let Some(pid) = child_pid(source_process) else { return Err(error::INVALID_HANDLE) };
+    if target_process == 0 && options & DUPLICATE_CLOSE_SOURCE != 0 {
+        // Only closing the handle in the child.
+        if !child_alive(source_process, pid) {
+            return Err(error::ACCESS_DENIED);
+        }
+        crate::control::close_in(pid, handle)?;
+        return Ok(0);
+    }
+    if target_process != crate::process::CURRENT_PROCESS && child_pid(target_process) != Some(pid) {
+        return Err(error::NOT_SUPPORTED);
+    }
+    if !child_alive(source_process, pid) {
+        return Err(error::ACCESS_DENIED);
+    }
+    if target_process != crate::process::CURRENT_PROCESS {
+        // Within the child: only closing is supported.
+        if options & DUPLICATE_CLOSE_SOURCE != 0
+            && options & DUPLICATE_SAME_ACCESS == 0
+            && access == 0
+        {
+            crate::control::close_in(pid, handle)?;
+            return Ok(0);
+        }
+        return Err(error::NOT_SUPPORTED);
+    }
+    let (o, given) = crate::control::take_back(pid, handle)?;
+    let new = files::insert(o);
+    files::set_access(new, if options & DUPLICATE_SAME_ACCESS != 0 { given } else { access });
+    if inherit {
+        files::set_inheritable(new, true);
+    }
+    if options & DUPLICATE_CLOSE_SOURCE != 0 {
+        let _ = crate::control::close_in(pid, handle);
     }
     Ok(new)
 }

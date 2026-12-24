@@ -99,6 +99,9 @@ pub struct Process {
     /// The handles a child process inherits (`bInheritHandle`,
     /// `SetHandleInformation`), ADR-0129.
     pub inheritable: Vec<u64>,
+    /// Access masks of handles duplicated with an explicit access
+    /// (`DuplicateHandle`), for `NtQueryObject`: (handle, mask).
+    pub access: Vec<(u64, u32)>,
     /// DLL files loaded (`modules`), and those whose `DllMain` still has to
     /// be called, dependencies first.
     pub dlls: Vec<crate::modules::Module>,
@@ -160,6 +163,7 @@ pub fn init(name: &str, path: &str, cwd: &str, command_line: Option<&str>) {
         mounts: Vec::new(),
         handles: Vec::new(),
         inheritable: Vec::new(),
+        access: Vec::new(),
         std: [None; 3],
         console_out: None,
         console_err: None,

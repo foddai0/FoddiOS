@@ -199,7 +199,9 @@ static void chromium_tests(void)
     CloseHandle(f);
 
     SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
-    HANDLE log = CreateFileA(out, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, 0, NULL);
+    /* Appending: the browser and its child processes all write to it. */
+    HANDLE log = CreateFileA(out, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             CREATE_ALWAYS, 0, NULL);
     if (log == INVALID_HANDLE_VALUE) {
         fail("content_shell: creating its log");
         return;
