@@ -1,4 +1,4 @@
-# Official installers of real Windows programs for the boot tests (ADR-0113).
+# Official installers of real Windows programs for the boot tests (ADR-0140).
 # They are downloaded at test time on the build machine, checked against the
 # SHA-256 pinned here, and put only on a test disk: never in the repository,
 # never on a FoddiOS image, never published.

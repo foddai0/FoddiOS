@@ -1,7 +1,7 @@
 #!/bin/sh
 # Downloads the official installer of a real Windows program, listed with
 # its pinned SHA-256 in tools/real-apps/installers.txt, into
-# build/real-apps/ (ADR-0113). The file is kept only there and on the test
+# build/real-apps/ (ADR-0140). The file is kept only there and on the test
 # disk of `make real-apps-disk`: never in the repository or on an image.
 #
 #   tools/fetch-winapp.sh NAME...        fetch and check (all when no NAME)
