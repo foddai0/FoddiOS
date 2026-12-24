@@ -829,7 +829,7 @@ pub(super) extern "win64" fn ResumeThread(handle: u64) -> u32 {
     }
 }
 
-extern "win64" fn GetThreadId(handle: u64) -> u32 {
+pub(super) extern "win64" fn GetThreadId(handle: u64) -> u32 {
     match object(handle).as_deref().map(Waitable::kind) {
         Some(Kind::Thread { id, .. }) => *id,
         _ => fail(error::INVALID_HANDLE, 0),

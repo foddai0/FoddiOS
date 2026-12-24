@@ -457,7 +457,20 @@ pub(super) extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64
     } else {
         return fail(error::MOD_NOT_FOUND, 0);
     };
-    found.unwrap_or_else(|| fail(error::PROC_NOT_FOUND, 0))
+    found.unwrap_or_else(|| {
+        // Shown in the log: a program that does not check the answer
+        // calls address 0 later, far from here.
+        if let ImportName::Name { name, .. } = wanted
+            && super::module_index(module).is_some()
+        {
+            libfoddi::println!(
+                "winrun: {}: GetProcAddress of {} found nothing",
+                process::get().name,
+                alloc::string::String::from_utf8_lossy(name)
+            );
+        }
+        fail(error::PROC_NOT_FOUND, 0)
+    })
 }
 
 /// Copies `text` into a buffer of `size` characters with a terminating NUL;

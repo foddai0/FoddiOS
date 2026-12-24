@@ -27,7 +27,8 @@ exports! {
     AddVectoredExceptionHandler, AllocConsole, AreFileApisANSI, AttachConsole,
     CheckRemoteDebuggerPresent, ClearCommError, CreateRemoteThread, CreateToolhelp32Snapshot,
     DebugBreak, DecodePointer, DeviceIoControl, DiscardVirtualMemory, EncodePointer,
-    EnumSystemLocalesEx, OpenProcess, CompareObjectHandles, QueryInterruptTimePrecise,
+    EnumSystemLocalesEx, OpenProcess, SetThreadDescription, GetThreadDescription, IsWow64Process2,
+    FlsGetValue2, CompareObjectHandles, QueryInterruptTimePrecise,
     QueryUnbiasedInterruptTimePrecise, QueryInterruptTime, RoInitialize, RoUninitialize, RoGetActivationFactory,
     RoActivateInstance, WindowsCreateString, WindowsCreateStringReference, WindowsDeleteString,
     WindowsGetStringRawBuffer, WindowsGetStringLen, CallNtPowerInformation, PowerDeterminePlatformRoleEx, EnumSystemLocalesW, EscapeCommFunction, FlsAlloc, FlsFree, FlsGetValue,
@@ -1242,4 +1243,81 @@ extern "win64" fn CallNtPowerInformation(
 /// PlatformRoleDesktop.
 extern "win64" fn PowerDeterminePlatformRoleEx(_version: u32) -> u32 {
     1
+}
+
+// ---- Thread descriptions, WOW64, FlsGetValue2 ---------------------------------
+
+/// Thread names are kept per thread id, for GetThreadDescription.
+struct Names(core::cell::UnsafeCell<alloc::collections::BTreeMap<u32, Vec<u16>>>);
+
+// SAFETY: only used under the winrun lock.
+unsafe impl Sync for Names {}
+
+static NAMES: Names = Names(core::cell::UnsafeCell::new(alloc::collections::BTreeMap::new()));
+
+fn names() -> &'static mut alloc::collections::BTreeMap<u32, Vec<u16>> {
+    // SAFETY: under the winrun lock; no reference is kept across calls.
+    unsafe { &mut *NAMES.0.get() }
+}
+
+fn thread_id_of(thread: u64) -> Option<u32> {
+    match super::synch::GetThreadId(thread) {
+        0 => None,
+        id => Some(id),
+    }
+}
+
+extern "win64" fn SetThreadDescription(thread: u64, name: *const u16) -> HRESULT {
+    let Some(id) = thread_id_of(thread) else { return E_INVALIDARG };
+    // SAFETY: the program's NUL-terminated name, or null.
+    let units = if name.is_null() { Vec::new() } else { unsafe { super::wstr(name) }.to_vec() };
+    names().insert(id, units);
+    S_OK
+}
+
+extern "win64" fn GetThreadDescription(thread: u64, out: *mut *mut u16) -> HRESULT {
+    let Some(id) = thread_id_of(thread) else { return E_INVALIDARG };
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    let units = names().get(&id).cloned().unwrap_or_default();
+    let block = super::kernel32::LocalAlloc(0, (units.len() + 1) * 2) as *mut u16;
+    if block.is_null() {
+        return E_OUTOFMEMORY;
+    }
+    // SAFETY: a fresh block of `units.len() + 1` units; `out` checked.
+    unsafe {
+        core::ptr::copy_nonoverlapping(units.as_ptr(), block, units.len());
+        block.add(units.len()).write(0);
+        out.write_unaligned(block);
+    }
+    S_OK
+}
+
+const IMAGE_FILE_MACHINE_UNKNOWN: u16 = 0;
+const IMAGE_FILE_MACHINE_AMD64: u16 = 0x8664;
+const IMAGE_FILE_MACHINE_I386: u16 = 0x14c;
+
+/// No WOW64 for a 64-bit program; a 32-bit one runs under winrun's own
+/// x86 support, which programs see as WOW64 on an x64 machine.
+extern "win64" fn IsWow64Process2(
+    _process: u64,
+    process_machine: *mut u16,
+    native: *mut u16,
+) -> BOOL {
+    let machine =
+        if crate::win32::active() { IMAGE_FILE_MACHINE_I386 } else { IMAGE_FILE_MACHINE_UNKNOWN };
+    for (p, v) in [(process_machine, machine), (native, IMAGE_FILE_MACHINE_AMD64)] {
+        if !p.is_null() {
+            // SAFETY: the program's USHORT.
+            unsafe { p.write_unaligned(v) };
+        }
+    }
+    TRUE
+}
+
+/// FlsGetValue without setting the last error: fibers' storage is the
+/// thread's storage here (see FlsAlloc).
+extern "win64" fn FlsGetValue2(index: u32) -> u64 {
+    FlsGetValue(index)
 }

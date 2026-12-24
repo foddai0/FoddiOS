@@ -34,7 +34,7 @@ exports! {
     NtOpenProcessTokenEx, NtOpenThreadToken, NtOpenThreadTokenEx, NtQueryInformationProcess,
     NtQueryInformationToken, NtSetInformationToken, ZwOpenProcessToken, ZwOpenProcessTokenEx,
     ZwOpenThreadToken, ZwOpenThreadTokenEx, ZwQueryInformationToken, ZwSetInformationToken,
-    NtQueryInformationThread, NtQueryObject, NtQueryVolumeInformationFile, NtWriteFile, NtQuerySystemInformation, NtUnmapViewOfSection,
+    NtQueryInformationThread, NtQueryObject, NtQueryVolumeInformationFile, NtWriteFile, NtQuerySection, NtQuerySystemInformation, NtUnmapViewOfSection,
     RtlAllocateHeap, RtlAnsiStringToUnicodeString, RtlCompareMemory, RtlCompareUnicodeString,
     RtlCopyMemory, RtlCopyUnicodeString, RtlCreateHeap, RtlDestroyHeap, RtlEqualUnicodeString,
     RtlFillMemory, RtlFreeAnsiString, RtlFreeHeap, RtlFreeUnicodeString, RtlGetCurrentPeb,
@@ -1496,4 +1496,38 @@ extern "win64" fn NtQueryVolumeInformationFile(
         out.add(1).write_unaligned(0);
     }
     io_status(iosb, STATUS_SUCCESS, 8)
+}
+
+const SEC_COMMIT: u32 = 0x0800_0000;
+const SEC_FILE: u32 = 0x0080_0000;
+
+/// SectionBasicInformation of a section: base 0, its attributes and size
+/// (winrun maps no image sections, so SEC_IMAGE is never set).
+extern "win64" fn NtQuerySection(
+    handle: u64,
+    class: u32,
+    out: *mut u8,
+    len: u64,
+    returned: *mut u64,
+) -> NTSTATUS {
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    let Some(Object::Mapping(m)) = files::get(handle) else { return STATUS_INVALID_HANDLE };
+    if len < 24 || out.is_null() {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let attributes = SEC_COMMIT | if m.file.is_some() { SEC_FILE } else { 0 };
+    // SAFETY: the program passed 24 bytes (checked).
+    unsafe {
+        (out as *mut u64).write_unaligned(0);
+        (out.add(8) as *mut u32).write_unaligned(attributes);
+        (out.add(12) as *mut u32).write_unaligned(0);
+        (out.add(16) as *mut u64).write_unaligned(m.size);
+    }
+    if !returned.is_null() {
+        // SAFETY: the program's count.
+        unsafe { returned.write_unaligned(24) };
+    }
+    STATUS_SUCCESS
 }

@@ -895,6 +895,20 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
             p.name,
             record.code
         );
+        // A jump to address 0 or another unmapped place usually came from
+        // a call: name the caller, which the return address shows.
+        let rsp = ctx.rsp();
+        if rsp & 7 == 0 && (0x1_0000..0x7fff_ffff_0000).contains(&rsp) {
+            // SAFETY: the faulting thread's stack pointer, which a call
+            // just used; the process ends after this read anyway.
+            let ret = unsafe { (rsp as *const u64).read() };
+            let rva = ret.wrapping_sub(p.image_base);
+            libfoddi::println!(
+                "winrun: {}: return address {ret:#x} (image offset {rva:#x}{})",
+                p.name,
+                if in_image(ret) { "" } else { ", not in the program" }
+            );
+        }
         process::exit(record.code)
     }
     dispatch(&mut record, ctx);
