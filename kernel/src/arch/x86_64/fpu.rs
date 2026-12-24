@@ -153,6 +153,38 @@ fn stop_zenbleed() {
     }
 }
 
+/// Sets up an application processor (ADR-0141) as [`init`] set up the
+/// bootstrap one: SSE always, the wide registers only if the bootstrap
+/// processor chose them, so every thread finds the same registers on
+/// every CPU.
+pub fn init_ap() {
+    // SAFETY: as in `init`: these bits only enable instructions.
+    unsafe {
+        let mut cr0: u64;
+        asm!("mov {}, cr0", out(reg) cr0, options(nomem, nostack));
+        cr0 = (cr0 & !(1 << 2)) | (1 << 1);
+        asm!("mov cr0, {}", in(reg) cr0, options(nomem, nostack));
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        cr4 = (cr4 | (1 << 9) | (1 << 10)) & !(1 << 18);
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack));
+        asm!("fninit", options(nomem, nostack));
+    }
+    if MODE.load(Ordering::Relaxed) != MODE_XSAVE {
+        return;
+    }
+    stop_zenbleed();
+    // SAFETY: the bootstrap processor found XSAVE and the three components;
+    // the processors of one machine are of one model.
+    unsafe {
+        let mut cr4: u64;
+        asm!("mov {}, cr4", out(reg) cr4, options(nomem, nostack));
+        cr4 |= 1 << 18;
+        asm!("mov cr4, {}", in(reg) cr4, options(nomem, nostack));
+        asm!("xsetbv", in("ecx") 0, in("eax") COMPONENTS, in("edx") 0, options(nomem, nostack));
+    }
+}
+
 /// Enables SSE (CR0.EM off, CR0.MP on, CR4.OSFXSR and CR4.OSXMMEXCPT on)
 /// and, where it is there and safe, AVX (CR4.OSXSAVE and XCR0).
 pub fn init() {

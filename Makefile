@@ -2298,7 +2298,8 @@ test-boot-vms: test-deps
 	  if grep -q "display: this machine's screens are locked" build/test/servertest-$$fw.log; then echo "FAIL: the server's console gave way to the padlock"; exit 1; fi; \
 	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
-	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started" build/test/selftest-$$fw.log || { echo "FAIL: the other processors did not start"; exit 1; }; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
@@ -3316,7 +3317,7 @@ test-r710: $(DISK)
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-r710.img; \
 	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_SETTLE=5 \
-	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
+	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" "Processors: 16 of 16 started" \
 	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
 	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/big.bin 200000 bytes, content ok" \

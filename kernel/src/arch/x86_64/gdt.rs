@@ -88,33 +88,70 @@ struct DescriptorPointer {
 /// Must be called once, early, on the bootstrap CPU.
 pub fn init() {
     // SAFETY: called once during single-threaded early boot, before any
-    // interrupt can observe the half-initialized tables.
+    // interrupt can observe the half-initialized tables; the three stacks
+    // are statics used only as this CPU's IST stacks.
     unsafe {
-        let stack_top = (&raw const DOUBLE_FAULT_STACK as u64) + STACK_SIZE as u64;
-        let tss = &raw mut TSS;
-        (*tss).ist[(DOUBLE_FAULT_IST - 1) as usize] = stack_top;
-        let pf_top = (&raw const PAGE_FAULT_STACK as u64) + STACK_SIZE as u64;
-        (*tss).ist[(PAGE_FAULT_IST - 1) as usize] = pf_top;
-        let nmi_top = (&raw const NMI_STACK as u64) + STACK_SIZE as u64;
-        (*tss).ist[(NMI_IST - 1) as usize] = nmi_top;
+        let tops = [
+            (&raw const DOUBLE_FAULT_STACK as u64) + STACK_SIZE as u64,
+            (&raw const PAGE_FAULT_STACK as u64) + STACK_SIZE as u64,
+            (&raw const NMI_STACK as u64) + STACK_SIZE as u64,
+        ];
+        load(&raw mut GDT, &raw mut TSS, tops);
+    }
+}
+
+/// Gives an application processor (ADR-0141) a GDT and a TSS of its own,
+/// with its own interrupt stacks, and loads them. A TSS can be loaded on
+/// only one CPU (`ltr` marks it busy), so the tables are copied, not
+/// shared. They live as long as the kernel.
+pub fn init_ap() {
+    use alloc::boxed::Box;
+    let stack = || Box::leak(Box::new(Stack([0; STACK_SIZE]))) as *mut Stack as u64;
+    let tops = [stack(), stack(), stack()].map(|base| base + STACK_SIZE as u64);
+    // SAFETY: reading the GDT's code and data descriptors, which no one
+    // writes after `init`; slots 5 and 6 are overwritten in the copy.
+    let gdt = Box::leak(Box::new(unsafe { GDT }));
+    let tss = Box::leak(Box::new(Tss {
+        _reserved0: 0,
+        rsp: [0; 3],
+        _reserved1: 0,
+        ist: [0; 7],
+        _reserved2: 0,
+        _reserved3: 0,
+        iomap_base: size_of::<Tss>() as u16,
+    }));
+    // SAFETY: both tables and the stacks were just allocated for this CPU
+    // alone and are never freed; interrupts are off on the CPU calling this.
+    unsafe { load(gdt, tss, tops) };
+}
+
+/// Points `tss` at the interrupt stacks `tops` (double fault, page fault,
+/// NMI), puts its descriptor into `gdt`, then loads both on this CPU.
+///
+/// # Safety
+/// `gdt` and `tss` must stay valid and unused by any other CPU for as long
+/// as this CPU runs, and interrupts must be off.
+unsafe fn load(gdt: *mut [u64; 8], tss: *mut Tss, tops: [u64; 3]) {
+    // SAFETY: the caller hands over both tables for this CPU.
+    unsafe {
+        (*tss).ist[(DOUBLE_FAULT_IST - 1) as usize] = tops[0];
+        (*tss).ist[(PAGE_FAULT_IST - 1) as usize] = tops[1];
+        (*tss).ist[(NMI_IST - 1) as usize] = tops[2];
 
         let base = tss as u64;
         let limit = (size_of::<Tss>() - 1) as u64;
-        // 64-bit available TSS descriptor (type 0x9), present.
         let low = (limit & 0xffff)
             | ((base & 0xff_ffff) << 16)
             | (0x89 << 40)
             | (((limit >> 16) & 0xf) << 48)
             | (((base >> 24) & 0xff) << 56);
         let high = base >> 32;
-        let gdt = &raw mut GDT;
         (*gdt)[5] = low;
         (*gdt)[6] = high;
 
         let ptr = DescriptorPointer { limit: (size_of::<[u64; 8]>() - 1) as u16, base: gdt as u64 };
         asm!(
             "lgdt [{ptr}]",
-            // Reload CS with a far return.
             "push {code}",
             "lea {tmp}, [rip + 2f]",
             "push {tmp}",
@@ -136,7 +173,6 @@ pub fn init() {
     }
 }
 
-/// The address of the TSS, which VT-x loads again after each guest.
 pub fn tss_base() -> u64 {
     &raw const TSS as u64
 }

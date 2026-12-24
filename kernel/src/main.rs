@@ -34,6 +34,7 @@ mod rtc;
 mod sched;
 mod selftest;
 mod serial;
+mod smp;
 mod stats;
 mod sync;
 mod syscall;
@@ -131,6 +132,13 @@ extern "C" fn kmain() -> ! {
         "Scheduler started ({} ms time slice)",
         sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
     ));
+
+    let (online, all) = smp::start();
+    if all > 1 {
+        log::ok(format_args!(
+            "Processors: {online} of {all} started; the others wait, threads run on one for now"
+        ));
+    }
 
     if has_flag("panicrecord") {
         // The first start panics and halts; the test resets the machine, and

@@ -298,6 +298,64 @@ impl ModuleResponse {
 pub static MODULES: Request<ModuleResponse> =
     Request::new(id(0x3e7e279702be32af, 0xca1c4f3bd1280cee), 0);
 
+// ---------------------------------------------------------- Multiprocessor
+
+/// One processor as the bootloader started it (ADR-0141). Application
+/// processors wait, parked by the bootloader, until `goto_address` is set.
+#[repr(C)]
+pub struct MpInfo {
+    /// ACPI processor UID (MADT).
+    pub processor_id: u32,
+    pub lapic_id: u32,
+    /// The bootloader's own (it keeps the processor's stack pointer here).
+    _reserved: u64,
+    /// Written once, atomically, to release the processor: it jumps there
+    /// with this structure's address in RDI.
+    pub goto_address: core::sync::atomic::AtomicU64,
+    pub extra_argument: core::sync::atomic::AtomicU64,
+}
+
+#[repr(C)]
+pub struct MpResponse {
+    pub revision: u64,
+    /// Bit 0: the bootloader enabled x2APIC.
+    pub flags: u32,
+    pub bsp_lapic_id: u32,
+    pub cpu_count: u64,
+    cpus: *const *const MpInfo,
+}
+
+impl MpResponse {
+    /// Every processor, the bootstrap one included.
+    pub fn cpus(&self) -> impl Iterator<Item = &'static MpInfo> {
+        (0..self.cpu_count as usize).map(move |i| {
+            // SAFETY: the bootloader provides `cpu_count` valid pointers to
+            // structures in memory it keeps reserved for the kernel.
+            unsafe { &**self.cpus.add(i) }
+        })
+    }
+}
+
+/// The MP request: a request followed by its flags.
+#[repr(C)]
+pub struct MpRequest {
+    request: Request<MpResponse>,
+    /// Bit 0 would ask for x2APIC; left clear, so the Local APICs keep the
+    /// mode they have today (the kernel's `x2apic` flag still switches).
+    flags: u64,
+}
+
+impl MpRequest {
+    pub fn response(&self) -> Option<&'static MpResponse> {
+        self.request.response()
+    }
+}
+
+#[used]
+#[unsafe(link_section = ".limine_requests")]
+pub static MP: MpRequest =
+    MpRequest { request: Request::new(id(0x95a67b819a1b857e, 0xa0b61b723b6a73e0), 0), flags: 0 };
+
 // ------------------------------------------------------------------- RSDP
 
 #[repr(C)]

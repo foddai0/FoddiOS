@@ -179,6 +179,22 @@ pub fn calibration_source() -> &'static str {
 ///
 /// `force_x2apic` switches to x2APIC mode when the processor has it, as
 /// some firmware does before the kernel starts (for tests).
+/// Enables the Local APIC of an application processor (ADR-0141) in the
+/// mode of the bootstrap one, with its timer off. The xAPIC registers sit
+/// at the same address on every CPU, each CPU seeing its own, so the
+/// mapping made by [`init`] serves them all.
+pub fn init_ap() {
+    let mut base = read_msr(IA32_APIC_BASE);
+    if x2apic() && base & APIC_EXTD == 0 {
+        base |= APIC_ENABLE | APIC_EXTD;
+        write_msr(IA32_APIC_BASE, base);
+    }
+    write(REG_TPR, 0);
+    write(REG_SVR, 0x100 | SPURIOUS_VECTOR as u32);
+    write(REG_LVT_TIMER, 1 << 16);
+    write(REG_TIMER_INITIAL, 0);
+}
+
 pub fn init(hz: u32, no_pit: bool, force_x2apic: bool) -> u64 {
     let mut base = read_msr(IA32_APIC_BASE);
     let has_x2apic = super::cpu::cpuid(1, 0).2 & (1 << 21) != 0;
