@@ -542,7 +542,8 @@ VMS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
 
 # The voice in the assistant's panel (ADR-0109): Ctrl+Shift+Space opens it
 # listening; in test images voiced hears the test sound.
-VOICE_SCRIPT = seen:llm-check:_voiced:_heard wait:2 ctrl-shift-spc until:claude:_listening dump:build/screen-voice-$$fw.ppm \
+VOICE_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready \
+  seen:llm-check:_voiced:_heard wait:2 ctrl-shift-spc until:claude:_listening dump:build/screen-voice-$$fw.ppm \
   until:claude:_asked wait:2
 
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
