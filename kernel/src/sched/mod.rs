@@ -122,10 +122,11 @@ struct Thread {
     idle: bool,
 }
 
-/// CPU time of the idle thread and of the other kernel threads, in
-/// time-stamp counter ticks (processes keep their own count).
-static IDLE_TSC: AtomicU64 = AtomicU64::new(0);
-static KERNEL_TSC: AtomicU64 = AtomicU64::new(0);
+/// CPU time of the idle threads and of the other kernel threads on each
+/// processor, in time-stamp counter ticks (processes keep their own
+/// count).
+static IDLE_TSC: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
+static KERNEL_TSC: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 impl Thread {
     /// Page-table root to load when this thread runs.
@@ -218,8 +219,8 @@ impl Scheduler {
         let t = self.thread_mut(current);
         match &t.process {
             Some(p) => p.cpu_tsc.fetch_add(used, Ordering::Relaxed),
-            None if t.idle => IDLE_TSC.fetch_add(used, Ordering::Relaxed),
-            None => KERNEL_TSC.fetch_add(used, Ordering::Relaxed),
+            None if t.idle => IDLE_TSC[c].fetch_add(used, Ordering::Relaxed),
+            None => KERNEL_TSC[c].fetch_add(used, Ordering::Relaxed),
         };
     }
 
@@ -735,8 +736,16 @@ pub fn cpu_times() -> (u64, u64, u64) {
         let running = guard
             .as_ref()
             .map_or(0, |s| crate::arch::cpu::rdtsc().wrapping_sub(s.slice_start[cpu()]));
-        (IDLE_TSC.load(Ordering::Relaxed) / n, KERNEL_TSC.load(Ordering::Relaxed) / n, running)
+        let sum =
+            |a: &[AtomicU64; MAX_CPUS]| a.iter().map(|t| t.load(Ordering::Relaxed)).sum::<u64>();
+        (sum(&IDLE_TSC) / n, sum(&KERNEL_TSC) / n, running)
     })
+}
+
+/// Idle and kernel-thread time of processor `c` (TSC ticks).
+pub fn cpu_times_of(c: usize) -> (u64, u64) {
+    let c = c.min(MAX_CPUS - 1);
+    (IDLE_TSC[c].load(Ordering::Relaxed), KERNEL_TSC[c].load(Ordering::Relaxed))
 }
 
 /// Number of threads (kernel threads included).

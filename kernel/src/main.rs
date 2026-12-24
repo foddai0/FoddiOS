@@ -198,7 +198,7 @@ extern "C" fn kmain() -> ! {
     let brand = arch::cpu::brand();
     let brand_len = brand.iter().position(|&b| b == 0).unwrap_or(brand.len());
     log::ok(format_args!(
-        "Processor: {} ({} detected, 1 in use{})",
+        "Processor: {} ({} detected{})",
         core::str::from_utf8(&brand[..brand_len]).unwrap_or("?"),
         madt.cpus.max(1),
         if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }

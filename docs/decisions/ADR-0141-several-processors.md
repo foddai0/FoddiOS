@@ -87,8 +87,18 @@ The work comes in steps, each one tested in QEMU:
    one-processor path tested. One test assumed a slow single processor:
    the remote desktop's lossy check measured the first picture, which
    with two processors comes while the lock screen still opens; it now
-   measures a second picture of the desktop at rest. Still to do: CPU
-   usage per processor in the Task Manager.
+   measures a second picture of the desktop at rest.
+6. **What programs see (done).** The kernel keeps idle and kernel-thread
+   time for each processor. The performance record (`sys_perf`) has one
+   entry per processor that runs threads, so the Task Manager draws a
+   chart per core and Windows programs get per-processor times. The
+   system information says how many processors run threads, which is
+   also what `GetSystemInfo` reports to Windows programs.
+
+Open problems: one run of the two-processor test VM (QEMU, emulated
+SVM) stopped once with the host's RIP and CR3 in the guest's VMCB.
+Eleven repeats passed, and a stress of 1000 TLB-flush NMIs a second
+did not bring it back. The cause is not known yet.
 
 ## Consequences
 - With `nosmp` the extra processors start and wait: nothing changes

@@ -95,17 +95,19 @@ fn main() -> i32 {
         return fail("implausible time accounting");
     }
 
-    // The performance record (ADR-0072): counters only grow, one
+    // The performance record (ADR-0072): counters only grow, one entry
+    // for each processor that runs threads (ADR-0141), and each
     // processor's times fit in the time since boot.
     let p1 = system::perf_full(CONTROL);
     syscall::sleep_ms(20);
     let p2 = system::perf_full(CONTROL);
-    if p1.cpus != 1
+    let online = (info.cpus_online as usize).min(system::PERF_CPUS);
+    if p1.cpus != online
         || p2.uptime_us <= p1.uptime_us
         || p2.syscalls <= p1.syscalls
         || p2.switches < p1.switches
         || p2.interrupts <= p1.interrupts
-        || p2.idle_us[0] + p2.kernel_us[0] > p2.uptime_us
+        || (0..p2.cpus).any(|c| p2.idle_us[c] + p2.kernel_us[c] > p2.uptime_us)
     {
         return fail("implausible performance record");
     }

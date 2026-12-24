@@ -336,7 +336,7 @@ fn sys_info() -> [u8; SYS_INFO_SIZE] {
         frame::free_count() as u64 * PAGE_SIZE,
         heap::mapped_bytes(),
         crate::cpu_count() as u64,
-        1,
+        crate::smp::scheduling_cpus().max(1) as u64,
         cpu::tsc_to_us(cpu::tsc_since_boot()),
         cpu::tsc_to_us(idle),
         cpu::tsc_hz(),
@@ -385,11 +385,22 @@ fn sys_perf(full: bool) -> [u8; SYS_PERF_SIZE] {
         s.base_mhz,
         s.max_mhz,
         cpu::tsc_to_us(cpu::tsc_since_boot()),
-        // One processor runs everything until SMP (M20).
-        1,
+        0,
     ]);
-    words[14] = cpu::tsc_to_us(idle);
-    words[15] = cpu::tsc_to_us(kernel);
+    // Each processor that runs threads, with its own idle and kernel time;
+    // without them, the one processor's.
+    let cpus = (crate::smp::scheduling_cpus() as usize).clamp(1, PERF_CPUS);
+    if cpus == 1 {
+        words[14] = cpu::tsc_to_us(idle);
+        words[15] = cpu::tsc_to_us(kernel);
+    } else {
+        for c in 0..cpus {
+            let (idle, kernel) = sched::cpu_times_of(c);
+            words[14 + 2 * c] = cpu::tsc_to_us(idle);
+            words[15 + 2 * c] = cpu::tsc_to_us(kernel);
+        }
+    }
+    words[13] = cpus as u64;
     if !full {
         words[1] = (flags & !(1 << 2)) | PERF_COARSE;
         // APERF and MPERF: nothing; temperatures: whole degrees.

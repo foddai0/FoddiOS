@@ -481,6 +481,9 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The Task Manager shows a chart for each processor that runs threads and
+  counts them under "Cores in use / found"; Windows programs are told the same
+  number of processors and get each one's times. Both said one before.
 - The network boot test gets 640 MiB, like the desktop one: with every
   Windows test program running at once, UEFI's 407 usable MiB ran out.
 - Boot tests no longer click beside their target on a busy machine: after
