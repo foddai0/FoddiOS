@@ -8,6 +8,19 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.2.0] — 2026-12-24
+
+Everything merged into `develop` since 1.1.0. Highlights: the built-in
+network ports of the Dell PowerEdge R710 (tested on an emulated R710, not
+yet on the real server), Mail and Calendar as separate apps, a user password
+at sign-in and optional encryption of your folder, FoddiFS (our own file
+system), reading NTFS disks, remote desktop on a server without a monitor
+and the Remote app, containers, virtual machines on Intel processors with up
+to four processors and snapshots, the first steps of Wi-Fi, of the voice
+assistant and of JavaScript in the browser, and more Windows programs
+(Direct3D 11, Direct2D, DirectWrite, installers).
+Experimental: try it in a virtual machine.
+
 ### Security
 - Release images trust no key of the build machine (LEG5, ADR-0030): neither
   the test root CA of the `foddios.test` servers nor the test update key is
@@ -26,6 +39,11 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- `tools/real-update-check.sh` checks the update path with the published
+  files: it installs a release's ISO from GitHub on a virtual disk and waits
+  until it has updated itself to the latest release with the user's files
+  kept (from 1.0.0 to 1.1.0 on 2026-12-24), or to a pre-release's files
+  before they are published (docs/RELEASING.md).
 - `docs/REQUIREMENTS.md` says what a computer needs to run FoddiOS: a 64-bit
   x86 processor, 256 MiB of memory, 1 GiB of disk to install, BIOS or UEFI
   with Secure Boot off, and no TPM. `make test-lowmem`, the last step of
