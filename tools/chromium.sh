@@ -27,8 +27,9 @@ if [ "$got" != "$SHA256" ]; then
 fi
 rm -rf "$out/content-shell"
 (cd "$out" && unzip -q "content-shell-$REVISION.zip")
-# Chromium's licence (BSD-style, with the notices of what it includes)
-# goes next to the program on the test disk.
+# Chromium's own BSD-3-Clause licence goes next to the program on the test
+# disk; the notices of the libraries it bundles are in Chromium's credits
+# (about:credits).
 curl -fsSL -o "$out/content-shell/LICENSE.txt" \
     "https://raw.githubusercontent.com/chromium/chromium/837a64489f8e4cfae2bd43a7aa401dcd9fe0aa1f/LICENSE"
 echo "==> $out/content-shell (Chromium r$REVISION)"

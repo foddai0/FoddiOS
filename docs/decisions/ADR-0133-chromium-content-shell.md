@@ -22,7 +22,7 @@ and its exception codes, `ProcessPrng`, GDI regions, DirectWrite
 face references, `IDWriteFontFallback`), Active Accessibility, UI
 Automation providers, DbgHelp, `RTL_USER_PROCESS_PARAMETERS` and the
 growable function tables; the PE format specification.
-Chromium's own sources (BSD-style licence) were read only to learn why
+Chromium's own sources (BSD-3-Clause licence) were read only to learn why
 the program stopped where it did (for example
 `base/win/iat_patch_function.cc`, `base/memory/platform_shared_memory_region_win.cc`,
 `sandbox/win/src/broker_services.cc`, `ui/base/resource/resource_bundle.cc`);
@@ -38,6 +38,10 @@ check constant values and structure offsets.
   unpacks it unmodified and adds Chromium's `LICENSE` next to it. It goes
   only onto the test disk of `make test-winapps` (`C:\winapps\chromium`),
   never into the repository or onto the FoddiOS image.
+  The snapshots are the unsupported continuous builds that chromium.org's
+  "Download Chromium" page points to
+  (https://www.chromium.org/getting-involved/download-chromium/, seen
+  2026-12-24); the test fetches one once and keeps it in `build/`.
 - **The FAT server reads large files in linear time.** Finding the
   cluster at an offset walked the chain from the file's start on every
   read (quadratic: 116 s to read the 250 MB executable). The volume now

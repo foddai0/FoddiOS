@@ -290,3 +290,6 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - Font files cannot become faces yet (no outline rasterizer); everything draws with the bundled family.
 - Function tables added at run time (RtlAddFunctionTable, growable tables) are recorded but not used by the unwinder.
 - Events, mutexes and other kinds of handles are not passed to children by inheritance.
+
+## Later Windows programs (legal review of day 46)
+- LAWYER: before days 50-57, check the EULAs of Google Chrome, Spotify and Microsoft Edge for automated download and testing (limits on automated use, Spotify's terms against circumvention, Widevine).
