@@ -13,6 +13,24 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs: content_shell runs in its multi-process mode (day 47): handles a child made itself can be duplicated out of it, as Chromium's Mojo does.
 - Windows programs: content_shell opens on the desktop from a Start menu shortcut, and the shell passes a shortcut's arguments (day 48); a program's children load its image from its memory instead of the disk; the file servers keep 512 open files; several processes can append to one file.
 
+## [1.2.1] — 2026-12-24
+
+A small update to 1.2.0: a stricter check in the kernel, and a test tool.
+Installed systems pick it up at their next update check.
+
+### Added
+- `tools/fetch-winapp.sh` downloads the official installers of real Windows
+  programs (Chrome, Spotify) at test time and checks their pinned SHA-256;
+  `make real-apps-disk` puts them on a 3 GiB FAT32 test disk. They are never
+  stored in the repository or shipped (ADR-0140).
+
+### Changed
+- README: the trademarks paragraph names which services are AI services.
+
+### Fixed
+- A stricter check in the kernel, with a new self test. Details follow in a
+  security advisory once installed systems have updated.
+
 ## [1.2.0] — 2026-12-24
 
 Everything merged into `develop` since 1.1.0. Highlights: the first built-in

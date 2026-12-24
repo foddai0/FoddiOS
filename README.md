@@ -328,14 +328,17 @@ comes under NVIDIA's own licence and export terms.
 ## Trademarks
 
 FoddiOS is an independent project. It is not affiliated with, endorsed or
-sponsored by Anthropic, PBC, Microsoft Corporation, NVIDIA Corporation,
-OpenAI or Moonshot AI (the AI services Settings can add as agents). Claude
+sponsored by Anthropic, PBC, Microsoft Corporation, Google LLC, Spotify AB,
+NVIDIA Corporation, OpenAI or Moonshot AI (the last two are AI services
+Settings can add as agents). Claude
 and Anthropic are trademarks of Anthropic, PBC. Windows,
-BitLocker, Direct3D, Direct2D and DirectWrite are trademarks of the
-Microsoft group of companies. Dell and PowerEdge are trademarks of Dell Inc.
-or its subsidiaries; Broadcom and NetXtreme are trademarks of Broadcom Inc.
-Wi-Fi, WPA2 and WPA3 are trademarks of the Wi-Fi Alliance. Intel and AMD are
-trademarks of their owners. Linux is the
+BitLocker, Direct3D, Direct2D, DirectWrite, Microsoft Edge and Visual Studio
+are trademarks of the Microsoft group of companies. Google Chrome is a
+trademark of Google LLC. Spotify is a trademark of Spotify AB. Dell and
+PowerEdge are trademarks of Dell Inc. or its subsidiaries; Broadcom and
+NetXtreme are trademarks of Broadcom Inc. Wi-Fi, WPA2 and WPA3 are
+trademarks of the Wi-Fi Alliance. Intel and AMD are trademarks of their
+owners. Linux is the
 registered trademark of Linus Torvalds in the U.S. and other countries. NVIDIA, GeForce and RTX are trademarks of
 NVIDIA Corporation. Docker and Docker Hub are trademarks or registered
 trademarks of Docker, Inc. in the United States and/or other countries.

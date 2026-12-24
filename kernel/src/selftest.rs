@@ -36,6 +36,7 @@ const TESTS: &[Test] = &[
     Test { name: "mm::memory_object_unmap", run: tests::memory_object_unmap },
     Test { name: "ipc::call_without_receiver_fails", run: tests::ipc_orphaned_callers },
     Test { name: "acpi::s5_package", run: tests::acpi_s5_package },
+    Test { name: "cap::io_ports_narrow", run: tests::io_ports_narrow },
     Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
     Test { name: "efi::fault_recovery", run: tests::efi_fault_recovery },
     Test { name: "serial::log_ring", run: tests::log_ring },
@@ -367,6 +368,23 @@ mod tests {
         }
         // SAFETY: `root` was never loaded and is not used again.
         unsafe { paging::free_root(root) };
+    }
+
+    /// Narrowing an I/O port range keeps the result inside the original:
+    /// sums that would wrap and values beyond the 16-bit port space fail.
+    pub fn io_ports_narrow() {
+        use crate::cap::narrow_io_ports;
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x108, 8), Some((0x108, 8)));
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x100, 0x20), Some((0x100, 0x20)));
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x100, 0), None);
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0xff, 2), None);
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x110, 0x11), None);
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x108, u64::MAX), None);
+        assert_eq!(narrow_io_ports(0x100, 0x20, u64::MAX, 2), None);
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x1_0108, 8), None);
+        assert_eq!(narrow_io_ports(0x100, 0x20, 0x108, 0x1_0008), None);
+        assert_eq!(narrow_io_ports(0, 0xffff, 0x400, 8), Some((0x400, 8)));
+        assert_eq!(narrow_io_ports(0, 0xffff, 0xfff8, 0x10), None);
     }
 
     /// The `_S5_` package is found in the forms firmware uses.

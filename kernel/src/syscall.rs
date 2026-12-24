@@ -941,14 +941,9 @@ fn handle(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             let Object::IoPorts { base, count } = cap.object else {
                 return Err(EBADF);
             };
-            let (new_base, new_count) = (a1, a2);
-            if new_count == 0
-                || new_base < base as u64
-                || new_base + new_count > base as u64 + count as u64
-            {
-                return Err(EINVAL);
-            }
-            let object = Object::IoPorts { base: new_base as u16, count: new_count as u16 };
+            let (new_base, new_count) =
+                crate::cap::narrow_io_ports(base, count, a1, a2).ok_or(EINVAL)?;
+            let object = Object::IoPorts { base: new_base, count: new_count };
             install_cap(Capability::new(object, cap.rights)).map(|h| h as i64)
         }
         ENDPOINT_CREATE => install_cap(Capability::new(
