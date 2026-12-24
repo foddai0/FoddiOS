@@ -264,6 +264,54 @@ fn draw_text(v: &View, f: usize, x: i32, y: i32, text: &str, colour: u32) -> i32
 
 // ---- Objects ---------------------------------------------------------------
 
+/// A bitmap's pixels: its own memory, or a view of a file mapping
+/// (`CreateDIBSection` with a section handle), which other processes may
+/// share: Chromium's compositor draws into one in the GPU process and the
+/// browser copies it to the window.
+pub(crate) struct Store {
+    ptr: *mut u32,
+    len: usize,
+    /// The view's address, unmapped with the bitmap; 0 for owned pixels.
+    view: u64,
+    _owned: Box<[u32]>,
+}
+
+impl Store {
+    fn owned(n: usize) -> Store {
+        let mut b = alloc::vec![0u32; n].into_boxed_slice();
+        Store { ptr: b.as_mut_ptr(), len: n, view: 0, _owned: b }
+    }
+
+    /// The `n` pixels at `addr`, a view that `mapping::map_view` made.
+    pub(crate) fn view(addr: u64, at: u64, n: usize) -> Store {
+        Store { ptr: (addr + at) as *mut u32, len: n, view: addr, _owned: Box::new([]) }
+    }
+}
+
+impl core::ops::Deref for Store {
+    type Target = [u32];
+    fn deref(&self) -> &[u32] {
+        // SAFETY: `ptr` points at `len` pixels: the owned box, or the view,
+        // which stays mapped until the store is dropped.
+        unsafe { core::slice::from_raw_parts(self.ptr, self.len) }
+    }
+}
+
+impl core::ops::DerefMut for Store {
+    fn deref_mut(&mut self) -> &mut [u32] {
+        // SAFETY: as for `deref`; the store is the only owner.
+        unsafe { core::slice::from_raw_parts_mut(self.ptr, self.len) }
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        if self.view != 0 {
+            crate::mapping::unmap_view(self.view);
+        }
+    }
+}
+
 pub struct Bitmap {
     pub width: i32,
     pub height: i32,
@@ -272,7 +320,7 @@ pub struct Bitmap {
     pub bpp: u16,
     /// Top-down storage, or bottom-up for DIB sections with a positive
     /// height.
-    pub(crate) bits: Box<[u32]>,
+    pub(crate) bits: Store,
     pub(crate) bottom_up: bool,
     /// Created by `CreateDIBSection`: the program writes `bits` directly.
     pub dib: bool,
@@ -287,7 +335,7 @@ impl Bitmap {
             width: width.max(1),
             height: height.max(1),
             bpp: 32,
-            bits: alloc::vec![0u32; n].into_boxed_slice(),
+            bits: Store::owned(n),
             bottom_up,
             dib,
             selected: false,

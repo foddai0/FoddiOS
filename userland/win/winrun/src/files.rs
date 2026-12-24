@@ -519,7 +519,11 @@ impl OpenFile {
         }
         let m = mount(self.mount)?;
         if self.append {
+            // Another process may have grown the file since: the server
+            // writes at the end it knows.
+            m.append(&mut self.info, data).map_err(win_error)?;
             self.pos = self.info.size;
+            return Ok(data.len());
         }
         // Writing past the end fills the gap with zeros first.
         while self.info.size < self.pos {

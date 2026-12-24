@@ -925,6 +925,24 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
             }
             1
         }
+        wm::NCCALCSIZE => {
+            // The standard frame: borders and scroll bars, from the window
+            // rectangle given (the first RECT in both forms).
+            user::NC_DEFAULT.store(true, core::sync::atomic::Ordering::Relaxed);
+            if lparam != 0
+                && let Some(w) = user::window(h)
+            {
+                let (l, t, r, b) = w.insets();
+                // SAFETY: the sender passed a RECT (or NCCALCSIZE_PARAMS,
+                // which starts with one).
+                let rect = unsafe { &mut *(lparam as *mut [i32; 4]) };
+                rect[0] += l;
+                rect[1] += t;
+                rect[2] -= r;
+                rect[3] -= b;
+            }
+            0
+        }
         wm::CLOSE => {
             user::destroy(h);
             0

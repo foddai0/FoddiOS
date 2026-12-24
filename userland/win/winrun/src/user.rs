@@ -63,6 +63,7 @@ pub mod wm {
     pub const GETFONT: u32 = 0x0031;
     pub const WINDOWPOSCHANGED: u32 = 0x0047;
     pub const NCCREATE: u32 = 0x0081;
+    pub const NCCALCSIZE: u32 = 0x0083;
     pub const NCDESTROY: u32 = 0x0082;
     pub const NCHITTEST: u32 = 0x0084;
     pub const KEYDOWN: u32 = 0x0100;
@@ -183,6 +184,10 @@ pub struct Window {
     pub scroll: [crate::scroll::Bar; 3],
     /// Place among the siblings: higher is above (`winpos`).
     pub z: i64,
+    /// A child window whose procedure answered `WM_NCCALCSIZE` itself:
+    /// the insets it chose, in place of borders and scroll bars (Chromium's
+    /// windows draw no frame).
+    pub frame: Option<(i32, i32, i32, i32)>,
 }
 
 impl Window {
@@ -215,6 +220,9 @@ impl Window {
     /// The non-client insets (left, top, right, bottom): decorations,
     /// menu bar, border and scroll bars.
     pub fn insets(&self) -> (i32, i32, i32, i32) {
+        if let Some(f) = self.frame {
+            return f;
+        }
         let (l, t, mut r, mut b) = self.border();
         if self.style & crate::scroll::WS_VSCROLL != 0 {
             r += crate::scroll::SIZE;
@@ -827,6 +835,7 @@ pub fn create(c: Create) -> u64 {
         props: Vec::new(),
         scroll: Default::default(),
         z: next_z(),
+        frame: None,
     });
     if !child {
         let (cw, ch) = win.buffer_size();
@@ -903,6 +912,9 @@ pub fn create(c: Create) -> u64 {
         destroy(handle);
         return 0;
     }
+    if parent != 0 {
+        frame_of(handle, unicode);
+    }
     if deliver(handle, wm::CREATE, 0, csp, unicode) == -1 {
         destroy(handle);
         return 0;
@@ -918,6 +930,31 @@ pub fn create(c: Create) -> u64 {
     }
     handle
 }
+
+/// Asks a child window's procedure for its client area (`WM_NCCALCSIZE`
+/// with the window rectangle): one that does not leave it to
+/// `DefWindowProc` gets the insets it answered.
+fn frame_of(h: u64, unicode: bool) {
+    let Some(r) = window(h).map(|w| w.rect) else { return };
+    let mut rect = [r.x, r.y, r.right(), r.bottom()];
+    NC_DEFAULT.store(false, core::sync::atomic::Ordering::Relaxed);
+    deliver(h, wm::NCCALCSIZE, 0, rect.as_mut_ptr() as u64, unicode);
+    if NC_DEFAULT.load(core::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    let insets = (rect[0] - r.x, rect[1] - r.y, r.right() - rect[2], r.bottom() - rect[3]);
+    if let Some(w) = window(h)
+        && insets.0 >= 0
+        && insets.1 >= 0
+        && insets.2 >= 0
+        && insets.3 >= 0
+    {
+        w.frame = Some(insets);
+    }
+}
+
+/// Set when `DefWindowProc` handles `WM_NCCALCSIZE`.
+pub static NC_DEFAULT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 fn cls_unicode(i: usize) -> bool {
     class(i).is_some_and(|c| c.unicode)

@@ -274,7 +274,7 @@ fn store(m: &Mapping, from: u64, to: u64) -> Result<(), u32> {
 }
 
 /// Address space for a view (whole granules).
-fn take_space(size: u64) -> Option<u64> {
+pub(crate) fn take_space(size: u64) -> Option<u64> {
     let size = size.checked_add(GRANULE - 1)? & !(GRANULE - 1);
     let s = state();
     if let Some(i) = s.free.iter().position(|&(_, n)| n >= size) {
@@ -294,7 +294,7 @@ fn take_space(size: u64) -> Option<u64> {
     Some(base)
 }
 
-fn give_back(base: u64, size: u64) {
+pub(crate) fn give_back(base: u64, size: u64) {
     let size = (size + GRANULE - 1) & !(GRANULE - 1);
     state().free.push((base, size));
 }

@@ -275,6 +275,11 @@ pub(super) fn read(p: &Pipe, handle: u64, out: &mut [u8], read: *mut u32, overla
         };
     }
     aio::begin(overlapped);
+    if aio::queued(handle, false) {
+        // An earlier read waits: this one comes after it.
+        aio::queue(handle, overlapped, Op::Read { buf: out.as_mut_ptr() as u64, len: out.len() });
+        return fail(aio::ERROR_IO_PENDING, FALSE);
+    }
     match p.try_read(out) {
         Ok(Try::Done(n)) => {
             store(read, n as u32);
@@ -313,6 +318,16 @@ pub(super) fn write(
         };
     }
     aio::begin(overlapped);
+    if aio::queued(handle, true) {
+        // An earlier write is not all in the pipe yet: this one's bytes go
+        // after it.
+        aio::queue(
+            handle,
+            overlapped,
+            Op::Write { data: data.as_ptr() as u64, len: data.len(), done: 0 },
+        );
+        return fail(aio::ERROR_IO_PENDING, FALSE);
+    }
     let done = match p.try_write(data) {
         Ok(Try::Done(n)) => n,
         Ok(Try::WouldBlock) => 0,

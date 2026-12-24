@@ -354,7 +354,7 @@ static FACTORY_VTABLE: VTable<40> = VTable([
     super::dwlayout::f_gdi_text_layout as *const (),
     missing!("IDWriteFactory::CreateEllipsisTrimmingSign"),
     missing!("IDWriteFactory::CreateTextAnalyzer"),
-    missing!("IDWriteFactory::CreateNumberSubstitution"),
+    super::dwrite3::f_number_substitution as *const (),
     super::dwglyphs::entry(),
     // IDWriteFactory1
     missing!("IDWriteFactory1::GetEudcFontCollection"),

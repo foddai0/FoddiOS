@@ -9,6 +9,7 @@
 //!   published format ([MS-SHLLINK]): the header, an optional item ID list
 //!   (skipped), the LinkInfo structure with the local base path (ANSI, or
 //!   Unicode when present), else the relative path string;
+//! - [`link_arguments`] reads the arguments a shell link passes;
 //! - [`programs`] walks `HKLM\Software\Microsoft\Windows\CurrentVersion\Uninstall`
 //!   in winrun's hive file (`C:\FoddiOS\Registry\machine.reg`, format in
 //!   `userland/win/winrun/src/registry.rs`);
@@ -69,6 +70,8 @@ const HAS_ID_LIST: u32 = 0x1;
 const HAS_LINK_INFO: u32 = 0x2;
 const HAS_NAME: u32 = 0x4;
 const HAS_RELATIVE_PATH: u32 = 0x8;
+const HAS_WORKING_DIR: u32 = 0x10;
+const HAS_ARGUMENTS: u32 = 0x20;
 const IS_UNICODE: u32 = 0x80;
 const VOLUME_ID_AND_LOCAL_BASE_PATH: u32 = 0x1;
 
@@ -114,6 +117,42 @@ pub fn link_target(b: &[u8], out: &mut [u8]) -> Option<usize> {
         };
     }
     None
+}
+
+/// The command-line arguments of the shell link `b` (its StringData
+/// `COMMAND_LINE_ARGUMENTS`), written into `out` as UTF-8. Returns their
+/// length: 0 when the link has none, `None` when `b` is no shell link or
+/// they do not fit.
+pub fn link_arguments(b: &[u8], out: &mut [u8]) -> Option<usize> {
+    if u32_at(b, 0)? != 0x4c {
+        return None;
+    }
+    let flags = u32_at(b, 20)?;
+    if flags & HAS_ARGUMENTS == 0 {
+        return Some(0);
+    }
+    let mut at = 0x4c;
+    if flags & HAS_ID_LIST != 0 {
+        at += 2 + u16_at(b, at)? as usize;
+    }
+    if flags & HAS_LINK_INFO != 0 {
+        at += u32_at(b, at)? as usize;
+    }
+    // StringData in its fixed order: name, relative path, working
+    // directory, then the arguments; each a count of characters first.
+    let unit = if flags & IS_UNICODE != 0 { 2 } else { 1 };
+    for skip in [HAS_NAME, HAS_RELATIVE_PATH, HAS_WORKING_DIR] {
+        if flags & skip != 0 {
+            at += 2 + unit * u16_at(b, at)? as usize;
+        }
+    }
+    let len = u16_at(b, at)? as usize;
+    if unit == 2 {
+        b.get(at + 2..at + 2 + 2 * len)?;
+        utf16_into(b, at + 2, len, out)
+    } else {
+        put(out, b.get(at + 2..at + 2 + len)?)
+    }
 }
 
 /// The FoddiOS path of Windows path `win` (`C:\a\b` is `/disk/a/b`,

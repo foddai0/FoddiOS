@@ -557,3 +557,54 @@ pub(super) extern "win64" fn f2_translate_color_run(
     put(out, 0);
     DWRITE_E_NOCOLOR
 }
+
+// ---- Number substitution ----------------------------------------------------------------
+
+const IID_NUMBER_SUBSTITUTION: Guid =
+    guid(0x14885cc9, 0xbab0, 0x4f90, [0xb6, 0xed, 0x5c, 0x36, 0x6a, 0x2c, 0xd0, 0x3d]);
+
+/// An `IDWriteNumberSubstitution`: the interface has no methods of its own,
+/// so the object only remembers the method it was made with. Digits are
+/// never substituted when text is drawn.
+#[derive(Clone, Copy)]
+pub struct NumberSubstitution {
+    _method: u32,
+}
+
+impl Com for NumberSubstitution {
+    const VTABLES: [*const (); 4] = [
+        &NUMBER_SUBSTITUTION_VTABLE as *const VTable<3> as *const (),
+        core::ptr::null(),
+        core::ptr::null(),
+        core::ptr::null(),
+    ];
+    fn interface(iid: &Guid) -> Option<usize> {
+        (*iid == IID_NUMBER_SUBSTITUTION).then_some(0)
+    }
+}
+
+static NUMBER_SUBSTITUTION_VTABLE: VTable<3> = VTable([
+    query::<NumberSubstitution, 0> as *const (),
+    dxgi::add_ref::<NumberSubstitution, 0> as *const (),
+    release::<NumberSubstitution, 0> as *const (),
+]);
+
+/// `IDWriteFactory::CreateNumberSubstitution(method, locale,
+/// ignoreUserOverride, out)`. Methods above 4 (traditional) are invalid.
+pub(super) extern "win64" fn f_number_substitution(
+    _this: u64,
+    method: u32,
+    _locale: u64,
+    _ignore_user_override: u32,
+    out: *mut u64,
+) -> HRESULT {
+    if out.is_null() {
+        return E_POINTER;
+    }
+    if method > 4 {
+        put(out, 0);
+        return E_INVALIDARG;
+    }
+    guarded(|| put(out, make(NumberSubstitution { _method: method })));
+    S_OK
+}

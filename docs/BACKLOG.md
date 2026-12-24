@@ -286,7 +286,11 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - The GPU process cannot make a GL context (no ANGLE or SwiftShader in the snapshot) and is started once more before the browser draws in software.
 - A named pipe end duplicated out of a child has no name in the parent (`GetNamedPipeInfo` and friends see an empty one).
 - Chromium's sandbox: writing into a child's memory and the interceptions it sets are not done; the test runs with `--no-sandbox`.
-- Each process reads the whole 250 MB image again: pages of one image are not shared between processes, so `make test-winapps` needs 4 GiB.
+- Children of the same program get the parent's copy of the image file (day 48), but each still relocates its own 250 MB copy: pages of one image are not shared between processes, so `make test-winapps` needs 8 GiB.
+- Drawing into a window of another process (`GetDC` on a foreign `HWND`): the GPU process draws the frames into the browser's window, so content_shell's window stays blank (day 48b). Window handles are per process and may collide between processes.
+- Now and then the browser refuses a Mojo message from the GPU process (`VALIDATION_ERROR_ILLEGAL_MEMORY_RANGE`, once `VALIDATION_ERROR_MESSAGE_HEADER_UNKNOWN_METHOD`) and draws nothing; the pipes' message framing is intact. The winapps test avoids it with `--in-process-gpu`.
+- A process that is ended (`TerminateProcess`) leaves its pipe ends counted, so its children never see the pipe break and keep running (content_shell's children after the browser is killed).
+- The GPU process asks for shared images in memory (`ZeroCopyRasterBufferProviderSoftware`) that it cannot make, and has crashed on it once.
 - Log and leveldb files fail to rename on FAT ("Could not rename file").
 - Font files cannot become faces yet (no outline rasterizer); everything draws with the bundled family.
 - Function tables added at run time (RtlAddFunctionTable, growable tables) are recorded but not used by the unwinder.

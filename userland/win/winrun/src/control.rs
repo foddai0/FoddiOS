@@ -51,6 +51,10 @@ const OP_CLOSE: u64 = 10;
 /// The child describes one of its own handles, for the parent to make a
 /// handle of its own to the same object (`DuplicateHandle` from a child).
 const OP_EXPORT: u64 = 11;
+/// Parent to child: a copy of the program file the child runs, which the
+/// parent keeps (`image`): `data[0]` its size, `data[1]` the index of the
+/// chunk whose memory object is in `cap`.
+const OP_IMAGE: u64 = 12;
 
 /// Reply labels.
 const OK: u64 = 0;
@@ -95,6 +99,8 @@ enum Recipe {
         path: String,
         read: bool,
         write: bool,
+        /// Opened for appending only: every write goes to the end.
+        append: bool,
     },
     /// An anonymous pipe end: a copy of its memory object, which end.
     Pipe {
@@ -121,9 +127,12 @@ impl Drop for Recipe {
 fn recipe(object: &Object) -> Option<Recipe> {
     Some(match object {
         Object::Mapping(m) => Recipe::Section(m.clone()),
-        Object::File(f) => {
-            Recipe::File { path: f.path.clone(), read: f.can_read, write: f.can_write }
-        }
+        Object::File(f) => Recipe::File {
+            path: f.path.clone(),
+            read: f.can_read,
+            write: f.can_write,
+            append: f.append,
+        },
         Object::Pipe(e) => {
             Recipe::Pipe { mem: ipc::cap_dup(e.map.mem, u32::MAX).ok()?, write: e.write }
         }
@@ -142,8 +151,11 @@ fn make_again(r: &Recipe) -> Result<Object, u32> {
     let dup = |mem: Handle| ipc::cap_dup(mem, u32::MAX).map_err(|_| no_memory);
     match r {
         Recipe::Section(m) => Ok(Object::Mapping(m.clone())),
-        Recipe::File { path, read, write } => {
+        Recipe::File { path, read, write, append } => {
             let (h, _) = files::open(path, *read, *write, files::OPEN_EXISTING)?;
+            if let Some(f) = files::file(h) {
+                f.append = *append;
+            }
             files::take(h).ok_or(crate::api::error::INVALID_HANDLE)
         }
         Recipe::Pipe { mem, write } => {
@@ -201,7 +213,12 @@ pub fn take_back(pid: u32, handle: u64) -> Result<(Object, u32), u32> {
         }
         (EXPORT_FILE, Some(page)) => {
             let path = read_page(page, reply.data[1] as usize);
-            Recipe::File { path, read: reply.data[2] & 1 != 0, write: reply.data[2] & 2 != 0 }
+            Recipe::File {
+                path,
+                read: reply.data[2] & 1 != 0,
+                write: reply.data[2] & 2 != 0,
+                append: reply.data[2] & 4 != 0,
+            }
         }
         (EXPORT_PIPE, Some(mem)) => Recipe::Pipe { mem, write: reply.data[1] != 0 },
         (EXPORT_NAMED_PIPE, Some(mem)) => {
@@ -543,6 +560,24 @@ pub fn resume(pid: u32) -> bool {
     ok
 }
 
+/// Hands the child `pid`, which runs the program file `path`, this
+/// process's copy of it when it keeps one (`image`), so that the child
+/// need not read it from the disk.
+pub fn share_image(pid: u32, path: &str) {
+    let Some((chunks, size)) = crate::image::for_child(path) else { return };
+    for (i, &mem) in chunks.iter().enumerate() {
+        let Ok(copy) = copy_cap(mem) else { return };
+        let mut msg = Message::new(OP_IMAGE);
+        msg.data[0] = size;
+        msg.data[1] = i as u64;
+        msg.cap = copy as u64;
+        if request(pid, msg).is_err() {
+            let _ = ipc::cap_close(copy);
+            return;
+        }
+    }
+}
+
 /// Forgets the child `pid` (it ended).
 pub fn forget(pid: u32) {
     let list = children();
@@ -737,6 +772,10 @@ fn serve(msg: &Message) -> Result<u64, u32> {
             } else {
                 Err(487) // ERROR_INVALID_ADDRESS
             }
+        }
+        OP_IMAGE => {
+            let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
+            crate::image::given(mem, msg.data[1], msg.data[0]).map(|()| 0)
         }
         OP_LIMITS => {
             crate::jobs::set_own(msg.data[0] as u32, msg.data[1], msg.data[2] as u32);

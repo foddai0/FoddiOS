@@ -292,7 +292,7 @@ build/win/gdiplus.exe: userland/win/fixtures/mingw/gdiplus/gdiplus.c userland/wi
 # tools/win-apps.sh. They go only onto the test disk, never into the image.
 build/win/winapps.exe: userland/win/fixtures/mingw/winapps/runner.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lshell32 -lole32 -luuid
 WIN_APPS := build/win-apps/lua.exe build/win-apps/example.exe build/win-apps/minigzip.exe build/win-apps/bzip2.exe
 $(WIN_APPS) &: tools/win-apps.sh
 	tools/win-apps.sh build/win-apps
@@ -2840,16 +2840,20 @@ test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
-	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=4G QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=8G QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready until900:is_in_the_Start_menu_as_Chromium app:chromium until900:runs_from_the_Start_menu wait:10 dump:build/screen-chromium-$$fw.ppm" \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
 	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \
 	    "zlib version 1.3.1" "large_inflate(): OK" "inflate with dictionary: hello, hello!" \
 	    "winapps.exe: zlib's example passed and minigzip compressed and restored a file" \
 	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \
-	    "winapps.exe: Chromium's content_shell rendered a page" \
+	    "winapps.exe: Chromium's content_shell ran the test page" \
 	    "winrun: starting /disk/winapps/chromium/content_shell.exe (renderer) as process " \
 	    "winrun: starting /disk/winapps/chromium/content_shell.exe (utility) as process " \
+	    "winapps.exe: content_shell is in the Start menu as Chromium" \
+	    "shell: opening the Windows program 'Chromium' (/disk/winapps/chromium/content_shell.exe)" \
+	    "winapps.exe: content_shell runs from the Start menu" \
 	    "winapps.exe: All real-program checks passed" "winrun: winapps.exe exited with code 72" || exit 1; \
 	  if grep -a "winapps.exe: FAILED" build/test/winappstest-$$fw.log; then exit 1; fi; \
 	done

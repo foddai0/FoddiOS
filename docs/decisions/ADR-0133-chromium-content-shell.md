@@ -177,3 +177,65 @@ with code 0.
 The GPU process still fails to make a GL context (the snapshot has no
 ANGLE or SwiftShader) and is started once more before the browser
 draws in software; that is expected until a GL implementation exists.
+
+## Day 48: content_shell on the desktop
+
+The runner (`winapps.exe`) starts at boot, before the desktop, and has no
+display, so its content_shell draws into no window. After that run it now
+puts a shortcut in the Start menu folder, the way an installer does, and
+the test on the host opens "Chromium" through the Start menu, as a person
+would; the shell passes the shortcut's arguments (Shell Link
+`COMMAND_LINE_ARGUMENTS`, now read by `foddi_winapps::link_arguments`).
+The window "FoddiOS test page" opens on the desktop and the page's script
+runs; the page logs when it has drawn and closes its window, which ends
+every process of that browser.
+
+Fixed on the way, each found by content_shell:
+
+- **Open files.** The file servers kept 64 open files for all their
+  clients together; a browser's processes hold more, and opens failed with
+  "out of memory". The table now has 512 entries (256 byte-range locks).
+- **Appending from several processes.** A handle opened with
+  `FILE_APPEND_DATA` only (Chromium's log, shared by all its processes)
+  wrote at the end it knew, overwriting what the others wrote. `FS_WRITE`
+  takes a `WRITE_APPEND` flag, and the server writes at the file's current
+  end. The flag also survives passing the handle to a child (standard
+  handles, inherited handles, duplication).
+- **Pipes across a wait.** A blocking pipe read or write gives up the
+  winrun lock while it waits, and the handle table may grow meanwhile;
+  the pipe end's reference then pointed into freed memory (a crash in the
+  console pump). The wait now holds the ring's mapping, not the end.
+- **Overlapped pipe order.** A later overlapped read or write on a handle
+  waits until the earlier one finished, in the order they were issued.
+- **VirtualAlloc.** Reserving inside a region that is already reserved
+  now fails as on Windows (`ERROR_INVALID_ADDRESS`); it succeeded without
+  making a region, and PartitionAlloc's later `VirtualFree` of that
+  address failed, which stopped the renderer.
+- **The image file once per tree.** Every process of the browser read the
+  250 MB executable from the disk again (5 to 9 seconds each, and some
+  children gave up waiting for the browser after 15 seconds). A process
+  whose image is at least 16 MB keeps its contents in memory objects
+  (`image.rs`), and a child that runs the same, unchanged file gets copies
+  of them at the set-up gate (`OP_IMAGE`): it reads in 20 ms.
+- **CreateDIBSection with a section** uses the section's memory, so a
+  bitmap that another process draws into (Chromium's software compositor)
+  shows what it drew.
+- **`WM_NCCALCSIZE`.** A child window whose procedure answers it itself
+  gets the client area it chose: Chromium's input window has no frame and
+  no scroll bars even though its style asks for them.
+- **DirectWrite**: `IDWriteFactory::CreateNumberSubstitution`.
+- The GPU process runs with `--disable-gpu-compositing`: without it the
+  browser started a new one every few seconds.
+
+Not done yet, and why the window's inside stays blank: the GPU process
+draws the frames into the browser's window itself (`GetDC` on a window of
+another process), which winrun cannot do; window handles are per process.
+That is day 48b, together with checking the pixels and a click. Text
+needs fonts with OpenType tables (day 48c). Now and then a Mojo message
+from the GPU process is refused by the browser
+(`VALIDATION_ERROR_ILLEGAL_MEMORY_RANGE`) and that run draws nothing; the
+pipes' framing was checked and is intact. The test therefore starts
+content_shell with `--in-process-gpu`, which keeps the GPU thread in the
+browser process and makes the runs steady; the window still stays white
+with it, so day 48b looks at the in-process drawing path first. The test
+checks that the page's script runs, and only reports whether it drew.

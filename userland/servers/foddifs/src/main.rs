@@ -387,10 +387,15 @@ impl Server {
             fs::FS_WRITE => {
                 let file = self.file(badge, d[0], WRITE)?;
                 let len = (d[2] as usize).min(buf.len());
-                if !self.open.may_access(d[0] as usize, d[1], len as u64, true) {
+                let at = if d[3] & fs::WRITE_APPEND != 0 {
+                    self.vol.stat(file).map_err(code)?.size
+                } else {
+                    d[1]
+                };
+                if !self.open.may_access(d[0] as usize, at, len as u64, true) {
                     return Err(EAGAIN);
                 }
-                let (n, size) = self.vol.write(file, d[1], &buf[..len]).map_err(code)?;
+                let (n, size) = self.vol.write(file, at, &buf[..len]).map_err(code)?;
                 self.open.edit_one(d[0], |n| n.written = true);
                 reply.data[..2].copy_from_slice(&[n as u64, size]);
             }

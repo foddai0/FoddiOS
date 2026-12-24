@@ -175,6 +175,20 @@ pub fn queue(handle: u64, overlapped: u64, op: Op) {
     state().pending.push(Pending { handle, overlapped, op });
 }
 
+/// Whether a write (`write` true) or a read on `handle` is still pending:
+/// a new one must wait behind it, since a byte stream keeps the order in
+/// which the operations were issued.
+pub fn queued(handle: u64, write: bool) -> bool {
+    state().pending.iter().any(|p| {
+        p.handle == handle
+            && match p.op {
+                Op::Write { .. } => write,
+                Op::Read { .. } => !write,
+                Op::Connect => false,
+            }
+    })
+}
+
 /// Whether an operation is pending (so waits look again soon).
 pub fn pending() -> bool {
     !state().pending.is_empty()
@@ -187,10 +201,29 @@ pub fn poll() {
     }
     let list = core::mem::take(&mut state().pending);
     let mut done = Vec::new();
+    // Handles whose earlier write (or read) is still unfinished: later ones
+    // wait their turn, in the order they were issued.
+    let mut busy: Vec<(u64, bool)> = Vec::new();
     for mut p in list {
+        let kind = match p.op {
+            Op::Write { .. } => Some(true),
+            Op::Read { .. } => Some(false),
+            Op::Connect => None,
+        };
+        if let Some(k) = kind
+            && busy.contains(&(p.handle, k))
+        {
+            state().pending.push(p);
+            continue;
+        }
         match crate::npipe::progress(p.handle, &mut p.op) {
             Some((bytes, error)) => done.push((p.handle, p.overlapped, bytes, error)),
-            None => state().pending.push(p),
+            None => {
+                if let Some(k) = kind {
+                    busy.push((p.handle, k));
+                }
+                state().pending.push(p)
+            }
         }
     }
     for (handle, overlapped, bytes, error) in done {

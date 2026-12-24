@@ -604,6 +604,12 @@ pub(super) extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, pro
     };
     let v = &mut process::get().virt;
     let existing = addr != 0 && v.region(addr).is_some();
+    // Reserving needs free address space, as on Windows: inside a region
+    // already reserved (PartitionAlloc tries an address it hopes is free)
+    // it fails, and the program asks elsewhere.
+    if existing && kind & MEM_RESERVE != 0 {
+        return fail(ERROR_INVALID_ADDRESS, 0);
+    }
     let start = if existing {
         addr & !(PAGE - 1)
     } else {

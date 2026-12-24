@@ -844,8 +844,8 @@ extern "win64" fn CreateDIBSection(
     bmi: u64,
     _usage: u32,
     bits_out: *mut u64,
-    _section: u64,
-    _offset: u32,
+    section: u64,
+    offset: u32,
 ) -> u64 {
     if bmi == 0 {
         return 0;
@@ -861,6 +861,25 @@ extern "win64" fn CreateDIBSection(
         return 0;
     }
     let mut b = Bitmap::new(w, h.abs(), h > 0, true);
+    if section != 0 {
+        // The pixels live in the file mapping, from `offset` (a multiple of
+        // 4): map the view that holds them.
+        let Some(crate::files::Object::Mapping(m)) = crate::files::get(section) else {
+            return 0;
+        };
+        let m = m.clone();
+        let n = w as usize * h.unsigned_abs() as usize;
+        let start = offset as u64 & !(crate::layout::GRANULE - 1);
+        let need = offset as u64 + n as u64 * 4;
+        if !offset.is_multiple_of(4) || need > m.size {
+            return 0;
+        }
+        // Read-only sections give a view the program only reads.
+        let view = crate::mapping::map_view(&m, start, need - start, true, false)
+            .or_else(|_| crate::mapping::map_view(&m, start, need - start, false, false));
+        let Ok(addr) = view else { return 0 };
+        b.bits = crate::gdi::Store::view(addr, offset as u64 - start, n);
+    }
     if !bits_out.is_null() {
         // SAFETY: the program's out-parameter.
         unsafe { *bits_out = b.bits() as u64 };

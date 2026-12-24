@@ -95,6 +95,30 @@ fn reads_link_targets() {
     assert_eq!(&p[..n], b"/boot/a.exe");
     assert!(foddi_path("relative", &mut p).is_none());
     assert!(link_target(b"junk", &mut out).is_none());
+    assert_eq!(link_arguments(&l, &mut out), Some(0));
+}
+
+#[test]
+fn reads_link_arguments() {
+    // A Unicode link with a relative path, a working directory and
+    // arguments, and no LinkInfo.
+    let mut l = std::vec![0u8; 0x4c];
+    l[0] = 0x4c;
+    let flags = HAS_RELATIVE_PATH | HAS_WORKING_DIR | HAS_ARGUMENTS | IS_UNICODE;
+    l[20..24].copy_from_slice(&flags.to_le_bytes());
+    for s in ["..\\app\\a.exe", "C:\\app", "--flag C:\\x.html"] {
+        let units: Vec<u16> = s.encode_utf16().collect();
+        l.extend_from_slice(&(units.len() as u16).to_le_bytes());
+        l.extend(units.iter().flat_map(|u| u.to_le_bytes()));
+    }
+    let mut out = [0u8; 64];
+    let n = link_arguments(&l, &mut out).unwrap();
+    assert_eq!(&out[..n], b"--flag C:\\x.html");
+    let n = link_target(&l, &mut out).unwrap();
+    assert_eq!(&out[..n], b"..\\app\\a.exe");
+    // Cut short: no arguments can be read.
+    assert!(link_arguments(&l[..l.len() - 4], &mut out).is_none());
+    assert!(link_arguments(b"junk", &mut out).is_none());
 }
 
 #[test]
