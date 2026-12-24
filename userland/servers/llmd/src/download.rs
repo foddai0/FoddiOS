@@ -26,7 +26,7 @@ const NETD: Handle = 2;
 const NET_BUF: u64 = 0x1100_0000;
 const MAX_REDIRECTS: usize = 5;
 
-static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 static mut NET: Option<Net> = None;
 static mut TLS: Buffers = Buffers::new();

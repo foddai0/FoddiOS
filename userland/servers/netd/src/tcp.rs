@@ -1112,7 +1112,10 @@ pub fn listen(st: &mut Stack, pending: Pending, port: u16, local: bool) {
     if st.port_reserved(pending.badge, foddi_netfilter::Proto::Tcp, port) {
         return reply_err(pending, libfoddi::syscall::EACCES);
     }
-    if st.tcp.list.iter().any(|s| s.state == State::Listen && s.local_port == port) {
+    // A port published to a container gets the network's packets first.
+    if st.tcp.list.iter().any(|s| s.state == State::Listen && s.local_port == port)
+        || (!local && st.nat.is_published(port))
+    {
         return reply_err(pending, EEXIST);
     }
     let Some(i) = st.tcp.list.iter().position(|s| !s.in_use()) else {

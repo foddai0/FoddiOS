@@ -1,4 +1,6 @@
-//! What the app keeps on the disk: only the accounts, in
+//! What the app keeps on the disk: the accounts, and which messages were
+//! told on the desktop (`notices`: numbers only, see
+//! `foddi_mail::notices`; the shell reads its first line). The accounts are in
 //! `FoddiOS/mail/accounts.conf`, one per line, fields separated by `|`:
 //!
 //! ```text
@@ -12,14 +14,15 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
+use foddi_mail::notices::Notices;
 use libfoddi::fs::Mount;
+use libfoddi::home::{DOWNLOADS, Home};
 use libfoddi::println;
 use libfoddi::syscall::ENOENT;
 
 const DIR: &str = "FoddiOS/mail";
 const CONF: &str = "FoddiOS/mail/accounts.conf";
-/// Where attachments are saved.
-const DOWNLOADS: &str = "Downloads";
+const NOTICES: &str = "FoddiOS/mail/notices";
 /// Where Calendar looks for an event that Mail hands over.
 const CALENDAR: &str = "FoddiOS/calendar";
 const INCOMING: &str = "FoddiOS/calendar/incoming.ics";
@@ -57,6 +60,7 @@ impl Account {
 pub struct Store {
     pub disk: Option<Mount>,
     pub accounts: Vec<Account>,
+    pub notices: Notices,
 }
 
 fn clean(s: &str) -> String {
@@ -84,8 +88,9 @@ fn folder(m: &mut Mount, path: &str) {
 
 impl Store {
     pub fn load(disk: Option<Mount>) -> Store {
-        let mut s = Store { disk, accounts: Vec::new() };
+        let mut s = Store { disk, accounts: Vec::new(), notices: Notices::default() };
         let Some(m) = s.disk.as_mut() else { return s };
+        s.notices = crate::notices::read(m, NOTICES);
         let text = match read(m, CONF, 1 << 20) {
             Err(ENOENT) => read(m, &alloc::format!("{CONF}.new"), 1 << 20),
             r => r,
@@ -129,20 +134,32 @@ impl Store {
         r.inspect_err(|e| println!("mail: settings not saved: error {e}")).is_ok()
     }
 
-    /// Saves an attachment in Downloads under a name not taken yet, and
+    pub fn save_notices(&mut self) -> bool {
+        let text = self.notices.write();
+        let Some(m) = self.disk.as_mut() else { return false };
+        folder(m, "FoddiOS");
+        folder(m, DIR);
+        let r = m.save(NOTICES, text.as_bytes());
+        r.inspect_err(|e| println!("mail: notifications not saved: error {e}")).is_ok()
+    }
+
+    /// Saves an attachment in the user's Downloads under a name not taken yet, and
     /// returns its path.
     pub fn save_attachment(&mut self, name: &str, data: &[u8]) -> Option<String> {
         let m = self.disk.as_mut()?;
-        folder(m, DOWNLOADS);
+        let home = Home::load(m).and_then(|h| h.make(m, DOWNLOADS).map(|()| h));
+        let home =
+            home.inspect_err(|e| println!("mail: no folder for attachments: error {e}")).ok()?;
+        let dir = alloc::format!("{}/{DOWNLOADS}", home.as_str());
         let (stem, end) = match name.rfind('.') {
             Some(i) if i > 0 => name.split_at(i),
             _ => (name, ""),
         };
         for n in 1..1000 {
             let path = if n == 1 {
-                alloc::format!("{DOWNLOADS}/{stem}{end}")
+                alloc::format!("{dir}/{stem}{end}")
             } else {
-                alloc::format!("{DOWNLOADS}/{stem} ({n}){end}")
+                alloc::format!("{dir}/{stem} ({n}){end}")
             };
             match m.open(&path) {
                 Ok(f) => m.close(f),
@@ -163,6 +180,17 @@ impl Store {
         folder(m, "FoddiOS");
         folder(m, CALENDAR);
         m.save(INCOMING, ics.as_bytes()).is_ok()
+    }
+
+    /// The user's folder, where picking a file starts; the root of the
+    /// disk when it is not there.
+    pub fn home(&mut self) -> String {
+        let home = self.disk.as_mut().and_then(|m| {
+            let home = Home::load(m).ok()?;
+            m.open(home.as_str()).map(|f| m.close(f)).ok()?;
+            Some(String::from(home.as_str()))
+        });
+        home.unwrap_or_default()
     }
 
     /// What is in a folder: folders first, by name, without the system's.

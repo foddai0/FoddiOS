@@ -21,9 +21,10 @@ pub const CT_IMAGES: u64 = 2;
 /// registry's host in the buffer (`data[0]` = its length). `EBUSY`: a
 /// job is running; `EINVAL`: not an image name.
 pub const CT_PULL: u64 = 3;
-/// Starts running a pulled image: the buffer holds the name, then each
-/// argument, separated by NUL bytes (`data[0]` = length; no arguments:
-/// the image's own command). `ENOENT`: not pulled; `EBUSY`: a job runs.
+/// Starts running a pulled image: the buffer holds `data[1]` published
+/// ports (`outer:inner`, at most 8), the name, then each argument,
+/// separated by NUL bytes (`data[0]` = length; no arguments: the image's
+/// own command). `ENOENT`: not pulled; `EBUSY`: a job runs.
 pub const CT_RUN: u64 = 4;
 /// The state of the last job. Reply: `data[0]` the state (`JOB_*`),
 /// `data[1]` its kind (`KIND_*`), `data[2]` for a finished run the exit
@@ -154,14 +155,23 @@ impl Containers {
 
     /// Starts a run of `name` with `args`.
     pub fn run(&mut self, name: &str, args: &[&str]) -> Result<(), i64> {
-        let mut parts = [""; 33];
-        if args.len() > 32 {
+        self.run_published(name, args, &[])
+    }
+
+    /// Runs `name` with `args`, publishing each `outer:inner` port pair
+    /// (TCP, to the local network while the container runs).
+    pub fn run_published(&mut self, name: &str, args: &[&str], ports: &[&str]) -> Result<(), i64> {
+        let mut parts = [""; 41];
+        if args.len() > 32 || ports.len() > 8 {
             return Err(crate::syscall::EINVAL);
         }
-        parts[0] = name;
-        parts[1..=args.len()].copy_from_slice(args);
+        let p = ports.len();
+        parts[..p].copy_from_slice(ports);
+        parts[p] = name;
+        parts[p + 1..=p + args.len()].copy_from_slice(args);
         let mut msg = Message::new(CT_RUN);
-        msg.data[0] = self.put(&parts[..=args.len()])?;
+        msg.data[0] = self.put(&parts[..=p + args.len()])?;
+        msg.data[1] = p as u64;
         self.call(&mut msg)
     }
 

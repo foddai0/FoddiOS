@@ -27,8 +27,10 @@ pub const BK_RUN: u64 = 3;
 /// `time-ms files bytes errors`.
 pub const BK_SNAPSHOTS: u64 = 4;
 /// Restores. Text: the snapshot's position (0 = oldest), the path inside
-/// it (empty: everything) and the target folder, one per line. Reply:
-/// `data[1]` files, `data[2]` bytes.
+/// it (empty: everything) and the target folder, one per line. When it is
+/// everything, what was in `/disk/FoddiOS` goes to a folder with the
+/// target's name in `/disk/FoddiOS/restored`. Reply: `data[1]` files,
+/// `data[2]` bytes, `data[3]` files that went there.
 pub const BK_RESTORE: u64 = 5;
 /// Forgets the plan and the saved passphrase (the backups stay where they
 /// are).

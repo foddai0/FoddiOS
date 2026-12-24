@@ -25,7 +25,8 @@ const WORKER_DISK_BUF: u64 = 0x1400_0000;
 
 pub enum Request {
     Pull(String),
-    Run(String, Vec<String>),
+    /// Image, arguments, published ports (outer, inner).
+    Run(String, Vec<String>, Vec<(u16, u16)>),
 }
 
 /// What clients see of the last job.
@@ -96,16 +97,17 @@ pub fn start(request: Request) -> Result<(), i64> {
         if s.last.state == JOB_RUNNING {
             return Err(EBUSY);
         }
-        let kind = match request {
-            Request::Pull(_) => KIND_PULL,
-            Request::Run(..) => KIND_RUN,
+        // While it runs, the message is the image's name (`containers ps`).
+        let (kind, name) = match &request {
+            Request::Pull(n) => (KIND_PULL, n.clone()),
+            Request::Run(n, ..) => (KIND_RUN, n.clone()),
         };
         s.last = Outcome {
             state: JOB_RUNNING,
             kind,
             code: 0,
             ran: 0,
-            message: String::new(),
+            message: name,
             output: Vec::new(),
         };
         s.request = Some(request);
@@ -150,9 +152,9 @@ fn do_pull(disk: &mut Mount, name: &str) -> Outcome {
     }
 }
 
-fn do_run(disk: &mut Mount, name: &str, args: &[String]) -> Outcome {
+fn do_run(disk: &mut Mount, name: &str, args: &[String], ports: &[(u16, u16)]) -> Outcome {
     let kind = KIND_RUN;
-    match run::run(disk, name, args) {
+    match run::run(disk, name, args, ports) {
         Ok(r) => {
             let (ran, code) = match r.outcome {
                 Some(foddi_ctjob::Outcome::Exited(c)) => (RAN_EXITED, c as i64),
@@ -192,7 +194,7 @@ fn do_run(disk: &mut Mount, name: &str, args: &[String]) -> Outcome {
 pub fn run_now(disk: &mut Mount, request: Request) {
     let outcome = match &request {
         Request::Pull(n) => do_pull(disk, n),
-        Request::Run(n, a) => do_run(disk, n, a),
+        Request::Run(n, a, p) => do_run(disk, n, a, p),
     };
     finish(outcome);
 }
@@ -212,7 +214,7 @@ extern "C" fn worker(_arg: u64) -> ! {
                     output: Vec::new(),
                 },
                 (Request::Pull(n), Some(d)) => do_pull(d, n),
-                (Request::Run(n, a), Some(d)) => do_run(d, n, a),
+                (Request::Run(n, a, p), Some(d)) => do_run(d, n, a, p),
             };
             finish(outcome);
             continue;

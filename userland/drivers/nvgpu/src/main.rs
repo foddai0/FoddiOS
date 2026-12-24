@@ -66,7 +66,7 @@ const FIRMWARE: u64 = 0x4000_0000;
 const PIECE: u64 = 16 << 20;
 
 static TEST_MANIFEST: &str = include_str!("../../../../build/nvgpu-test/manifest");
-static TEST_ROOT: &[u8] = include_bytes!("../../../../build/test-keys/root.der");
+static TEST_ROOT: &[u8] = foddi_tls::x509::TEST_ROOT;
 
 /// Reads the 32-bit register at byte offset `offset` of BAR0.
 fn read(offset: u32) -> u32 {

@@ -17,7 +17,7 @@
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use foddi_ctjob::{Compression, Outcome, Spec};
 use foddi_oci::digest::Verifier;
 use foddi_oci::manifest::{self, Compression as Layer};
@@ -35,6 +35,8 @@ const HYPERVISOR: Handle = 3;
 /// netd's switch port for the host (badge 0x100 + VM_NUMBER, from init).
 const VM_PORT: Handle = 4;
 const VM_NUMBER: u64 = 30;
+/// The container host's MAC address (vmm's for machine 30).
+const HOST_MAC: [u8; 6] = [0x02, 0xfd, 0, 0, 0, 0x1e];
 /// Memory of the host; the container's files live in it (tmpfs).
 const MEMORY_MIB: u64 = 512;
 const MODE_LINUX: u64 = 1;
@@ -56,6 +58,11 @@ pub struct Ran {
 
 /// The running container host's monitor, for [`stop`] (0: none).
 static MONITOR: AtomicU64 = AtomicU64::new(0);
+/// The size of the job disk while a container runs, else 0: the thread
+/// that answers requests reads the output from it as it grows.
+static LIVE: AtomicU64 = AtomicU64::new(0);
+/// Whether this run's output was already read while it ran (logged once).
+static LIVE_READ: AtomicBool = AtomicBool::new(false);
 
 /// Ends the running container host, if there is one. Called from the
 /// thread that answers requests while the worker waits in [`run`].
@@ -205,6 +212,35 @@ fn run_host() -> Result<i64, Failed> {
     Ok(code)
 }
 
+/// While a container runs: what it has printed so far, from byte `from`
+/// into `buf`. Returns the bytes copied and the total, or `None` when no
+/// container runs (then the last job's output holds it all).
+pub fn live_log(disk: &mut Mount, from: usize, buf: &mut [u8]) -> Option<(usize, usize)> {
+    let size = LIVE.load(Ordering::Acquire);
+    if size == 0 {
+        return None;
+    }
+    let file = disk.open(&format!("{HOST}/disk.img")).ok()?;
+    let at = foddi_ctjob::log_offset(size);
+    let mut head = [0u8; foddi_ctjob::LOG_DATA as usize];
+    let n = disk.read(&file, at, &mut head).unwrap_or(0);
+    let total = foddi_ctjob::log_header(&head[..n]).map_or(0, |(len, _)| len);
+    let want = total.saturating_sub(from).min(buf.len());
+    let mut done = 0;
+    while done < want {
+        let off = at + foddi_ctjob::LOG_DATA + (from + done) as u64;
+        match disk.read(&file, off, &mut buf[done..want]) {
+            Ok(0) | Err(_) => break,
+            Ok(k) => done += k,
+        }
+    }
+    disk.close(file);
+    if done > 0 && !LIVE_READ.swap(true, Ordering::Relaxed) {
+        println!("containersd: a program reads the output of the running container");
+    }
+    Some((done, total))
+}
+
 fn read_outcome(disk: &mut Mount, size: u64) -> (Option<Outcome>, Vec<u8>) {
     let Ok(file) = disk.open(&format!("{HOST}/disk.img")) else { return (None, Vec::new()) };
     let mut sector = [0u8; foddi_ctjob::SECTOR];
@@ -230,7 +266,12 @@ fn read_outcome(disk: &mut Mount, size: u64) -> (Option<Outcome>, Vec<u8>) {
 }
 
 /// Runs the pulled image `name` with `args` and waits until it ends.
-pub fn run(disk: &mut Mount, name: &str, args: &[String]) -> Result<Ran, Failed> {
+pub fn run(
+    disk: &mut Mount,
+    name: &str,
+    args: &[String],
+    ports: &[(u16, u16)],
+) -> Result<Ran, Failed> {
     if !host_installed(disk) {
         return Err(fail(
             ENOENT,
@@ -251,7 +292,24 @@ pub fn run(disk: &mut Mount, name: &str, args: &[String]) -> Result<Ran, Failed>
         image.manifest.layers.len(),
         size
     );
+    // Every container host has the same MAC: a port left from an earlier
+    // run must never reach this one.
+    crate::http::unpublish_all();
+    for &(outer, inner) in ports {
+        if let Err(e) = crate::http::publish(outer, inner, HOST_MAC) {
+            crate::http::unpublish_all();
+            let _ = disk.remove(&format!("{HOST}/disk.img"));
+            return Err(fail(
+                e,
+                format!("port {outer} cannot be published (in use or not allowed)"),
+            ));
+        }
+    }
+    LIVE_READ.store(false, Ordering::Relaxed);
+    LIVE.store(size, Ordering::Release);
     let monitor = run_host();
+    LIVE.store(0, Ordering::Release);
+    crate::http::unpublish_all();
     let (outcome, output) = read_outcome(disk, size);
     let _ = disk.remove(&format!("{HOST}/disk.img"));
     // The monitor saves the guest's screen; the host has none.

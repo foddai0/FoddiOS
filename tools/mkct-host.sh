@@ -60,8 +60,9 @@ chmod 755 "$STAGE/root/init"
 # half-made host that make would take as up to date.
 (cd "$STAGE/root" && find . | LC_ALL=C sort | cpio -o -H newc --owner 0:0 --quiet) | gzip -9n > "$OUT/initramfs.gz.tmp"
 mv "$OUT/initramfs.gz.tmp" "$OUT/initramfs.gz"
-# Only the serial console: the monitor logs its lines.
-echo "console=ttyS0 quiet mitigations=off tsc=reliable" > "$OUT/cmdline"
+# Only the serial console: the monitor logs its lines. ip=dhcp: the
+# kernel asks netd's NAT gateway for the address (/proc/net/pnp).
+echo "console=ttyS0 quiet mitigations=off tsc=reliable ip=dhcp" > "$OUT/cmdline"
 cp "$BUILD/arch/x86/boot/bzImage" "$OUT/bzImage.tmp"
 mv "$OUT/bzImage.tmp" "$OUT/bzImage"
 echo "mkct-host: $OUT/bzImage ($(stat -c %s "$OUT/bzImage") bytes), $OUT/initramfs.gz ($(stat -c %s "$OUT/initramfs.gz") bytes)"

@@ -34,7 +34,7 @@ use crate::health_card::HealthCard;
 use crate::input;
 use crate::lock::Lock;
 use crate::music::{self, MusicUi};
-use crate::notify::{Center, Click};
+use crate::notify::{Center, Click, NewMail};
 use crate::profile;
 use crate::quick::{self, Quick};
 use crate::setup::Name;
@@ -82,6 +82,9 @@ const ROW_H_MIN: i32 = 26;
 const POWER_H: i32 = 56;
 const MAX_TASKS: usize = 8;
 const MAX_RUNNING: usize = 8;
+/// Mail's file that says whether to look for new messages, and how often.
+const MAIL_NOTICES: &str = "FoddiOS/mail/notices";
+const MAIL_EVERY_MS: u64 = 5 * 60_000;
 
 /// An app of the taskbar and the Start menu.
 struct App {
@@ -484,6 +487,12 @@ pub struct Desktop<'a> {
     /// The page the next start of Settings opens on (start argument 0,
     /// bits 24-31; 0 = Home).
     settings_page: u64,
+    /// The next start of Mail only looks for new messages, and when the
+    /// next look is due (uptime, ms).
+    mail_check: bool,
+    mail_next_ms: u64,
+    /// Mail's number for the message whose notification was clicked.
+    mail_wanted: u64,
     /// The Windows programs of the Start menu (`winmenu`).
     win: [Option<WinApp>; winmenu::MAX],
     win_count: usize,
@@ -511,7 +520,13 @@ impl<'a> Desktop<'a> {
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
-        let sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
+        let mut sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
+        // The voice service records under audiod badge 5 for the Claude
+        // app, whose panel listens (ADR-0109): the user is asked once, like
+        // for any program, and the prompt names the assistant.
+        if let Some(s) = sound.as_mut() {
+            s.register(5, "/boot/voiced");
+        }
         let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, tray_extras(&sound, false));
         let g = geom.strip;
         let bar = d.create(g.w, g.h, p.x + g.x, p.y + g.y, LAYER_TOP | FLAG_ALPHA, "")?;
@@ -571,6 +586,9 @@ impl<'a> Desktop<'a> {
             music: None,
             music_button: false,
             settings_page: 0,
+            mail_check: false,
+            mail_next_ms: 0,
+            mail_wanted: 0,
             win,
             win_count,
             lock: None,
@@ -1588,6 +1606,11 @@ impl<'a> Desktop<'a> {
             let app = match click {
                 Some(Click::OpenSettings | Click::OpenHistory) => "settings",
                 Some(Click::OpenCalendar) => "calendar",
+                Some(Click::OpenMail(mark)) => {
+                    // Mail asks for it when it gets the keyboard.
+                    self.mail_wanted = mark;
+                    "mail"
+                }
                 _ => return true,
             };
             if let Some(i) = APPS.iter().position(|a| a.program == app) {
@@ -1595,7 +1618,7 @@ impl<'a> Desktop<'a> {
                 if let Some(Click::OpenHistory) = click {
                     self.settings_page = SETTINGS_PAGE_HISTORY;
                 }
-                self.open_app(d, i);
+                let _ = self.show_app(d, i);
                 self.settings_page = 0;
             }
         }
@@ -2087,6 +2110,9 @@ impl<'a> Desktop<'a> {
         if app.program == "settings" {
             args[0] |= core::mem::take(&mut self.settings_page) << 24;
         }
+        if core::mem::take(&mut self.mail_check) {
+            args[0] |= libfoddi::shell::START_CHECK;
+        }
         let panel = self.chat_from.take();
         if let Some(((x, y, w, h), ch)) = panel {
             // Bit 40: the assistant's panel, with where it grows from and
@@ -2133,7 +2159,12 @@ impl<'a> Desktop<'a> {
                     Grant::only(crate::SHELL_APPS, rights::SEND),
                 ][..],
             },
-            Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
+            // Handle 2: the voice service, for the panel (ADR-0109).
+            Service::Claude => &[
+                Grant::all(cap),
+                Grant::only(crate::CLAUDE, rights::SEND),
+                Grant::only(crate::VOICE, rights::SEND),
+            ],
             Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
             Service::ClaudeSettings => {
                 // Settings may change the firewall: a netd badge with the
@@ -2602,6 +2633,65 @@ impl<'a> Desktop<'a> {
         self.start_app(d, i);
     }
 
+    /// Brings the app's window to the front, or opens the app.
+    fn show_app(&mut self, d: &Display, i: usize) -> Result<(), i64> {
+        let open = self.windows_of(i).next().map(|w| w.id);
+        match open {
+            Some(id) => self.bring_to_front(d, id),
+            None => {
+                self.open_app(d, i);
+                Ok(())
+            }
+        }
+    }
+
+    /// Starts Mail without a window every few minutes to look for new
+    /// messages, if the user asked for it in Mail (ADR-0093) and Mail, which
+    /// looks by itself, is not open.
+    fn look_for_mail(&mut self, d: &Display) {
+        let now = syscall::uptime_ms();
+        let Some(i) = APPS.iter().position(|a| a.program == "mail") else { return };
+        if now < self.mail_next_ms || self.running.iter().flatten().any(|r| r.app == i) {
+            return;
+        }
+        // Not in the last free place: the user may want to open an app.
+        if self.running.iter().filter(|r| r.is_none()).count() < 2 {
+            return;
+        }
+        let Some(m) = self.disk.as_mut() else { return };
+        let mut buf = [0u8; 16];
+        let n = m.read_file(MAIL_NOTICES, &mut buf).unwrap_or(0);
+        if !buf[..n].starts_with(b"notices=on\n") {
+            return;
+        }
+        self.mail_next_ms = now + MAIL_EVERY_MS;
+        self.mail_check = true;
+        self.start_app(d, i);
+        self.mail_check = false;
+    }
+
+    /// Shows what Mail tells about new messages (`SHELL_NEW_MAIL`).
+    fn new_mail(&mut self, d: &Display, text: Handle, data: &[u64; 6]) -> Result<(), i64> {
+        let len = data[0] as usize;
+        let mut buf = [0u8; libfoddi::shell::MAX_NOTICE];
+        if len == 0 || len > buf.len() {
+            return Err(syscall::EINVAL);
+        }
+        ipc::mem_map_with(text, LAUNCH_FROM, ipc::MAP_READ_ONLY)?;
+        // SAFETY: the object was just mapped, one page at least, and `len` is
+        // less. Mail may still write to it: the bytes are copied without
+        // ever making a reference to them.
+        unsafe { core::ptr::copy_nonoverlapping(LAUNCH_FROM as *const u8, buf.as_mut_ptr(), len) };
+        let _ = ipc::mem_unmap(LAUNCH_FROM);
+        let text = core::str::from_utf8(&buf[..len]).map_err(|_| syscall::EINVAL)?;
+        let (from, subject) = text.split_once('\n').unwrap_or((text, ""));
+        let mail = NewMail::new(from, subject, data[1], data[2]);
+        let n = self.notices.as_mut().ok_or(syscall::ENODEV)?;
+        n.new_mail(d, self.fonts, self.lang, mail);
+        self.draw_bar(d);
+        Ok(())
+    }
+
     /// Brings window `id` to the front for the AI. The display server hides a
     /// window that is activated while in front (a click on the icon of the
     /// app in front), so that one is left alone.
@@ -2736,6 +2826,11 @@ impl<'a> Desktop<'a> {
         }
         if e.is(EventKind::Key) && self.menu_open && e.surface == self.menu.id {
             return self.menu_key(d, e.code);
+        }
+        if e.is(EventKind::Key) && e.code == key::TALK {
+            println!("shell: Ctrl+Shift+Space, talking to the assistant");
+            self.set_menu(d, false);
+            return self.open_chat(d, libfoddi::voice::SUMMON_LISTEN);
         }
         if e.is(EventKind::Key) && e.code == key::ASK_CLAUDE {
             println!("shell: Ctrl+Space, opening Claude");
@@ -2873,6 +2968,23 @@ impl<'a> Desktop<'a> {
                     _ => Err(syscall::EPERM),
                 }
             }
+            SHELL_NEW_MAIL if badge == BADGE_MAIL && msg.cap != ipc::NO_CAP => {
+                let text = msg.cap as Handle;
+                // Mail tells it again once the user is back.
+                let result = match self.lock {
+                    Some(_) => Err(syscall::EACCES),
+                    None => self.new_mail(d, text, &msg.data),
+                };
+                let _ = ipc::cap_close(text);
+                result
+            }
+            SHELL_MAIL_WANTED if badge == BADGE_MAIL => {
+                reply.data[0] = core::mem::take(&mut self.mail_wanted);
+                if self.notices.as_mut().is_some_and(|n| n.mail_seen(d)) {
+                    self.draw_bar(d);
+                }
+                Ok(())
+            }
             _ if badge != 0 => Err(syscall::EPERM),
             // Claude opens nothing and sees no window titles while the
             // user is away.
@@ -2885,14 +2997,7 @@ impl<'a> Desktop<'a> {
                     Some(i) => {
                         println!("shell: the assistant opens {name}");
                         self.set_menu(d, false);
-                        let open = self.windows_of(i).next().map(|w| w.id);
-                        match open {
-                            Some(id) => self.bring_to_front(d, id),
-                            None => {
-                                self.open_app(d, i);
-                                Ok(())
-                            }
-                        }
+                        self.show_app(d, i)
                     }
                     None => Err(syscall::ENOENT),
                 }
@@ -3032,6 +3137,9 @@ impl<'a> Desktop<'a> {
                     if backup || budget || events {
                         self.draw_bar(d);
                     }
+                }
+                if !locked {
+                    self.look_for_mail(d);
                 }
             }
             if bits & TIMER_QUICK != 0

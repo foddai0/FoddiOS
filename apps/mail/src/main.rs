@@ -15,8 +15,10 @@
 //! Capabilities: 0 = display server endpoint (SEND, client badge),
 //! 1 = netd (SEND, a badge of its own), 2 = vfs (SEND), 3 = claude-d (SEND,
 //! Mail's badge: questions without tools), 4 = the shell (SEND, Mail's
-//! badge: opens Calendar).
-//! Start arguments: as for the welcome app (language in argument 0).
+//! badge: opens Calendar, tells that mail came), 5 = `authd`.
+//! Start arguments: as for the welcome app (language in argument 0); with
+//! `START_CHECK` it looks once for new messages, without a window
+//! (`notices.rs`).
 
 #![no_std]
 #![no_main]
@@ -24,6 +26,7 @@
 extern crate alloc;
 
 mod dialogs;
+mod notices;
 mod store;
 mod view;
 mod work;
@@ -109,6 +112,8 @@ pub enum Target {
     /// A folder of an account, by its place in the list.
     Folder(u32, usize),
     AccountMenu(u32),
+    /// Turns the notifications of new mail on or off.
+    Notices,
     Again(u32),
     AddAccount,
     Refresh,
@@ -229,6 +234,8 @@ pub enum Dialog {
     Keep,
     /// Delete for good?
     DeleteForever,
+    /// Tell about new mail?
+    Notices,
     /// May the message go to Claude? Then waiting for the answer.
     AskClaude {
         busy: bool,
@@ -281,6 +288,11 @@ pub struct App {
     pub body_scroll: i32,
     connecting: Option<(Account, String)>,
     last_check: i64,
+    /// The window has the keyboard.
+    focused: bool,
+    /// The message of the notification that was clicked, until it is found
+    /// (see `foddi_mail::notices::mark`).
+    wanted: u64,
     pub hover: Option<Target>,
     pub pressed: Option<Target>,
     pointer: (i32, i32),
@@ -479,14 +491,24 @@ impl App {
             && self.searched.is_none()
             && self.folder(account, Role::Inbox) == Some(folder.clone())
         {
-            let n = page.messages.iter().filter(|m| !m.seen).count();
-            self.unread.retain(|u| u.0 != account);
-            self.unread.push((account, n));
+            self.newest(account, &page);
         }
         let new = page.messages.into_iter();
         self.list.extend(new.map(|m| Item { account, folder: folder.clone(), m }));
         self.list.sort_by_key(|i| Reverse(i.m.date));
         (self.hover, self.pressed) = (None, None);
+        if self.wanted != 0 {
+            self.show_wanted();
+        }
+    }
+
+    /// Takes the newest messages of an inbox: how many are not read, and
+    /// which the user is told about.
+    fn newest(&mut self, account: u32, page: &Page) {
+        let n = page.messages.iter().filter(|m| !m.seen).count();
+        self.unread.retain(|u| u.0 != account);
+        self.unread.push((account, n));
+        notices::tell(&mut self.store, account, page, self.focused);
     }
 
     fn count_unread(&mut self, i: &Item, by: i32) {
@@ -622,6 +644,14 @@ impl App {
             Some(e) => self.hand_over(&e),
             None => self.say("mail.event.none"),
         }
+    }
+
+    /// Whether the message shown may go to Claude. Not one that came through
+    /// Microsoft Graph, until it is clear that Microsoft's terms allow
+    /// passing it on (docs/BACKLOG.md, A10).
+    pub fn may_ask_claude(&self) -> bool {
+        let account = self.open.as_ref().and_then(|o| self.store.account(o.item.account));
+        account.is_some_and(|a| a.kind != Kind::Microsoft)
     }
 
     fn ask_claude(&mut self) {
@@ -838,6 +868,11 @@ impl App {
         match &mut self.dialog {
             Some(Dialog::Code { .. }) => work::cancel_sign_in(),
             Some(Dialog::Connect(c)) => wipe(&mut c.password),
+            // Closing the question is a no.
+            Some(Dialog::Notices) if self.store.notices.on.is_none() => {
+                self.store.notices.choose(false);
+                self.store.save_notices();
+            }
             _ => {}
         }
         self.dialog = None;
@@ -977,6 +1012,7 @@ impl App {
         self.folders.push((account, folders));
         // Shown at the end: `go` clears the note.
         let mut notice = None;
+        let added = self.connecting.as_ref().is_some_and(|c| c.0.id == account);
         if let Some((a, secret)) = self.connecting.take_if(|c| c.0.id == account) {
             let target = a.target();
             match self.store.accounts.iter_mut().find(|x| x.id == account) {
@@ -999,10 +1035,20 @@ impl App {
             Some(f) if self.store.accounts.len() == 1 => Place::Folder(account, f),
             _ => Place::AllInboxes,
         };
-        self.go(place);
+        let busy = self.open.is_some() || self.writing.is_some();
+        match self.folder(account, Role::Inbox) {
+            // Signed in after the user went on: only its messages come too.
+            Some(f) if busy && !added && self.searched.is_none() => {
+                if self.place == Place::AllInboxes {
+                    self.want(account, f, 0);
+                }
+            }
+            _ => self.go(place),
+        }
         if let Some(key) = notice {
             self.say(key);
         }
+        self.offer_notices();
     }
 
     fn remove(&mut self, id: u32) {
@@ -1012,6 +1058,10 @@ impl App {
         self.errors.retain(|e| e.0 != id);
         self.unread.retain(|u| u.0 != id);
         self.store.save();
+        self.store.notices.forget(id);
+        if self.store.notices.on.is_some() {
+            self.store.save_notices();
+        }
         println!("mail: account {id} removed");
         self.close_dialog();
         self.go(Place::AllInboxes);
@@ -1061,6 +1111,13 @@ impl App {
                 }
             }
             Done::Listed { account, folder, skip, serial, result } => {
+                if serial == notices::SERIAL {
+                    match result {
+                        Ok(p) => self.newest(account, &p),
+                        Err(e) => println!("mail: account {account}: no list: {e:?}"),
+                    }
+                    return;
+                }
                 if serial != self.serial {
                     return;
                 }
@@ -1468,7 +1525,9 @@ impl App {
             }
             Target::Unread if ready => self.mark(Mark::Seen(false)),
             Target::Attachment(n) => self.save_attachment(n),
-            Target::ToEvent if ready => self.dialog(Dialog::AskClaude { busy: false }),
+            Target::ToEvent if ready && self.may_ask_claude() => {
+                self.dialog(Dialog::AskClaude { busy: false })
+            }
             Target::Invitation if ready => self.invitation(),
             Target::From => {
                 // The next account.
@@ -1478,7 +1537,10 @@ impl App {
                     w.account = all[(at + 1) % all.len()].id;
                 }
             }
-            Target::Attach => self.files(String::new()),
+            Target::Attach => {
+                let home = self.store.home();
+                self.files(home);
+            }
             Target::Detach(n) => {
                 if let Some(w) = self.writing.as_mut().filter(|w| !w.busy)
                     && n < w.attachments.len()
@@ -1528,6 +1590,8 @@ impl App {
             }
             Target::Confirm => self.confirm(),
             Target::Microsoft => self.connect_microsoft(),
+            Target::Notices if self.store.notices.on == Some(true) => self.set_notices(false),
+            Target::Notices => self.dialog(Dialog::Notices),
             _ => {}
         }
     }
@@ -1542,6 +1606,10 @@ impl App {
             Some(Dialog::Account { id, sure: true }) => self.remove(*id),
             Some(Dialog::Account { .. } | Dialog::Code { .. }) => self.close_dialog(),
             Some(Dialog::Keep) => self.keep_draft(),
+            Some(Dialog::Notices) => {
+                self.dialog = None;
+                self.set_notices(true);
+            }
             Some(Dialog::DeleteForever) => {
                 self.dialog = None;
                 if let Some(o) = &self.open {
@@ -1557,6 +1625,17 @@ impl App {
 
     /// Handles an input event; returns whether to draw again.
     fn input(&mut self, d: &Display, f: &Fonts, e: &display::Event) -> bool {
+        if e.is(EventKind::Focus) {
+            self.focused = e.code == 1;
+            if self.focused {
+                self.looked_at();
+            }
+            return self.focused;
+        }
+        if e.is(EventKind::Key) || e.is(EventKind::ButtonDown) {
+            // The user went on.
+            self.wanted = 0;
+        }
         if e.is(EventKind::Key) {
             self.key(d, f, e.code);
             return true;
@@ -1623,6 +1702,7 @@ impl App {
         self.zone = Zone::from_id(syscall::time_zone());
         if self.now - self.last_check >= CHECK_EVERY && self.loading == 0 {
             self.check();
+            self.look_everywhere(false);
         }
     }
 }
@@ -1662,7 +1742,11 @@ fn exists(m: &mut Option<Mount>, path: &str) -> bool {
 }
 
 fn main() -> i32 {
-    let lang = Lang::from_index(libfoddi::start_args()[0] & 0xff);
+    let start = libfoddi::start_args()[0];
+    if start & shell::START_CHECK != 0 {
+        return notices::look();
+    }
+    let lang = Lang::from_index(start & 0xff);
     let Ok(mut d) = Display::connect(0) else { return 1 };
     foddi_gfx::theme::apply(d.appearance);
     let f = Fonts::load();
@@ -1704,6 +1788,8 @@ fn main() -> i32 {
         body_scroll: 0,
         connecting: None,
         last_check: now,
+        focused: false,
+        wanted: 0,
         hover: None,
         pressed: None,
         pointer: (0, 0),

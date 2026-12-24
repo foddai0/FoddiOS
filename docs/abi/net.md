@@ -162,6 +162,8 @@ the reply is `EPERM`. The Security Center's capability (`BADGE_FIREWALL_CARE`, b
 | 36 | `FW_REMOVE` | `data[0]` protocol, `data[1]` port | – (`ENOENT` when there is no such rule) |
 | 37 | `FW_SET_PING` | `data[0]` policy | – |
 | 38 | `NET_IPV4_SET` | `data[0]` 0 automatic (DHCP), 1 manual: `data[1]` address, `data[2]` netmask, `data[3]` gateway (0 = none), `data[4]` DNS server (0 = none). Administrators only | – (`EINVAL` for a netmask that is not contiguous, an address that is not unicast, or a gateway outside the network) |
+| 39 | `NET_PUBLISH` | `data[0]` outer TCP port (1024 to 49151, outside the NAT range), `data[1]` inner port, `data[2]` the machine's MAC on the NAT switch (low 48 bits). Only a badge with `BADGE_PUBLISH` (containersd) | – (`EPERM` without the badge bit, `EINVAL`, `EBUSY` when netd listens on the port or it is published, `ENOSPC` when 16 are published) |
+| 40 | `NET_UNPUBLISH` | `data[0]` outer port, 0 = every port this badge published. Only a badge with `BADGE_PUBLISH` | `data[0]` how many were ended |
 
 A rule is: protocol (1 byte), scope (1), port (2, little endian), name
 length (1), name (20, UTF-8). A log entry is: protocol (1), reason (1: 1 no
@@ -201,3 +203,16 @@ dns=192.168.1.1
 `ipv4=dhcp` (or no file) means DHCP. Choosing Automatic again starts a
 new DHCP exchange at once. A manual address has no lease (`NET_STATUS`
 reports state 5 and an infinite lease).
+
+## Published ports
+
+`NET_PUBLISH` (V7 step 5b, ADR-0056) makes a TCP port of FoddiOS's own
+address reach a port of a machine on the NAT switch, for containers'
+`-p outer:inner`. netd rewrites the destination port of each TCP packet
+to the published port and sends it to the machine's MAC and leased
+address; the machine's answers from that port leave from the published
+port. No NAT mapping is made. Packets from outside FoddiOS's own IPv4
+subnet are dropped: a published port is for the local network only.
+Published ports are not filtered by the firewall rules, which apply to
+netd's own sockets. A published port is ended with `NET_UNPUBLISH`; netd
+does not keep them across restarts.

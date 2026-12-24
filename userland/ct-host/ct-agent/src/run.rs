@@ -13,6 +13,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use foddi_ctjob::Spec;
+use linux_rt::println;
 use linux_rt::sys::*;
 
 pub const ROOT: &str = "/ct/root";
@@ -159,6 +160,36 @@ pub fn start(spec: &Spec) -> Failed {
     match prepare(spec) {
         Ok((program, env)) => Failed("start the program", execve(&program, &spec.args, &env)),
         Err(f) => f,
+    }
+}
+
+/// The host's network, which the kernel set up from netd's DHCP answer
+/// (`ip=dhcp`): logs whether it is up and gives the container the DNS
+/// servers in its `/etc/resolv.conf`, as container engines do, when the
+/// image has an `/etc` folder.
+pub fn network() {
+    let pnp = read_file("/proc/net/pnp").unwrap_or_default();
+    let servers: Vec<&str> = pnp.lines().filter(|l| l.starts_with("nameserver ")).collect();
+    if servers.is_empty() {
+        println!("ct-agent: no network (no address from DHCP)");
+        return;
+    }
+    println!("ct-agent: the network is up");
+    let etc = format!("{ROOT}/etc");
+    if !lmode(AT_FDCWD, &etc).is_ok_and(|m| m & 0o170000 == 0o040000) {
+        return;
+    }
+    let mut text = String::new();
+    for s in servers {
+        text.push_str(s);
+        text.push('\n');
+    }
+    // Never through a link the image put there.
+    let path = format!("{etc}/resolv.conf");
+    let _ = unlinkat(AT_FDCWD, &path, 0);
+    if let Ok(fd) = openat(AT_FDCWD, &path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o644) {
+        let _ = linux_rt::write_all(fd, text.as_bytes());
+        close(fd);
     }
 }
 

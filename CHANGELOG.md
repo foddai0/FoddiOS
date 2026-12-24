@@ -9,6 +9,10 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Security
+- Release images trust no key of the build machine (LEG5, ADR-0030): neither
+  the test root CA of the `foddios.test` servers nor the test update key is
+  built in when `FODDIOS_RELEASE` is set; `make test-release` checks every
+  file of the release initrd for them.
 - Programs without system control get a coarse performance record (SEC7,
   ADR-0072): no APERF/MPERF, temperatures in whole degrees and times in
   whole milliseconds, since fine-grained values can be used as side
@@ -22,11 +26,20 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- `docs/REQUIREMENTS.md` says what a computer needs to run FoddiOS: a 64-bit
+  x86 processor, 256 MiB of memory, 1 GiB of disk to install, BIOS or UEFI
+  with Secure Boot off, and no TPM. `make test-lowmem`, the last step of
+  `make test`, starts the release image with 256 MiB and opens Files (WF10).
 - Thread dump for hangs: on an NMI (QEMU's monitor command `nmi`) the kernel
   prints every thread with what it waits for (a call names the endpoint and
   the server thread that has it) and where it is in its program. The boot
   tests ask for it when a line they wait for does not come, so a hang in a
   test log names the stuck call.
+- Talking to the assistant (ADR-0109): Ctrl+Shift+Space opens the
+  assistant's panel listening, and the sentence heard is sent as the
+  question, shown in the chat like a typed one. The microphone is asked
+  for once, as "the assistant's voice input". Only with a speech model in
+  `FoddiOS/models`, which the Models app does not offer yet.
 - Voice service (ADR-0109): `voiced` listens for one sentence through the
   microphone permission, lowers the music meanwhile, finds the end of the
   sentence from the silence after it and turns it into text on the
@@ -38,6 +51,15 @@ release moves it under its version when `develop` is merged into `main`.
   Whisper-type encoder-decoder on the CPU with greedy decoding, written
   from the paper; the host tests check it against an independent Python
   reference on tiny random models (`tools/speech/mktiny.py`).
+- Mail does not offer "Make an event" with Claude for messages of Microsoft
+  accounts, until it is clear that Microsoft's terms allow it; invitations
+  still open in Calendar. The Microsoft sign-in dialogs of Mail and Calendar
+  name the privacy notice and the terms of use.
+- Mail tells about new messages on the desktop, if you say yes when it asks
+  (ADR-0093): who wrote and the subject, and a click opens the message. It
+  looks every 5 minutes, also while Mail is closed; while the screen is
+  locked it shows nothing, and a closed Mail does not look. A line under the folders turns it off. A click on a calendar
+  reminder no longer minimizes Calendar when it is already in front.
 - Calendar and Mail stay signed in: passwords, sign-in tokens and private
   calendar addresses are kept encrypted by `authd`, for each app apart and
   only for the server they were given for. Without a FoddiOS password the
@@ -178,18 +200,27 @@ release moves it under its version when `develop` is merged into `main`.
   menu; the display server shows nothing else on any screen meanwhile.
   Wrong passwords bring growing pauses. A recovery code, shown once, sets a
   new password when the old one is forgotten.
-- Encryption of the files in your folder (ADR-0112), off until you turn it
-  on in Settings > Accounts; it needs a password. The contents of the files
-  in `Users` can then be opened only after the sign-in. Names, sizes, dates
-  and files outside `Users` (the attachments Mail saves in `Downloads`,
-  exported calendars, restored backups) stay readable, and traces of older
-  contents can remain on the disk. After the sign-in every program can open the files,
-  also while the screen is locked. If you lose both the password and the
-  recovery code, the files are lost: make a backup first. Older FoddiOS
-  versions and other systems cannot open the encrypted files and can damage
-  them if they write to the disk or defragment it: turn the encryption off,
-  and wait until it has finished, before you use one. The code has not been
-  audited.
+- Encryption of the files in your folder (ADR-0112), off until you turn it on
+  in Settings > Accounts; it needs a password. The contents of the files in
+  `Users` can then be opened only after the sign-in. Names, sizes, dates and
+  files outside `Users` stay readable, and traces of older contents can remain
+  on the disk. The attachments Mail saves and exported calendars go into your
+  folder, and restored backups into `Restored backups` in it, so they are
+  covered. The system's data in a backup (calendars, mail account names, logs)
+  is restored into `FoddiOS/restored`, which is not encrypted and which AI
+  agents and network shares cannot open through FoddiOS. Backups leave out
+  `Restored backups` and `FoddiOS/restored`, but not the rest of your folder.
+  Files restored with FoddiOS 1.1.0 or earlier stay in `Restored backups` at
+  the root of the disk and are not encrypted: move them into your folder or
+  delete them. After the sign-in every program can open the files, also while
+  the screen is locked. Settings says so when the key of the files is damaged.
+  If the key is missing, Settings says so when you turn the encryption on, and
+  no new key is made while there are encrypted files. If you lose both the
+  password and the recovery code, the files are lost: make a backup first.
+  Older FoddiOS versions and other systems cannot open the encrypted files and
+  can damage them if they write to the disk or defragment it: turn the
+  encryption off, and wait until it has finished, before you use one. The code
+  has not been audited.
 - Secrets on the disk: with a password, the key that seals the Claude key
   and those of other AI services, the sign-ins of Calendar and Mail, the
   backup passphrase and the credentials of backup destinations (cloud
@@ -246,6 +277,8 @@ release moves it under its version when `develop` is merged into `main`.
   files, links and cloud files that are not on the disk are refused with a
   reason. New: tested on disk images, not yet on a volume made by Windows
   itself.
+- Containers (V7, ADR-0056, step 5b): `containers run -p 8080:80` publishes a TCP port of the computer to a port inside the container while it runs, reachable from the local network only; containers now get a network address and DNS servers from netd.
+- Containers (V7, ADR-0056): the Terminal shows what a container prints while it runs, and `containers run -d` keeps one running in the background, with `containers ps`, `containers logs` and `containers stop`.
 - Containers (V7, ADR-0056, step 4): the Terminal's `containers` command lists, pulls, runs and removes images and stops the running container, asking before the first download from a registry; containersd serves programs through `libfoddi::containers` and does pulls and runs on a worker thread; the container's output comes back through the job disk.
 - Containers (V7, ADR-0056, step 3): containersd runs pulled Linux images in the container host, a small Linux virtual machine whose only program is our own agent `ct-agent` (`userland/ct-host`): it unpacks the layers, starts the image's command in its own namespaces with the image's user, folder and environment, and reports the exit code. `tools/mkct-host.sh` builds the host's kernel and initramfs; the job disk format is `libc/ctjob`.
 - Roadmap: JavaScript in the built-in browser (D10, ADR-0103), with our own interpreter first and Chromium for Windows through winrun as the full-compatibility engine.
@@ -396,6 +429,9 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- What goes to Claude also loses file names with an apostrophe before a
+  space, such as `'Downloads/Mario' notes.pdf'`: the filter used to see the
+  name end at that apostrophe and kept the rest (LEG16, ADR-0042).
 - A moving wallpaper stays still while the desktop is on remote screens
   (or parked): every frame of it redrew every remote screen, about
   290 KiB a frame on a fast machine, which also broke the copy check of
@@ -431,6 +467,18 @@ release moves it under its version when `develop` is merged into `main`.
   in a shade of the app's colour.
 
 ### Fixed
+- The account boot tests press a key at the lock screen only after the
+  shell says it is locked: on a busy machine the key could come first and
+  go to the desktop, so the sign-in screen never opened.
+- The network boot test gets 640 MiB, like the desktop one: with every
+  Windows test program running at once, UEFI's 407 usable MiB ran out.
+- Boot tests no longer click beside their target on a busy machine: after
+  moving the pointer to the top left corner they wait until the display
+  server says it is there, since QEMU adds motion it has not sent yet to
+  the next move. The display server prints that line.
+- The virtual machines test waits up to five minutes for the Linux guest
+  to shut down and never clicks Stop again: a second click started the
+  machine anew on a slow emulated disk.
 - Two backups made in the same second, or around a small clock correction,
   keep their order. Before, the newer one could be listed as the older, and
   a plan that keeps only the last backups could delete it.

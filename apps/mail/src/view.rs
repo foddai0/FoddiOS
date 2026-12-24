@@ -270,7 +270,14 @@ impl Painter<'_, '_> {
         }
         let add = self.tr("mail.add_account");
         self.place(y, icons::PLUS, add, 0, false, Target::AddAccount);
-        y += FOLDER_H + 8;
+        y += FOLDER_H;
+        if !app.store.accounts.is_empty() {
+            let on = app.store.notices.on == Some(true);
+            let t = self.tr(if on { "mail.notices.on" } else { "mail.notices.off" });
+            self.place(y, icons::BELL, t, 0, false, Target::Notices);
+            y += FOLDER_H;
+        }
+        y += 8;
         self.c.set_clip(old);
         self.out.max_side = (y + app.side_scroll - area.bottom()).max(0);
 
@@ -549,7 +556,7 @@ impl Painter<'_, '_> {
         let label = self.tr("mail.to_event");
         let w = ui::button_width(&f.medium14, label) + 22;
         let b = Rect::new(r.right() - 16 - w, y - 1, w, 36);
-        if b.x > x {
+        if b.x > x && self.app.may_ask_claude() {
             let t = Target::ToEvent;
             ui::button(self.c, &f.medium14, b, "", ButtonKind::Secondary, self.state(t));
             icon::draw(self.c, icons::SPARKLES, b.x + 14, b.y + 10, 16, color::primary());

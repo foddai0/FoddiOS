@@ -179,6 +179,12 @@ pub fn draw(p: &mut Painter) {
             let t = p.tr("mail.delete.title");
             question(p, t, "mail.delete.about", &[yes, close]);
         }
+        Dialog::Notices => {
+            let yes = (p.tr("mail.notices.yes"), Target::Confirm);
+            let no = (p.tr("mail.notices.no"), Target::Close);
+            let t = p.tr("mail.notices.title");
+            question(p, t, "mail.notices.about", &[yes, no]);
+        }
         Dialog::AskClaude { busy } => {
             let key = if *busy { "mail.event.reading" } else { "mail.event.ask" };
             let ask = (p.tr(key), Target::Confirm);
@@ -350,7 +356,12 @@ fn sign_in(p: &mut Painter, url: &str, code: &str) {
     let inner = w - 2 * PAD;
     let how = p.tr("mail.code.how");
     let kept = p.tr(if app.secrets.lasting() { "mail.code.kept" } else { "mail.code.not_kept" });
-    let company = alloc::format!("{}\n{kept}", p.tr("mail.code.company"));
+    let company = alloc::format!(
+        "{}\n{kept}\n{}\n{}",
+        p.tr("mail.code.company"),
+        p.tr("mail.code.privacy"),
+        p.tr("mail.code.terms")
+    );
     let company = company.as_str();
     let h = height(p, how, inner)
         + 12

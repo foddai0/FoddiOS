@@ -55,7 +55,7 @@ use foddi_backup::chunker::Params;
 use foddi_backup::cloud::{Cloud, Provider, SignIn};
 use foddi_backup::keys::DEFAULT_ITERATIONS;
 use foddi_backup::plan::{DestKind, DestOutcome, Destination, Plan};
-use foddi_backup::repo::{BackupOptions, KeyCache, Repository};
+use foddi_backup::repo::{BackupOptions, KeyCache, Repository, SYSTEM_RESTORED};
 use foddi_backup::s3::S3;
 use foddi_backup::sealed::{self, Under};
 use foddi_backup::smb::Smb;
@@ -763,16 +763,26 @@ impl Backupd {
         let snaps = repo.snapshots().map_err(|e| errno(&e))?;
         let (id, _) = snaps.get(index).ok_or(ENOENT)?;
         let mut files = Files::new(VFS, FILES_BASE);
-        let r = repo.restore(id, path, &mut files, target);
+        let r = if path.is_empty() {
+            // The copies of the system's data stay where neither AI agents
+            // nor network shares can read them, like the originals.
+            let name = target.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+            let system = alloc::format!("/disk/{SYSTEM_RESTORED}/{name}");
+            repo.restore_all(id, &mut files, target, &system)
+        } else {
+            repo.restore(id, path, &mut files, target).map(|st| (st, Default::default()))
+        };
         files.finish();
         match r {
-            Ok(st) => {
-                println!(
-                    "backupd: restored {} files, {} bytes into {}",
-                    st.files, st.bytes, target
-                );
+            Ok((st, system)) => {
+                // Without the folder: its path has the user's name.
+                println!("backupd: restored {} files, {} bytes", st.files, st.bytes);
                 reply.data[1] = st.files;
                 reply.data[2] = st.bytes;
+                if system.files > 0 {
+                    println!("backupd: restored {} files of the system", system.files);
+                    reply.data[3] = system.files;
+                }
                 Ok(())
             }
             Err(e) => {

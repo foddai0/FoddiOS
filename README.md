@@ -82,7 +82,7 @@ make run    # boot it in QEMU
 make test   # headless boot test (BIOS + UEFI)
 ```
 
-Requirements and VirtualBox notes are in [docs/BUILDING.md](docs/BUILDING.md);
+What a computer needs to run FoddiOS is in [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md). Build requirements and VirtualBox notes are in [docs/BUILDING.md](docs/BUILDING.md);
 publishing updates is in [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Where it's going
@@ -164,14 +164,18 @@ until you have signed in. Without a password, whoever has the disk can read
 all of these and open your backups.
 The password alone does not encrypt your files. You can turn that on in
 Settings > Accounts for the files in your folder in `Users`; it is off by
-default. The names, sizes and dates of these files stay readable, and so do
-the files outside `Users`, such as `Downloads`, calendar events, the names and
-addresses of your mail accounts and the logs. From the sign-in until the next
-restart, every program, AI agents and network shares included, can open the
-encrypted files, also while the screen is locked. If you lose both the
-password and the recovery code, the encrypted files are lost, so keep a
-backup. If you remove the password, whoever has the disk can open them. Older
-FoddiOS versions and other systems cannot open them and can damage them.
+default. The attachments you save, the calendars you export and restored
+backups go into that folder too. The names, sizes and dates of these files stay
+readable, and so do the files outside `Users`, such as calendar events, the
+names and addresses of your mail accounts and the logs. So do the copies of
+such data from a restored backup, in `FoddiOS/restored`. Files restored with
+version 1.1.0 or earlier are outside it too, in `Restored backups` at the root
+of the disk. From the sign-in until the next restart, every program, AI agents
+and network shares included, can open the encrypted files, also while the
+screen is locked. If you lose both the password and the recovery code, the
+encrypted files are lost, so keep a backup. If you remove the password, whoever
+has the disk can open them. Older FoddiOS versions and other systems cannot
+open them and can damage them.
 FoddiOS keeps a local record of how many tokens each AI feature used
 (Mail's questions count as chat) and
 their estimated cost (`FoddiOS/ai-usage.txt`, 62 days); it holds no content
@@ -217,16 +221,19 @@ delete and your internet address, under its own privacy policy
 [Apple](https://www.apple.com/legal/privacy/en-ww/)). The site of a published
 calendar (for example Google's) gets the calendar's address and your internet
 address. FoddiOS sends your calendars to nobody else, except inside your own
-encrypted backups if you set them up. A calendar you export (to `Calendars`)
-and an attachment you save (to `Downloads`) are ordinary files: the assistant
-can read them when it works for you, and so can another AI program if you
-allow it that folder. Through FoddiOS's tools neither can open your mailboxes
-or the calendars kept in the `FoddiOS` folder. None of these copies on your
-disk is encrypted, even when you encrypt the files in your folder:
-`Calendars`, `Downloads` and the `FoddiOS` folder are outside it. Passwords,
+encrypted backups if you set them up. A calendar you export and an attachment
+you save (to `Calendars` and `Downloads` in your folder in `Users`) are
+ordinary files: the assistant can read them when it works for you, and so can
+another AI program if you allow it that folder. Through FoddiOS's tools neither
+can open your mailboxes or the calendars kept in the `FoddiOS` folder. When you
+restore a backup, the copies of what was in that folder (calendars, the names
+and addresses of your mail accounts, logs) go to `FoddiOS/restored`, where the
+same holds; delete them when you no longer need them. What you export and save
+is encrypted only if you encrypt the files in your folder; the calendars in the
+`FoddiOS` folder are never encrypted, since it is outside yours. Passwords,
 sign-in tokens and the private addresses of published calendars are kept there
-encrypted, so that you stay signed in, until you remove the account in the
-app. If you have not set a FoddiOS password, the
+encrypted, so that you stay signed in, until you remove the account in the app.
+If you have not set a FoddiOS password, the
 key that opens them is on the same disk: whoever takes the disk, or a
 program that can read all of it, could read them. Disconnecting a Microsoft account here does
 not withdraw the permission at Microsoft: do that at
@@ -234,8 +241,13 @@ not withdraw the permission at Microsoft: do that at
 account, [myapps.microsoft.com](https://myapps.microsoft.com).
 The Mail app contacts only the mail services you add, over an encrypted
 connection, when it opens, every 5 minutes while it is open and when you
-use it. For Microsoft accounts these are login.microsoftonline.com and
-graph.microsoft.com; for Gmail, iCloud, Yahoo, Fastmail and Libero their
+use it. If you say yes when Mail asks whether to tell you about new mail,
+FoddiOS also looks for it every 5 minutes while Mail is closed, except while
+the screen is locked, and shows on the desktop who wrote and the subject. The
+list under the bell keeps the last notifications in memory, not on the disk,
+until you clear it or restart. You can turn this off in Mail, under the
+folders. The mail services are, for Microsoft accounts,
+login.microsoftonline.com and graph.microsoft.com; for Gmail, iCloud, Yahoo, Fastmail and Libero their
 published IMAP and SMTP servers (listed in
 [outbound-hosts.txt](tools/respect/outbound-hosts.txt)); for the others the
 servers you confirm when you add the account. Your service gets your
@@ -246,14 +258,16 @@ FoddiOS loads nothing from the internet that a message points to and answers
 no read receipts. Messages are not written to your disk, except the
 attachments you save and the events you make out of a message, which Calendar
 keeps there. Your accounts' names, addresses and servers are kept on the disk,
-not encrypted; passwords and sign-in tokens are kept as Calendar's are. If you
+not encrypted, and so are, for the notifications, numbers computed from the
+newest messages' ids and the date of the newest one; passwords and sign-in tokens are kept as Calendar's are. If you
 choose "Ask Claude" to make an event out of a message, and only then, the
 subject, the date and the text of that one message (up to its first 6,000
 bytes) are sent to Anthropic, a US company, also when you chose another agent
 for the chat, with your API key, under your
 agreement with Anthropic and its privacy policy. They can hold personal data
 of the person who wrote the message and of others: do not send messages you
-may not share, such as confidential ones from work. The permission of a
+may not share, such as confidential ones from work. "Ask Claude"
+is not offered for messages of Microsoft accounts. The permission of a
 Microsoft account is withdrawn as for Calendar.
 If you download a model in the Local models app, FoddiOS fetches it from the
 publisher's repository on Hugging Face (huggingface.co, a US company, and its

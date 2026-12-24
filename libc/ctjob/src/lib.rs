@@ -314,6 +314,17 @@ pub fn encode_log(output: &[u8]) -> alloc::vec::Vec<u8> {
     out
 }
 
+/// The log region's header alone, for a log of `len` bytes written so
+/// far (the agent writes it again after each piece while the container
+/// runs, so that containersd can show the output live).
+pub fn log_head(len: usize, cut: bool) -> [u8; LOG_HEAD] {
+    let mut h = [0u8; LOG_HEAD];
+    h[..8].copy_from_slice(LOG_MAGIC);
+    h[8..12].copy_from_slice(&(len.min(LOG_MAX) as u32).to_le_bytes());
+    h[12..16].copy_from_slice(&(cut as u32).to_le_bytes());
+    h
+}
+
 /// The length of the log and whether its start was cut off, from the
 /// first [`LOG_HEAD`] bytes of the region; the bytes follow them.
 pub fn log_header(head: &[u8]) -> Option<(usize, bool)> {
@@ -336,6 +347,14 @@ pub fn result_offset(disk_size: u64) -> u64 {
 mod tests {
     use super::*;
     use alloc::vec;
+
+    #[test]
+    fn live_log_head() {
+        assert_eq!(log_header(&log_head(5, false)), Some((5, false)));
+        assert_eq!(log_header(&log_head(LOG_MAX + 9, true)), Some((LOG_MAX, true)));
+        assert_eq!(&encode_log(b"abc")[..LOG_HEAD], &log_head(3, false));
+        assert_eq!(log_header(&[0u8; LOG_HEAD]), None);
+    }
 
     fn spec() -> Spec {
         Spec {

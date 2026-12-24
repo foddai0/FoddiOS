@@ -1561,6 +1561,11 @@ impl Server {
         }
         if (nx, ny) != (self.x, self.y) {
             self.move_pointer(nx, ny);
+            if (nx, ny) == (0, 0) {
+                // The boot tests start each click from this corner and wait
+                // for this line (tools/qemu-keys.py).
+                println!("display: pointer in the top left corner");
+            }
         }
         let changed = buttons ^ self.buttons;
         self.buttons = buttons;
@@ -1617,7 +1622,7 @@ impl Server {
             }
             return;
         }
-        if code == key::ASK_CLAUDE || code == key::OPEN_START {
+        if code == key::ASK_CLAUDE || code == key::OPEN_START || code == key::TALK {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
             return;

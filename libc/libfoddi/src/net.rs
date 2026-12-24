@@ -123,6 +123,18 @@ pub const FW_SET_PING: u64 = 37;
 /// gateway (0 = none), `data[4]` DNS server (0 = none). Saved on the
 /// disk. Administrators only.
 pub const NET_IPV4_SET: u64 = 38;
+/// netd: publish TCP port `data[0]` of this computer's IPv4 address to
+/// port `data[1]` of the machine with MAC `data[2]` (low 48 bits) on the
+/// NAT switch (containers, ADR-0056). Only connections from the local
+/// network (this computer's IPv4 subnet) are passed on; the firewall is
+/// not asked, the publishing is the user's choice. Only badges with
+/// [`BADGE_PUBLISH`]. `EADDRINUSE`-like `EBUSY`: the port is taken (by
+/// netd itself, a translated flow range or another publishing); `EINVAL`:
+/// below 1024 or in netd's own ranges.
+pub const NET_PUBLISH: u64 = 39;
+/// netd: stop publishing port `data[0]`, or every port of this badge
+/// when it is 0.
+pub const NET_UNPUBLISH: u64 = 40;
 
 /// Badge bit of the netd capabilities that may change the firewall. netd
 /// keeps one shared buffer per badge, so the shell, which holds netd's
@@ -145,6 +157,10 @@ pub const fn look_allows(label: u64) -> bool {
 /// (ADR-0061). netd keeps the list of what it closed.
 pub const BADGE_FIREWALL_CARE: u64 = 1 << 62;
 
+/// The badge bit of the capability that may publish ports of machines on
+/// the NAT switch ([`NET_PUBLISH`]); init gives it to containersd only.
+pub const BADGE_PUBLISH: u64 = 1 << 60;
+
 /// `Status::dhcp_state` of an IPv4 address set by hand (no DHCP).
 pub const DHCP_MANUAL: u8 = 5;
 
@@ -165,9 +181,10 @@ pub const fn is_admin(badge: u64) -> bool {
 pub const APP_BADGE_BASE: u64 = 0x1000;
 
 /// Whether `badge` is an app's (not a system service's, not an
-/// administrator's or the Security Center's).
+/// administrator's or the Security Center's). The bits above the badge
+/// number ([`BADGE_PUBLISH`]) do not make a service an app.
 pub const fn is_app(badge: u64) -> bool {
-    !is_admin(badge) && !is_firewall_care(badge) && badge >= APP_BADGE_BASE
+    !is_admin(badge) && !is_firewall_care(badge) && badge & !BADGE_PUBLISH >= APP_BADGE_BASE
 }
 
 pub use foddi_netfilter::{Blocked, MAX_RULES, Proto, Reason, Rule, Scope};
@@ -1060,6 +1077,23 @@ impl Net {
     pub fn set_discovery(&mut self, on: bool) -> Result<(), i64> {
         let mut msg = Message::new(NET_SET_DISCOVERY);
         msg.data[0] = u64::from(on);
+        call(self.server, &mut msg)
+    }
+
+    /// Publishes TCP port `outer` of this computer to port `inner` of the
+    /// NAT machine with MAC `mac` ([`NET_PUBLISH`]).
+    pub fn publish(&mut self, outer: u16, inner: u16, mac: [u8; 6]) -> Result<(), i64> {
+        let mut msg = Message::new(NET_PUBLISH);
+        msg.data[0] = outer as u64;
+        msg.data[1] = inner as u64;
+        msg.data[2] = mac.iter().enumerate().fold(0, |a, (i, b)| a | (*b as u64) << (8 * i));
+        call(self.server, &mut msg)
+    }
+
+    /// Stops publishing `outer`, or every port this client published (0).
+    pub fn unpublish(&mut self, outer: u16) -> Result<(), i64> {
+        let mut msg = Message::new(NET_UNPUBLISH);
+        msg.data[0] = outer as u64;
         call(self.server, &mut msg)
     }
 

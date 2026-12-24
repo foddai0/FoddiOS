@@ -184,6 +184,7 @@ fn main(_start: Start) -> i32 {
         }
     };
     println!("ct-agent: the image is ready ({} layers)", job.layers);
+    run::network();
     // The child reports a failed start through this pipe; a successful
     // execve closes it.
     let (Ok((report_r, report_w)), Ok((out_r, out_w))) = (pipe_cloexec(), pipe_cloexec()) else {
@@ -230,11 +231,26 @@ fn main(_start: Start) -> i32 {
     // init).
     let mut output = Vec::new();
     let mut buf = vec![0u8; 16 * 1024];
+    // While it fits, each piece also goes to the log region at once, so
+    // that containersd can show it while the container runs; past
+    // LOG_MAX only the end is kept, written when the container ends.
+    let log_at = seek_end(disk).map(foddi_ctjob::log_offset).ok();
+    let mut live = 0usize;
     loop {
         match read(out_r, &mut buf) {
             Ok(0) => break,
             Ok(n) => {
                 let _ = linux_rt::write_all(1, &buf[..n]);
+                if let Some(at) = log_at
+                    && live + n <= foddi_ctjob::LOG_MAX
+                {
+                    let data = at + foddi_ctjob::LOG_DATA + live as u64;
+                    if pwrite(disk, &buf[..n], data) == Ok(n) {
+                        live += n;
+                        let _ = pwrite(disk, &foddi_ctjob::log_head(live, false), at);
+                        let _ = fsync(disk);
+                    }
+                }
                 output.extend_from_slice(&buf[..n]);
                 if output.len() > 2 * foddi_ctjob::LOG_MAX {
                     output.drain(..output.len() - foddi_ctjob::LOG_MAX);

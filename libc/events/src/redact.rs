@@ -59,6 +59,28 @@ fn closing_quote(b: &[u8], q: u8) -> Option<usize> {
     (1..line).find(|&k| b[k] == q && !b.get(k + 1).is_some_and(|c| c.is_ascii_alphanumeric()))
 }
 
+/// Moves the close of a quoted file name past an apostrophe that is
+/// followed by a space (LEG16): in `'Downloads/Mario' notes.pdf'` the first
+/// close comes after `Mario`. Later quotes of the same kind on the line that
+/// follow text (not a space, so not the opening quote of another name) and
+/// are not followed by a letter or digit become the close instead.
+fn extended_close(b: &[u8], q: u8, close: usize) -> usize {
+    let line = b.iter().position(|&c| c == b'\n').unwrap_or(b.len());
+    let mut close = close;
+    for k in close + 1..line {
+        if b[k] != q {
+            continue;
+        }
+        if b[k - 1].is_ascii_whitespace() {
+            break;
+        }
+        if !b.get(k + 1).is_some_and(|c| c.is_ascii_alphanumeric()) {
+            close = k;
+        }
+    }
+    close
+}
+
 /// Length of a dotted IPv4 address starting at `b` (0 if none), not
 /// followed by another digit or a dot and a digit.
 fn ipv4_at(b: &[u8]) -> usize {
@@ -221,8 +243,14 @@ fn clean(text: &str, user: &str, addresses: bool, out: &mut [u8]) -> usize {
             let sharing = sharing_line(line) || security_line(line);
             match closing_quote(&b[i..], q) {
                 Some(close) => {
+                    // A name with an apostrophe before a space may go on
+                    // past the first close (LEG16): use the longer span
+                    // when it is a path or the line is a file-sharing one.
+                    let ext = extended_close(&b[i..], q, close);
+                    let slash = |t: &[u8]| t.contains(&b'/') || t.contains(&b'\\');
+                    let close = if sharing || slash(&b[i + 1..i + ext]) { ext } else { close };
                     let inner = &b[i + 1..i + close];
-                    let pathlike = inner.contains(&b'/') || inner.contains(&b'\\');
+                    let pathlike = slash(inner);
                     let system = inner.starts_with(b"FoddiOS/") && !has_dotdot(inner);
                     // In a file-sharing line every quoted text is a file, a
                     // share, an account or a machine, maybe someone else's.
@@ -426,6 +454,19 @@ mod tests {
         // Apostrophes inside words are not quotes.
         let (o, n) = run("healthd: it's fine, l'ora 'x'", "");
         assert_eq!(&o[..n], b"healthd: it's fine, l'ora 'x'");
+    }
+
+    #[test]
+    fn apostrophe_before_a_space() {
+        // LEG16: the first quote followed by a space does not end the name.
+        let (o, n) = run(
+            "securityd: file 'Downloads/Mario' notes.pdf' ok\nsmbd: deleted 'Anna' tax.pdf' and 'b.txt'\nfs-check: 'Documents/x' and 'Documents/y' done\nhealthd: 'Mario' files/notes.pdf' checked",
+            "",
+        );
+        assert_eq!(
+            core::str::from_utf8(&o[..n]).unwrap(),
+            "securityd: file '<path removed>' ok\nsmbd: deleted '<name removed>' and '<name removed>'\nfs-check: '<path removed>' and '<path removed>' done\nhealthd: '<path removed>' checked"
+        );
     }
 
     #[test]

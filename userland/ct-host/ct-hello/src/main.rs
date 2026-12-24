@@ -1,6 +1,8 @@
 //! `ct-hello`: the program of the test image `test/hello` (ADR-0056). It
 //! prints what it sees from inside a container, so the boot test can
 //! check the namespaces, the arguments, the environment and the layers.
+//! `--ticks=N` then prints a line every half second, `--exit=N` sets the
+//! exit code.
 
 #![no_std]
 #![no_main]
@@ -44,6 +46,42 @@ fn main(start: Start) -> i32 {
     println!("hello: whiteout {}", if removed { "applied" } else { "missing" });
     let cwd_ok = lmode(AT_FDCWD, "greeting").is_ok();
     println!("hello: workdir {}", if cwd_ok { "ok" } else { "wrong" });
+    // --ticks=N: one line every half second, N times (the live console
+    // and background tests).
+    let ticks: u32 = start
+        .args
+        .iter()
+        .find_map(|a| a.strip_prefix("--ticks="))
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    for i in 1..=ticks {
+        sleep_ms(500);
+        println!("hello: tick {i} of {ticks}");
+    }
+    // --serve[=PORT] (8080 by default): answer one TCP connection with a
+    // line, then end (the published-port test).
+    let serve = start.args.iter().find_map(|a| match a.as_str() {
+        "--serve" => Some(8080),
+        a => a.strip_prefix("--serve=").and_then(|p| p.parse().ok()),
+    });
+    if let Some(port) = serve {
+        match tcp_listen(port) {
+            Ok(l) => {
+                println!("hello: listening on port {port}");
+                match accept(l) {
+                    Ok(c) => {
+                        let _ =
+                            linux_rt::write_all(c, b"Hello from a container over the network\n");
+                        close(c);
+                        println!("hello: answered a connection");
+                    }
+                    Err(e) => println!("hello: accept failed ({e})"),
+                }
+                close(l);
+            }
+            Err(e) => println!("hello: cannot listen on port {port} ({e})"),
+        }
+    }
     start
         .args
         .iter()

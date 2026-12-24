@@ -287,6 +287,13 @@ fn main() -> i32 {
                 crypt.choose(vol, on);
                 return Ok(());
             }
+            if msg.label == fs::FS_ANY_ENCRYPTED {
+                if badge != fs::KEYS_BADGE || role != 0 {
+                    return Err(EPERM);
+                }
+                reply.data[0] = crypt::any(vol.as_mut().ok_or(ENODEV)?)? as u64;
+                return Ok(());
+            }
             let buf = clients.buffer(badge).ok_or(EINVAL)?;
             if vol.is_none() && removable && libfoddi::syscall::uptime_ms() - last_try >= 1000 {
                 last_try = libfoddi::syscall::uptime_ms();

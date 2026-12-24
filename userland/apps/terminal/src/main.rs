@@ -10,7 +10,7 @@
 //! Paths start at `/`, whose entries are the mounted file systems
 //! (`/disk`, `/boot`, `/vol1`...). Commands: `help`, `ls`, `cd`, `pwd`,
 //! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`,
-//! `containers` (`images`, `pull`, `run`, `rmi`, `stop`: ADR-0056; what a
+//! `containers` (`images`, `pull`, `run [-d]`, `ps`, `logs`, `rmi`, `stop`: ADR-0056; what a
 //! container prints is logged only as a count), and
 //! `ask <question>`: anything else that reads like a sentence (two words
 //! or more) goes to Claude as well, which answers in the terminal and may
@@ -358,7 +358,17 @@ impl<'a> Term<'a> {
             // may hold anything.
             "containers" => {
                 let mut w = command.split_whitespace().skip(1);
-                let (sub, image) = (w.next().unwrap_or(""), w.next().unwrap_or(""));
+                let sub = w.next().unwrap_or("");
+                let mut image = Text::<300>::new();
+                match w.next() {
+                    Some("-d") => {
+                        let _ = write!(image, "-d {}", w.next().unwrap_or(""));
+                    }
+                    i => {
+                        let _ = image.write_str(i.unwrap_or(""));
+                    }
+                }
+                let image = image.as_str();
                 println!("terminal: $ containers {sub} {image} ({} arguments)", w.count())
             }
             _ if PATH_ARGS.contains(&name) && command.split_whitespace().nth(1).is_some() => {
@@ -933,7 +943,37 @@ impl<'a> Term<'a> {
         match (sub, name) {
             ("images" | "ls", _) => self.ct_images(),
             ("pull", Some(image)) => self.ct_pull(d, win, image),
-            ("run", Some(image)) => self.ct_run(d, win, image, &rest[..n_rest]),
+            ("run", Some(first)) => {
+                // run [-d] [-p outer:inner]... <image> [args]
+                let mut all = [""; 33];
+                all[0] = first;
+                all[1..=n_rest].copy_from_slice(&rest[..n_rest]);
+                let all = &all[..=n_rest];
+                let mut i = 0;
+                let mut background = false;
+                let mut ports = [""; 8];
+                let mut n_ports = 0;
+                while i < all.len() {
+                    match all[i] {
+                        "-d" => background = true,
+                        "-p" if i + 1 < all.len() && n_ports < 8 => {
+                            i += 1;
+                            ports[n_ports] = all[i];
+                            n_ports += 1;
+                        }
+                        _ => break,
+                    }
+                    i += 1;
+                }
+                match all[i..].split_first() {
+                    Some((image, args)) => {
+                        self.ct_run(d, win, image, args, &ports[..n_ports], background)
+                    }
+                    None => self.print(tr(lang, "term.ct.usage")),
+                }
+            }
+            ("ps", _) => self.ct_ps(),
+            ("logs", _) => self.ct_logs(),
             ("rmi", Some(image)) => {
                 let r = self.containers.as_mut().map(|c| c.remove(image));
                 let mut t = Text::<240>::new();
@@ -989,14 +1029,7 @@ impl<'a> Term<'a> {
     fn ct_wait(&mut self, d: &mut Display, win: &mut Surface) -> Option<ct::Job> {
         loop {
             self.present(d, win);
-            while let Some(e) = d.next_event() {
-                if e.is(EventKind::Close) {
-                    syscall::exit(0);
-                }
-                if e.is(EventKind::Key) && e.code == key::ESCAPE {
-                    let _ = self.containers.as_mut().map(|c| c.stop());
-                }
-            }
+            self.ct_events(d);
             let job = self.containers.as_mut()?.job().ok()?;
             if job.state != ct::JOB_RUNNING {
                 return Some(job);
@@ -1048,40 +1081,110 @@ impl<'a> Term<'a> {
         self.print(t.as_str());
     }
 
-    fn ct_run(&mut self, d: &mut Display, win: &mut Surface, image: &str, args: &[&str]) {
+    fn ct_run(
+        &mut self,
+        d: &mut Display,
+        win: &mut Surface,
+        image: &str,
+        args: &[&str],
+        ports: &[&str],
+        background: bool,
+    ) {
         let lang = self.lang;
+        // The same rule as containersd's and netd's, said before anything
+        // starts.
+        for p in ports {
+            let ok = p.split_once(':').is_some_and(|(o, i)| {
+                o.parse::<u16>().is_ok_and(|o| (1024..49152).contains(&o))
+                    && i.parse::<u16>().is_ok_and(|i| i != 0)
+            });
+            if !ok {
+                let mut t = Text::<240>::new();
+                let _ = write!(t, "{p}: {}", tr(lang, "term.ct.bad_port"));
+                return self.print(t.as_str());
+            }
+        }
         let Some(c) = self.containers.as_mut() else { return };
-        if let Err(e) = c.run(image, args) {
+        if let Err(e) = c.run_published(image, args, ports) {
             let mut t = Text::<240>::new();
             let _ = write!(t, "{image}: {}", ct_error(lang, e));
             return self.print(t.as_str());
         }
-        let mut t = Text::<240>::new();
+        if !ports.is_empty() {
+            let mut t = Text::<400>::new();
+            let _ = write!(t, "{}", tr(lang, "term.ct.published"));
+            for p in ports {
+                let _ = write!(t, " {p}");
+            }
+            self.print(t.as_str());
+        }
+        let mut t = Text::<700>::new();
+        if background {
+            println!("terminal: the container runs in the background");
+            let _ = write!(
+                t,
+                "{} {image}. {}",
+                tr(lang, "term.ct.background"),
+                tr(lang, "term.ct.background_how")
+            );
+            return self.print(t.as_str());
+        }
         let _ =
             write!(t, "{} {image} {}", tr(lang, "term.ct.starting"), tr(lang, "term.ct.escape"));
         self.print(t.as_str());
-        let Some(job) = self.ct_wait(d, win) else { return };
+        // The output as it comes: shown, logged only as a count.
+        self.private = Some(0);
+        self.new_line();
+        let mut at = 0;
+        let job = loop {
+            self.present(d, win);
+            self.ct_events(d);
+            let Some(job) = self.containers.as_mut().and_then(|c| c.job().ok()) else { break None };
+            self.ct_output(&mut at);
+            if job.state != ct::JOB_RUNNING {
+                break Some(job);
+            }
+            syscall::sleep_ms(200);
+        };
+        // What came after the last look, from the finished job.
+        self.ct_output(&mut at);
+        self.ct_output_end();
+        let Some(job) = job else { return };
         if job.state == ct::JOB_FAILED {
             let mut t = Text::<400>::new();
             let msg = self.containers.as_ref().map(|c| c.message(&job)).unwrap_or("");
             let _ = write!(t, "{}: {msg}", tr(lang, "term.ct.run_failed"));
             return self.print(t.as_str());
         }
-        // The container's output: shown, logged only as a count.
-        self.private = Some(0);
-        self.new_line();
-        let mut at = 0;
+        self.ct_ending(&job);
+    }
+
+    /// Escape stops the running container; closing the window ends the
+    /// Terminal (a container keeps running).
+    fn ct_events(&mut self, d: &mut Display) {
+        while let Some(e) = d.next_event() {
+            if e.is(EventKind::Close) {
+                syscall::exit(0);
+            }
+            if e.is(EventKind::Key) && e.code == key::ESCAPE {
+                let _ = self.containers.as_mut().map(|c| c.stop());
+            }
+        }
+    }
+
+    /// Appends the container's output from byte `at` on.
+    fn ct_output(&mut self, at: &mut usize) {
         let mut chunk = [0u8; 4096];
-        while at < job.log_len {
-            let n = match self.containers.as_mut().map(|c| c.log(at)) {
+        loop {
+            let n = match self.containers.as_mut().map(|c| c.log(*at)) {
                 Some(Ok(b)) if !b.is_empty() => {
                     let n = b.len().min(chunk.len());
                     chunk[..n].copy_from_slice(&b[..n]);
                     n
                 }
-                _ => break,
+                _ => return,
             };
-            // Whole UTF-8 characters only.
+            // Whole UTF-8 characters only; the rest comes with the next piece.
             let text = match core::str::from_utf8(&chunk[..n]) {
                 Ok(t) => t,
                 Err(e) if e.valid_up_to() > 0 => {
@@ -1091,9 +1194,13 @@ impl<'a> Term<'a> {
             };
             let used = text.len().max(1);
             self.append(text);
-            at += used;
+            *at += used;
         }
-        // The line after the output's last newline stays out.
+    }
+
+    /// Ends a stretch of container output: the line after its last newline
+    /// stays out, and the log gets the number of lines.
+    fn ct_output_end(&mut self) {
         let last = (self.first + self.count - 1) % KEEP;
         if self.lines[last].as_str().is_empty() {
             self.count -= 1;
@@ -1102,6 +1209,11 @@ impl<'a> Term<'a> {
         }
         let lines = self.private.take().unwrap_or(0);
         println!("terminal: the container printed {lines} line(s)");
+    }
+
+    /// How a finished run ended.
+    fn ct_ending(&mut self, job: &ct::Job) {
+        let lang = self.lang;
         let mut t = Text::<200>::new();
         let _ = match job.ran {
             ct::RAN_EXITED => write!(t, "{} {}", tr(lang, "term.ct.exited"), job.code),
@@ -1110,6 +1222,52 @@ impl<'a> Term<'a> {
             _ => write!(t, "{}", tr(lang, "term.ct.stopped")),
         };
         self.print(t.as_str());
+    }
+
+    /// `containers ps`: what runs now, or how the last job ended.
+    fn ct_ps(&mut self) {
+        let lang = self.lang;
+        let Some(c) = self.containers.as_mut() else { return };
+        let job = match c.job() {
+            Ok(j) => j,
+            Err(e) => return self.print(ct_error(lang, e)),
+        };
+        let mut name = Text::<240>::new();
+        let _ = name.write_str(c.message(&job));
+        let mut t = Text::<400>::new();
+        let _ = match (job.state, job.kind) {
+            (ct::JOB_RUNNING, ct::KIND_RUN) => {
+                write!(
+                    t,
+                    "{} {} ({} {})",
+                    tr(lang, "term.ct.running"),
+                    name.as_str(),
+                    job.log_len,
+                    tr(lang, "term.ct.bytes")
+                )
+            }
+            (ct::JOB_RUNNING, _) => write!(t, "{} {}", tr(lang, "term.ct.pulling"), name.as_str()),
+            _ => write!(t, "{}", tr(lang, "term.ct.none_running")),
+        };
+        self.print(t.as_str());
+    }
+
+    /// `containers logs`: the output of the running container, or of the
+    /// last one.
+    fn ct_logs(&mut self) {
+        let lang = self.lang;
+        let job = self.containers.as_mut().and_then(|c| c.job().ok());
+        if !job.is_some_and(|j| j.kind == ct::KIND_RUN) {
+            return self.print(tr(lang, "term.ct.no_logs"));
+        }
+        self.private = Some(0);
+        self.new_line();
+        let mut at = 0;
+        self.ct_output(&mut at);
+        self.ct_output_end();
+        if at == 0 {
+            self.print(tr(lang, "term.ct.no_output"));
+        }
     }
 
     fn present(&self, d: &Display, win: &mut Surface) {
