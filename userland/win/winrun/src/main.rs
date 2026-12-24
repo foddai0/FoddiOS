@@ -235,7 +235,7 @@ fn main() -> i32 {
         .and_then(|c| c.split_whitespace().find_map(|a| a.strip_prefix("--type=")))
         .map(|t| alloc::format!(" ({t})"))
         .unwrap_or_default();
-    println!("winrun: starting {path}{role}");
+    println!("winrun: starting {path}{role} as process {}", libfoddi::syscall::getpid());
     let win_path = files::windows_path(mount, file);
     let cwd = win_path.rsplit_once('\\').map_or("C:\\", |(d, _)| d);
     let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };

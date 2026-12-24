@@ -10,6 +10,7 @@ release moves it under its version when `develop` is merged into `main`.
 
 ### Added
 - Windows programs: Chromium's content_shell loads a page in winrun in one process (day 46, ADR-0133): GDI regions, DirectWrite factories 1 to 3 and glyph run analysis, accessibility stubs, named pipes and files passed to children, handle access, process parameters in the PEB.
+- Windows programs: content_shell runs in its multi-process mode (day 47): handles a child made itself can be duplicated out of it, as Chromium's Mojo does.
 
 ## [1.2.0] — 2026-12-24
 

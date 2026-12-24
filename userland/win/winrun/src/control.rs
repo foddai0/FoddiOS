@@ -48,6 +48,9 @@ const OP_THREAD_TOKEN: u64 = 7;
 const OP_PIPE: u64 = 8;
 const OP_NAMED_PIPE: u64 = 9;
 const OP_CLOSE: u64 = 10;
+/// The child describes one of its own handles, for the parent to make a
+/// handle of its own to the same object (`DuplicateHandle` from a child).
+const OP_EXPORT: u64 = 11;
 
 /// Reply labels.
 const OK: u64 = 0;
@@ -182,8 +185,92 @@ pub fn local_copy(handle: u64) -> Result<Object, u32> {
 /// this process gave it: (the object, the access it grants).
 pub fn take_back(pid: u32, handle: u64) -> Result<(Object, u32), u32> {
     let c = children().iter().find(|c| c.pid == pid).ok_or(crate::api::error::ACCESS_DENIED)?;
-    let g = c.given.iter().find(|g| g.handle == handle).ok_or(crate::api::error::NOT_SUPPORTED)?;
-    Ok((make_again(&g.recipe)?, g.access))
+    if let Some(g) = c.given.iter().find(|g| g.handle == handle) {
+        return Ok((make_again(&g.recipe)?, g.access));
+    }
+    // A handle the child made itself: it describes the object.
+    let mut msg = Message::new(OP_EXPORT);
+    msg.data[0] = handle;
+    let reply = request_full(pid, msg)?;
+    let cap = (reply.cap != NO_CAP).then_some(reply.cap as Handle);
+    let access = reply.data[5] as u32;
+    let recipe = match (reply.data[0], cap) {
+        (EXPORT_SECTION, Some(mem)) => {
+            let (a, executable) = access_of(reply.data[2]);
+            Recipe::Section(mapping::adopt(mem, reply.data[1], a, executable))
+        }
+        (EXPORT_FILE, Some(page)) => {
+            let path = read_page(page, reply.data[1] as usize);
+            Recipe::File { path, read: reply.data[2] & 1 != 0, write: reply.data[2] & 2 != 0 }
+        }
+        (EXPORT_PIPE, Some(mem)) => Recipe::Pipe { mem, write: reply.data[1] != 0 },
+        (EXPORT_NAMED_PIPE, Some(mem)) => {
+            Recipe::NamedPipe { mem, word: reply.data[1], name: String::new() }
+        }
+        (_, cap) => {
+            if let Some(c) = cap {
+                let _ = ipc::cap_close(c);
+            }
+            return Err(crate::api::error::NOT_SUPPORTED);
+        }
+    };
+    let mut object = make_again(&recipe)?;
+    if let Object::File(f) = &mut object {
+        f.pos = reply.data[3];
+        f.append = reply.data[2] & 4 != 0;
+    }
+    Ok((object, access))
+}
+
+const EXPORT_SECTION: u64 = 1;
+const EXPORT_FILE: u64 = 2;
+const EXPORT_PIPE: u64 = 3;
+const EXPORT_NAMED_PIPE: u64 = 4;
+
+/// The child's side of `OP_EXPORT`: a description of its handle `handle`
+/// (kind, details, the access it grants) and a capability for the object
+/// (a copy; the child keeps its own).
+fn export(handle: u64) -> Result<Message, u32> {
+    let o = files::get(handle).ok_or(crate::api::error::INVALID_HANDLE)?;
+    let no_memory = crate::api::error::NOT_ENOUGH_MEMORY;
+    let mut m = Message::new(OK);
+    let kind = crate::api::ntdll::kind_name(handle).unwrap_or("unknown");
+    m.data[5] = crate::api::ntdll::granted_access(handle, kind) as u64;
+    match o {
+        Object::Mapping(map) => {
+            m.data[0] = EXPORT_SECTION;
+            m.data[1] = map.size;
+            m.data[2] = access_word(map);
+            m.cap = copy_cap(map.mem)? as u64;
+        }
+        Object::File(f) => {
+            m.data[0] = EXPORT_FILE;
+            m.data[1] = f.path.len() as u64;
+            m.data[2] = f.can_read as u64 | (f.can_write as u64) << 1 | (f.append as u64) << 2;
+            m.data[3] = f.pos;
+            m.cap = text_page(f.path.as_bytes())? as u64;
+        }
+        Object::Pipe(end) => {
+            m.data[0] = EXPORT_PIPE;
+            m.data[1] = end.write as u64;
+            m.cap = ipc::cap_dup(end.map.mem, u32::MAX).map_err(|_| no_memory)? as u64;
+        }
+        Object::NamedPipe(p) => {
+            let (mem, word) = p.recipe()?;
+            m.data[0] = EXPORT_NAMED_PIPE;
+            m.data[1] = word;
+            m.cap = mem as u64;
+        }
+        other => {
+            println!(
+                "winrun: the parent asked for a {} handle, which cannot cross processes yet",
+                crate::api::ntdll::kind_name(handle).unwrap_or("unknown")
+            );
+            let _ = other;
+            return Err(crate::api::error::NOT_SUPPORTED);
+        }
+    }
+    Ok(m)
 }
 
 /// Closes `handle` in child `pid` (`DUPLICATE_CLOSE_SOURCE`).
@@ -246,6 +333,17 @@ fn endpoint_of(pid: u32) -> Option<Handle> {
 
 /// Sends one request to the child and returns its answer (`data[0]`), or
 /// the Windows error it gave.
+/// Like `request`, with the child's whole answer.
+fn request_full(pid: u32, mut msg: Message) -> Result<Message, u32> {
+    let Some(ep) = endpoint_of(pid) else { return Err(crate::api::error::ACCESS_DENIED) };
+    let r = crate::threads::call_out(|| ipc::call(ep, &mut msg));
+    match r {
+        Ok(()) if msg.label == OK => Ok(msg),
+        Ok(()) => Err(msg.label as u32),
+        Err(_) => Err(crate::api::error::INVALID_HANDLE),
+    }
+}
+
 fn request(pid: u32, mut msg: Message) -> Result<u64, u32> {
     let Some(ep) = endpoint_of(pid) else { return Err(crate::api::error::ACCESS_DENIED) };
     // The call blocks until the child answers: let other threads run.
@@ -501,12 +599,7 @@ pub fn gate() {
             }
         };
         let label = msg.label;
-        let answer = serve(&msg);
-        let mut reply = Message::new(OK);
-        match answer {
-            Ok(v) => reply.data[0] = v,
-            Err(e) => reply.label = e as u64,
-        }
+        let reply = answer_to(&msg);
         let _ = ipc::reply(token, &reply);
         if label == OP_RESUME {
             break;
@@ -560,16 +653,8 @@ extern "win64" fn service(ep: u64) -> u32 {
         let mut msg = Message::new(0);
         let Ok(token) = ipc::recv(ep, &mut msg) else { break };
         crate::threads::ensure_locked();
-        let answer = match msg.label {
-            OP_RESUME => Ok(0),
-            _ => serve(&msg),
-        };
+        let reply = answer_to(&msg);
         crate::threads::unlock();
-        let mut reply = Message::new(OK);
-        match answer {
-            Ok(v) => reply.data[0] = v,
-            Err(e) => reply.label = e as u64,
-        }
         let _ = ipc::reply(token, &reply);
     }
     0
@@ -593,6 +678,19 @@ fn place(o: Object, want: u64) -> u64 {
         }
     }
     files::insert(o)
+}
+
+/// The answer to one request from the parent.
+fn answer_to(msg: &Message) -> Message {
+    if msg.label == OP_EXPORT {
+        return export(msg.data[0]).unwrap_or_else(|e| Message::new(e as u64));
+    }
+    let mut reply = Message::new(OK);
+    match serve(msg) {
+        Ok(v) => reply.data[0] = v,
+        Err(e) => reply.label = e as u64,
+    }
+    reply
 }
 
 fn serve(msg: &Message) -> Result<u64, u32> {

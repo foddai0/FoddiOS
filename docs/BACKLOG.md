@@ -283,13 +283,14 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - Question for a lawyer before release with real weights: is ADR-0109's bystander notice, with the household exemption (GDPR art. 2(2)(c)), enough for visitors' voices captured and sent as text to a US provider?
 
 ## Chromium content_shell (day 46, ADR-0133)
-- Multi-process mode: the GPU and network children exit with code 0 and the browser starts them again; content_shell runs only with `--single-process` (day 47).
+- The GPU process cannot make a GL context (no ANGLE or SwiftShader in the snapshot) and is started once more before the browser draws in software.
+- A named pipe end duplicated out of a child has no name in the parent (`GetNamedPipeInfo` and friends see an empty one).
 - Chromium's sandbox: writing into a child's memory and the interceptions it sets are not done; the test runs with `--no-sandbox`.
 - Each process reads the whole 250 MB image again: pages of one image are not shared between processes, so `make test-winapps` needs 4 GiB.
 - Log and leveldb files fail to rename on FAT ("Could not rename file").
 - Font files cannot become faces yet (no outline rasterizer); everything draws with the bundled family.
 - Function tables added at run time (RtlAddFunctionTable, growable tables) are recorded but not used by the unwinder.
-- Events, mutexes and other kinds of handles are not passed to children by inheritance.
+- Events, mutexes and other kinds of handles neither pass to children by inheritance nor duplicate into or out of them.
 
 ## Later Windows programs (legal review of day 46)
 - LAWYER: before days 50-57, check the EULAs of Google Chrome, Spotify and Microsoft Edge for automated download and testing (limits on automated use, Spotify's terms against circumvention, Widevine).
