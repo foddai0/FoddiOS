@@ -617,7 +617,10 @@ pub(super) extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, pro
         match reserved {
             None if addr != 0 => return fail(ERROR_INVALID_ADDRESS, 0),
             Some(b) => b,
-            None => return fail(error::NOT_ENOUGH_MEMORY, 0),
+            None => {
+                no_memory_note("reserve", size as u64);
+                return fail(error::NOT_ENOUGH_MEMORY, 0);
+            }
         }
     };
     if kind & MEM_COMMIT != 0 {
@@ -634,10 +637,23 @@ pub(super) extern "win64" fn VirtualAlloc(addr: u64, size: usize, kind: u32, pro
             if !existing {
                 v.release(start);
             }
+            no_memory_note("commit", length);
             return fail(error::NOT_ENOUGH_MEMORY, 0);
         }
     }
     start
+}
+
+/// Says (the first few times) that `VirtualAlloc` ran out of memory, for
+/// the program's bug report.
+fn no_memory_note(what: &str, size: u64) {
+    static NOTES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    if NOTES.fetch_add(1, core::sync::atomic::Ordering::Relaxed) < 4 {
+        libfoddi::println!(
+            "winrun: {}: VirtualAlloc could not {what} {size:#x} bytes",
+            process::get().name
+        );
+    }
 }
 
 /// MEM_DECOMMIT gives the pages back (size 0: the whole region);

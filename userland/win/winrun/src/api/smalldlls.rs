@@ -685,3 +685,101 @@ pub mod uiautomation {
         0
     }
 }
+
+/// DbgHelp.dll. Windows programs' debug symbols (PDB files) are not read,
+/// so symbol functions fail as documented and a stack walk stops at once:
+/// a program's own crash reporter then prints addresses without names.
+pub mod dbghelp {
+    use super::*;
+
+    exports! {
+        StackWalk64, SymCleanup, SymFromAddr, SymFunctionTableAccess64, SymGetLineFromAddr64,
+        SymGetModuleBase64, SymGetModuleInfo64, SymGetSearchPathW, SymInitialize, SymSetOptions,
+        SymSetSearchPathW, SymSrvGetFileIndexInfo, SymGetOptions,
+    }
+
+    const ERROR_NOT_SUPPORTED: u32 = 50;
+    const ERROR_MOD_NOT_FOUND: u32 = 126;
+
+    static OPTIONS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+    extern "win64" fn SymSetOptions(options: u32) -> u32 {
+        OPTIONS.store(options, core::sync::atomic::Ordering::Relaxed);
+        options
+    }
+
+    extern "win64" fn SymGetOptions() -> u32 {
+        OPTIONS.load(core::sync::atomic::Ordering::Relaxed)
+    }
+
+    extern "win64" fn SymInitialize(_process: u64, _path: u64, _invade: BOOL) -> BOOL {
+        fail(ERROR_NOT_SUPPORTED, FALSE)
+    }
+
+    extern "win64" fn SymCleanup(_process: u64) -> BOOL {
+        TRUE
+    }
+
+    extern "win64" fn SymFromAddr(
+        _process: u64,
+        _addr: u64,
+        displacement: *mut u64,
+        _symbol: u64,
+    ) -> BOOL {
+        put(displacement, 0);
+        fail(ERROR_MOD_NOT_FOUND, FALSE)
+    }
+
+    extern "win64" fn SymGetLineFromAddr64(
+        _process: u64,
+        _addr: u64,
+        displacement: *mut u32,
+        _line: u64,
+    ) -> BOOL {
+        put(displacement, 0);
+        fail(ERROR_MOD_NOT_FOUND, FALSE)
+    }
+
+    extern "win64" fn SymGetModuleInfo64(_process: u64, _addr: u64, _info: u64) -> BOOL {
+        fail(ERROR_MOD_NOT_FOUND, FALSE)
+    }
+
+    extern "win64" fn SymGetModuleBase64(_process: u64, _addr: u64) -> u64 {
+        0
+    }
+
+    extern "win64" fn SymFunctionTableAccess64(_process: u64, _addr: u64) -> u64 {
+        0
+    }
+
+    extern "win64" fn SymGetSearchPathW(_process: u64, out: *mut u16, len: u32) -> BOOL {
+        if !out.is_null() && len > 0 {
+            put(out, 0);
+        }
+        TRUE
+    }
+
+    extern "win64" fn SymSetSearchPathW(_process: u64, _path: u64) -> BOOL {
+        TRUE
+    }
+
+    extern "win64" fn SymSrvGetFileIndexInfo(_file: u64, _info: u64, _flags: u32) -> BOOL {
+        fail(ERROR_NOT_SUPPORTED, FALSE)
+    }
+
+    /// The walk ends before the first frame (FALSE: no more frames).
+    #[allow(clippy::too_many_arguments)]
+    extern "win64" fn StackWalk64(
+        _machine: u32,
+        _process: u64,
+        _thread: u64,
+        _frame: u64,
+        _context: u64,
+        _read: u64,
+        _table: u64,
+        _base: u64,
+        _translate: u64,
+    ) -> BOOL {
+        FALSE
+    }
+}
