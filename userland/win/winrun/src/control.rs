@@ -217,6 +217,16 @@ pub fn endpoint() -> Option<Handle> {
 
 /// Remembers the child `pid` at its gate behind `ep`.
 pub fn started(pid: u32, ep: Handle) {
+    // The parent keeps only the right to send: once the child's receiving
+    // capability goes with it, a request it never took fails at once
+    // instead of waiting forever.
+    let ep = match ipc::cap_dup(ep, ipc::rights::SEND | ipc::rights::GRANT) {
+        Ok(send) => {
+            let _ = ipc::cap_close(ep);
+            send
+        }
+        Err(_) => ep,
+    };
     children().push(Child { pid, ep, running: false, main_token: None, given: Vec::new() });
 }
 
