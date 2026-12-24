@@ -1,8 +1,9 @@
 //! `ct-hello`: the program of the test image `test/hello` (ADR-0056). It
 //! prints what it sees from inside a container, so the boot test can
 //! check the namespaces, the arguments, the environment and the layers.
-//! `--ticks=N` then prints a line every half second, `--exit=N` sets the
-//! exit code.
+//! `--ticks=N` then prints a line every half second, `--keep=PATH`
+//! counts its runs in the file PATH (the volume test), `--serve[=PORT]`
+//! answers one TCP connection, `--exit=N` sets the exit code.
 
 #![no_std]
 #![no_main]
@@ -46,6 +47,21 @@ fn main(start: Start) -> i32 {
     println!("hello: whiteout {}", if removed { "applied" } else { "missing" });
     let cwd_ok = lmode(AT_FDCWD, "greeting").is_ok();
     println!("hello: workdir {}", if cwd_ok { "ok" } else { "wrong" });
+    // --keep=PATH: the number in PATH, plus one, written back (a volume
+    // keeps it from one run to the next).
+    if let Some(path) = start.args.iter().find_map(|a| a.strip_prefix("--keep=")) {
+        let n: u32 = read_file(path).and_then(|t| t.trim().parse().ok()).unwrap_or(0) + 1;
+        println!("hello: run {n} of this volume");
+        let written = openat(AT_FDCWD, path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644)
+            .and_then(|fd| {
+                let r = linux_rt::write_all(fd, alloc::format!("{n}\n").as_bytes());
+                close(fd);
+                r
+            });
+        if let Err(e) = written {
+            println!("hello: cannot write {path} ({e})");
+        }
+    }
     // --ticks=N: one line every half second, N times (the live console
     // and background tests).
     let ticks: u32 = start

@@ -26,7 +26,8 @@ const WORKER_DISK_BUF: u64 = 0x1400_0000;
 pub enum Request {
     Pull(String),
     /// Image, arguments, published ports (outer, inner).
-    Run(String, Vec<String>, Vec<(u16, u16)>),
+    /// Image, arguments, published ports, volumes (`name`, path).
+    Run(String, Vec<String>, Vec<(u16, u16)>, Vec<(String, String)>),
 }
 
 /// What clients see of the last job.
@@ -152,9 +153,15 @@ fn do_pull(disk: &mut Mount, name: &str) -> Outcome {
     }
 }
 
-fn do_run(disk: &mut Mount, name: &str, args: &[String], ports: &[(u16, u16)]) -> Outcome {
+fn do_run(
+    disk: &mut Mount,
+    name: &str,
+    args: &[String],
+    ports: &[(u16, u16)],
+    volumes: &[(String, String)],
+) -> Outcome {
     let kind = KIND_RUN;
-    match run::run(disk, name, args, ports) {
+    match run::run(disk, name, args, ports, volumes) {
         Ok(r) => {
             let (ran, code) = match r.outcome {
                 Some(foddi_ctjob::Outcome::Exited(c)) => (RAN_EXITED, c as i64),
@@ -174,6 +181,7 @@ fn do_run(disk: &mut Mount, name: &str, args: &[String], ports: &[(u16, u16)]) -
                     "containersd: {name}: the container host stopped without a result (monitor exit {code})"
                 ),
             }
+            let ran = if r.volumes_saved == Some(false) { ran | RAN_VOLUMES_UNSAVED } else { ran };
             Outcome { state: JOB_DONE, kind, code, ran, message: String::new(), output: r.output }
         }
         Err(f) => {
@@ -194,7 +202,7 @@ fn do_run(disk: &mut Mount, name: &str, args: &[String], ports: &[(u16, u16)]) -
 pub fn run_now(disk: &mut Mount, request: Request) {
     let outcome = match &request {
         Request::Pull(n) => do_pull(disk, n),
-        Request::Run(n, a, p) => do_run(disk, n, a, p),
+        Request::Run(n, a, p, v) => do_run(disk, n, a, p, v),
     };
     finish(outcome);
 }
@@ -214,7 +222,7 @@ extern "C" fn worker(_arg: u64) -> ! {
                     output: Vec::new(),
                 },
                 (Request::Pull(n), Some(d)) => do_pull(d, n),
-                (Request::Run(n, a, p), Some(d)) => do_run(d, n, a, p),
+                (Request::Run(n, a, p, v), Some(d)) => do_run(d, n, a, p, v),
             };
             finish(outcome);
             continue;

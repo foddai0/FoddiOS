@@ -22,9 +22,10 @@ pub const CT_IMAGES: u64 = 2;
 /// job is running; `EINVAL`: not an image name.
 pub const CT_PULL: u64 = 3;
 /// Starts running a pulled image: the buffer holds `data[1]` published
-/// ports (`outer:inner`, at most 8), the name, then each argument,
-/// separated by NUL bytes (`data[0]` = length; no arguments: the image's
-/// own command). `ENOENT`: not pulled; `EBUSY`: a job runs.
+/// ports (`outer:inner`, at most 8), `data[2]` volumes (`name:/path`, at
+/// most 4), the name, then each argument, separated by NUL bytes
+/// (`data[0]` = length; no arguments: the image's own command). `ENOENT`:
+/// not pulled; `EBUSY`: a job runs; `EINVAL`: a bad port or volume.
 pub const CT_RUN: u64 = 4;
 /// The state of the last job. Reply: `data[0]` the state (`JOB_*`),
 /// `data[1]` its kind (`KIND_*`), `data[2]` for a finished run the exit
@@ -41,6 +42,12 @@ pub const CT_LOG: u64 = 6;
 pub const CT_REMOVE: u64 = 7;
 /// Stops the running container (its virtual machine is ended).
 pub const CT_STOP: u64 = 8;
+/// The named volumes as lines `name<TAB>bytes<LF>`. Reply: `data[0]`
+/// count, `data[1]` bytes written.
+pub const CT_VOLUMES: u64 = 9;
+/// Deletes the volume named in the buffer (`data[0]` = length) and its
+/// files. `ENOENT`: no such volume; `EBUSY`: a job is running.
+pub const CT_VOLUME_REMOVE: u64 = 10;
 
 /// The reply to a pull that needs the registry notice first (not an
 /// error code of the system).
@@ -62,6 +69,11 @@ pub const RAN_NOT_PREPARED: u64 = 1;
 pub const RAN_NOT_STARTED: u64 = 2;
 /// The container was stopped, or its host ended without a result.
 pub const RAN_STOPPED: u64 = 3;
+/// Set with the others when the run had volumes and they were not saved
+/// (the files are as before the run).
+pub const RAN_VOLUMES_UNSAVED: u64 = 1 << 8;
+/// The `RAN_*` value without [`RAN_VOLUMES_UNSAVED`].
+pub const RAN_MASK: u64 = 0xff;
 
 /// Size of the shared buffer.
 pub const BUF_SIZE: usize = 64 * 1024;
@@ -161,17 +173,46 @@ impl Containers {
     /// Runs `name` with `args`, publishing each `outer:inner` port pair
     /// (TCP, to the local network while the container runs).
     pub fn run_published(&mut self, name: &str, args: &[&str], ports: &[&str]) -> Result<(), i64> {
-        let mut parts = [""; 41];
-        if args.len() > 32 || ports.len() > 8 {
+        self.run_with(name, args, ports, &[])
+    }
+
+    /// Runs `name` with `args`, publishing `ports` and mounting each
+    /// volume `name:/path` (created empty when it does not exist).
+    pub fn run_with(
+        &mut self,
+        name: &str,
+        args: &[&str],
+        ports: &[&str],
+        volumes: &[&str],
+    ) -> Result<(), i64> {
+        let mut parts = [""; 45];
+        if args.len() > 32 || ports.len() > 8 || volumes.len() > 4 {
             return Err(crate::syscall::EINVAL);
         }
-        let p = ports.len();
+        let (p, v) = (ports.len(), volumes.len());
         parts[..p].copy_from_slice(ports);
-        parts[p] = name;
-        parts[p + 1..=p + args.len()].copy_from_slice(args);
+        parts[p..p + v].copy_from_slice(volumes);
+        let n = p + v;
+        parts[n] = name;
+        parts[n + 1..=n + args.len()].copy_from_slice(args);
         let mut msg = Message::new(CT_RUN);
-        msg.data[0] = self.put(&parts[..=p + args.len()])?;
+        msg.data[0] = self.put(&parts[..=n + args.len()])?;
         msg.data[1] = p as u64;
+        msg.data[2] = v as u64;
+        self.call(&mut msg)
+    }
+
+    /// The named volumes as `name<TAB>bytes` lines, and their count.
+    pub fn volumes(&mut self) -> Result<(usize, &str), i64> {
+        let mut msg = Message::new(CT_VOLUMES);
+        self.call(&mut msg)?;
+        Ok((msg.data[0] as usize, self.text(msg.data[1])))
+    }
+
+    /// Deletes a volume and its files.
+    pub fn remove_volume(&mut self, name: &str) -> Result<(), i64> {
+        let mut msg = Message::new(CT_VOLUME_REMOVE);
+        msg.data[0] = self.put(&[name])?;
         self.call(&mut msg)
     }
 

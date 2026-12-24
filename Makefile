@@ -1239,7 +1239,9 @@ CONTAINER_RUN_LINES := $(CONTAINER_TEST_LINES) \
 # (step 5b): port 80 is refused by the Terminal (below 1024), and test/hello
 # with -p 9080:8080 --serve (port 8080) answers a connection made
 # from this machine through QEMU's forward of port 18480; then the image
-# list and the removal of an image never pulled.
+# list and the removal of an image never pulled. Volumes (step 5c):
+# test/hello --keep=/d/n counts its runs in the volume t, so the second
+# run says 2; then the volume list and its removal.
 CT_HELLO_REF := registry.foddios.test:8456/test/hello:1
 CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:welcome:_ready seen:test/nothere:1:_the_image_has_not_been_pulled wait:2 app:terminal until:terminal:_ready wait:1 \
@@ -1258,6 +1260,14 @@ CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:netd:_TCP_port_9080_published_to_192.168.137.130:8080 until:vm30:_hello:_listening_on_port_8080 \
   tcp:18480:Hello_from_a_container_over_the_network until:vm30:_hello:_answered_a_connection \
   until:netd:_TCP_port_9080_no_longer_published until:terminal:_the_container_printed wait:0.5 \
+  type:containers_run_-v_t:/d_$(CT_HELLO_REF)_--keep=/d/n ret until:vm30:_hello:_run_1_of_this_volume \
+  until:containersd:_volume_t_saved until:terminal:_the_container_printed wait:0.5 \
+  type:containers_run_-v_t:/d_$(CT_HELLO_REF)_--keep=/d/n ret until:vm30:_hello:_run_2_of_this_volume \
+  until:containersd:_volume_t_saved until:terminal:_the_container_printed wait:0.5 \
+  type:containers_volumes ret until:terminal:_>_t__ wait:0.5 \
+  type:containers_rmvol_t ret until:terminal:_>_Cancellare_il_volume_t wait:0.5 s \
+  until:containersd:_volume_t_removed wait:0.5 \
+  type:containers_volumes ret until:terminal:_>_Ancora_nessun_volume wait:0.5 \
   type:containers_images ret until:terminal:_>_$(CT_HELLO_REF)__sha256: wait:0.5 \
   type:containers_rmi_registry.foddios.test:8456/test/bad:1 ret until:immagine_non_trovata wait:1 \
   dump:build/screen-containers-$$fw.ppm
@@ -1277,7 +1287,12 @@ CONTAINER_TERM_LINES := "terminal: $$ containers pull $(CT_HELLO_REF) (0 argumen
 	"containersd: run of $(CT_HELLO_REF) asked for (1 arguments, 1 published ports)" \
 	"terminal: > Porte pubblicate (chiunque sia su questa rete locale" "terminal: $$ containers run -p (3 arguments)" \
 	"vm30: ct-agent: the network is up" "netd: TCP port 9080 published to 192.168.137.130:8080 (local network only)" \
-	"vm30: hello: answered a connection" "netd: TCP port 9080 no longer published"
+	"vm30: hello: answered a connection" "netd: TCP port 9080 no longer published" \
+	"containersd: run of $(CT_HELLO_REF) asked for (1 arguments, 0 published ports, 1 volumes)" \
+	"terminal: > Volumi (conservati senza cifratura" "vm30: ct-agent: 1 volumes ready" \
+	"vm30: hello: run 1 of this volume" "vm30: ct-agent: 1 volumes saved (" "containersd: volume t saved (" \
+	"vm30: hello: run 2 of this volume" "terminal: > t  " "terminal: > Cancellato il volume t" "terminal: the user confirmed the deletion of a volume" \
+	"containersd: volume t removed" "terminal: > Ancora nessun volume."
 
 # The boot tests, in parts so that no recipe nears the shell's limit of
 # 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
@@ -2815,9 +2830,11 @@ test-containers: test-deps
 	  QEMU_NET=1 QEMU_HOSTFWD=tcp:127.0.0.1:18480-:9080 QEMU_DISK=build/test/disk-ct-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_MEM=1536M QEMU_IDLE_TIMEOUT=600 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CONTAINER_TERM_SCRIPT)" \
 	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) $(CONTAINER_TERM_LINES) || exit 1; \
+	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/volumes/t.tar >/dev/null 2>&1 \
+	    || { echo "FAIL: the removed volume was left behind"; exit 1; }; \
 	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/host/disk.img >/dev/null 2>&1 \
 	    || { echo "FAIL: the job disk was left behind"; exit 1; }; \
-	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 6 \
+	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 8 \
 	    || { echo "FAIL: a later container host did not get its switch port back"; exit 1; }; \
 	  tools/check-container-store.sh build/test/disk-ct-$$fw.img || exit 1; \
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \

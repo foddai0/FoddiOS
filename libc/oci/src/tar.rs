@@ -2,6 +2,9 @@
 //! extended headers (POSIX.1-2001: `path`, `linkpath`, `size`, `uid`,
 //! `gid`, `mtime`) and the GNU long-name records (`L` and `K`). Numbers
 //! may be octal or GNU base-256.
+//!
+//! [`Writer`] makes archives of the same format (ustar, with a pax header
+//! for what ustar cannot hold): containers' volumes (ADR-0056).
 
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -258,4 +261,185 @@ impl<'a> Iterator for Archive<'a> {
 /// All entries, or the first error.
 pub fn entries(data: &[u8]) -> Result<Vec<Entry<'_>>, Error> {
     Archive::new(data).collect()
+}
+
+/// Makes a tar archive in memory: ustar headers, with a pax extended
+/// header before an entry whose name, link or numbers do not fit, and the
+/// two zero blocks at the end ([`Writer::finish`]).
+pub struct Writer {
+    out: Vec<u8>,
+}
+
+impl Default for Writer {
+    fn default() -> Writer {
+        Writer::new()
+    }
+}
+
+/// Puts `n` in octal into `field`, NUL-terminated; false if it does not fit.
+fn put_octal(field: &mut [u8], n: u64) -> bool {
+    let digits = field.len() - 1;
+    if digits < 22 && n >> (3 * digits) != 0 {
+        return false;
+    }
+    for (i, b) in field[..digits].iter_mut().enumerate() {
+        *b = b'0' + ((n >> (3 * (digits - 1 - i))) & 7) as u8;
+    }
+    field[digits] = 0;
+    true
+}
+
+/// One pax record, `"<len> key=value\n"`, whose length counts itself.
+fn pax_record(out: &mut Vec<u8>, key: &str, value: &[u8]) {
+    let body = key.len() + value.len() + 3;
+    let mut len = body + 1;
+    loop {
+        let digits = decimal_len(len);
+        if body + digits == len {
+            break;
+        }
+        len = body + digits;
+    }
+    out.extend_from_slice(alloc::format!("{len} {key}=").as_bytes());
+    out.extend_from_slice(value);
+    out.push(b'\n');
+}
+
+fn decimal_len(mut n: usize) -> usize {
+    let mut d = 1;
+    while n >= 10 {
+        n /= 10;
+        d += 1;
+    }
+    d
+}
+
+impl Writer {
+    pub fn new() -> Writer {
+        Writer { out: Vec::new() }
+    }
+
+    /// Bytes written so far.
+    pub fn len(&self) -> usize {
+        self.out.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.out.is_empty()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn header(
+        &mut self,
+        name: &[u8],
+        kind: u8,
+        mode: u32,
+        uid: u64,
+        gid: u64,
+        size: u64,
+        mtime: u64,
+        link: &[u8],
+    ) -> bool {
+        let mut h = [0u8; BLOCK];
+        let mut fits = name.len() <= 100 && link.len() <= 100;
+        h[..name.len().min(100)].copy_from_slice(&name[..name.len().min(100)]);
+        fits &= put_octal(&mut h[100..108], u64::from(mode & 0o7777));
+        fits &= put_octal(&mut h[108..116], uid);
+        fits &= put_octal(&mut h[116..124], gid);
+        fits &= put_octal(&mut h[124..136], size);
+        fits &= put_octal(&mut h[136..148], mtime);
+        h[156] = kind;
+        h[157..157 + link.len().min(100)].copy_from_slice(&link[..link.len().min(100)]);
+        h[257..263].copy_from_slice(b"ustar\0");
+        h[263..265].copy_from_slice(b"00");
+        h[148..156].fill(b' ');
+        let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+        put_octal(&mut h[148..155], u64::from(sum));
+        h[155] = b' ';
+        self.out.extend_from_slice(&h);
+        fits
+    }
+
+    fn pad(&mut self) {
+        let rest = self.out.len() % BLOCK;
+        if rest != 0 {
+            self.out.resize(self.out.len() + BLOCK - rest, 0);
+        }
+    }
+
+    /// Adds one entry. `path` is relative, without a leading `/`; folders
+    /// may end with `/`. `data` is a regular file's contents (empty for
+    /// other kinds); `link` a link's target.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add(
+        &mut self,
+        path: &str,
+        kind: Kind,
+        mode: u32,
+        uid: u64,
+        gid: u64,
+        mtime: u64,
+        link: &str,
+        data: &[u8],
+    ) {
+        let flag = match kind {
+            Kind::File => b'0',
+            Kind::HardLink => b'1',
+            Kind::SymLink => b'2',
+            Kind::CharDevice => b'3',
+            Kind::BlockDevice => b'4',
+            Kind::Directory => b'5',
+            Kind::Fifo => b'6',
+            Kind::Other(f) => f,
+        };
+        let size = if kind == Kind::File { data.len() as u64 } else { 0 };
+        // Try the plain header first; when something does not fit, a pax
+        // header carries every value and the ustar one keeps what fits.
+        let start = self.out.len();
+        if self.header(path.as_bytes(), flag, mode, uid, gid, size, mtime, link.as_bytes()) {
+            self.out.extend_from_slice(data);
+            return self.pad();
+        }
+        self.out.truncate(start);
+        let mut records = Vec::new();
+        pax_record(&mut records, "path", path.as_bytes());
+        if !link.is_empty() {
+            pax_record(&mut records, "linkpath", link.as_bytes());
+        }
+        for (key, n) in [("size", size), ("uid", uid), ("gid", gid), ("mtime", mtime)] {
+            pax_record(&mut records, key, alloc::format!("{n}").as_bytes());
+        }
+        let short = |n: u64| n.min(0o7777777);
+        self.header(b"././@PaxHeader", b'x', 0o644, 0, 0, records.len() as u64, short(mtime), b"");
+        self.out.extend_from_slice(&records);
+        self.pad();
+        let cut = |s: &str| {
+            let mut end = s.len().min(100);
+            while !s.is_char_boundary(end) {
+                end -= 1;
+            }
+            s.as_bytes()[..end].to_vec()
+        };
+        // The values in the ustar header are ignored by readers that know
+        // pax; they are kept in range so its checksum is valid.
+        let size_field = if size <= 0o77777777777 { size } else { 0 };
+        self.header(
+            &cut(path),
+            flag,
+            mode,
+            short(uid),
+            short(gid),
+            size_field,
+            mtime.min(0o77777777777),
+            &cut(link),
+        );
+        self.out.extend_from_slice(data);
+        self.pad();
+    }
+
+    /// The archive, with its two zero blocks.
+    pub fn finish(mut self) -> Vec<u8> {
+        self.out.resize(self.out.len() + 2 * BLOCK, 0);
+        self.out
+    }
 }

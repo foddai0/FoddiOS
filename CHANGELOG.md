@@ -8,6 +8,8 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+- Containers (V7, ADR-0056, step 5c): named volumes keep a container's folder from one run to the next (`containers run -v data:/data`, `containers volumes`, `containers rmvol`).
+
 ## [1.2.0] — 2026-12-24
 
 Everything merged into `develop` since 1.1.0. Highlights: the first built-in
