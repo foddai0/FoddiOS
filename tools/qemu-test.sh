@@ -31,8 +31,9 @@ TIMEOUT="${QEMU_TIMEOUT:-60}"
 # later (default 1; more when the guest must still write to its disk).
 [[ "$EXPECT" == "timeout" ]] && TIMEOUT="${QEMU_IDLE_TIMEOUT:-15}"
 
-# QEMU_SMP: number of processors (default 1).
-QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}" -smp "${QEMU_SMP:-1}"
+# QEMU_SMP: number of processors (default 2, so every test runs with
+# threads on several processors; ADR-0141).
+QEMU_ARGS=(-M q35 -m "${QEMU_MEM:-512M}" -cpu "${QEMU_CPU:-qemu64}" -smp "${QEMU_SMP:-2}"
     -serial "file:$LOG" -display none
     -device isa-debug-exit,iobase=0xf4,iosize=0x04)
 # QEMU_REBOOT=1 lets the machine restart (the monitor's system_reset keeps

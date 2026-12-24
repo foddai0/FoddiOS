@@ -133,14 +133,12 @@ extern "C" fn kmain() -> ! {
         sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
     ));
 
-    let scheduling = has_flag("smp");
+    let scheduling = !has_flag("nosmp");
     let (online, all) = smp::start(scheduling);
     if all > 1 && scheduling {
         log::ok(format_args!("Processors: {online} of {all} started, all of them run threads"));
     } else if all > 1 {
-        log::ok(format_args!(
-            "Processors: {online} of {all} started; the others wait, threads run on one for now"
-        ));
+        log::ok(format_args!("Processors: {online} of {all} started; the others wait (nosmp)"));
     }
 
     if has_flag("panicrecord") {

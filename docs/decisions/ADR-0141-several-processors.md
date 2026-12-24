@@ -1,6 +1,6 @@
 # ADR-0141: Several processors (SMP), in steps
 
-- Status: accepted (2026-12-24); steps 1 to 4 done, step 3 behind the `smp` flag
+- Status: accepted (2026-12-24); steps 1 to 5 done: every processor runs threads by default, `nosmp` turns it off
 
 ## Context
 FoddiOS has run on one processor since M0: the scheduler, the `syscall`
@@ -72,18 +72,28 @@ The work comes in steps, each one tested in QEMU:
    did. An NMI comes in even while the processor spins with interrupts
    off on a lock the asking one holds, so this cannot deadlock. A panic
    stops the other processors the same way.
-5. **Tests, then on by default.** The kernel self-test runs with four
-   processors that take threads; a boot with `smp` and four processors
-   reaches the desktop and runs the Windows test programs. Still to do
-   before `smp` becomes the default: a program whose threads compute in
-   parallel finishes faster with four processors than with one, the
-   whole `make test` with several processors, and CPU usage per
-   processor in the Task Manager.
+5. **Tests, then on by default (done).** The kernel self-test runs with
+   four processors that take threads. `smp::parallel_speed` runs the
+   same work on four threads, first pinned to one processor and then
+   spread, and logs the speed-up (about 3x with four under QEMU; only
+   that the work finishes is checked, since emulated timings vary).
+   `smp::vector_registers_follow_threads` checks that each thread's SSE
+   registers survive switches, timer preemption and moves between
+   processors. The whole `make test` passed with two processors and
+   scheduling on, after which it became the default: `nosmp` on the
+   kernel command line keeps the extra processors parked, and
+   `tools/qemu-test.sh` gives every test machine two processors unless
+   `QEMU_SMP` says otherwise. A self-test image with `nosmp` keeps the
+   one-processor path tested. One test assumed a slow single processor:
+   the remote desktop's lossy check measured the first picture, which
+   with two processors comes while the lock screen still opens; it now
+   measures a second picture of the desktop at rest. Still to do: CPU
+   usage per processor in the Task Manager.
 
 ## Consequences
-- Without `smp` the extra processors start and wait: nothing changes
+- With `nosmp` the extra processors start and wait: nothing changes
   for the threads.
-- With `smp`, a multi-threaded process's CPU time can grow faster than
+- With several processors, a multi-threaded process's CPU time can grow faster than
   the clock. Kernel self-tests that check the order of threads pin them
   to one processor.
 - The x2APIC limitation above.

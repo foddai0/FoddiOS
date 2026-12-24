@@ -40,6 +40,11 @@ const TESTS: &[Test] = &[
     Test { name: "efi::fault_recovery", run: tests::efi_fault_recovery },
     Test { name: "serial::log_ring", run: tests::log_ring },
     Test { name: "smp::threads_on_several_processors", run: tests::threads_on_several_processors },
+    Test { name: "smp::parallel_speed", run: tests::parallel_speed },
+    Test {
+        name: "smp::vector_registers_follow_threads",
+        run: tests::vector_registers_follow_threads,
+    },
 ];
 
 pub fn run_all() -> ! {
@@ -454,6 +459,98 @@ mod tests {
         }
         let seen = SEEN.load(Ordering::Relaxed).count_ones();
         assert!(seen >= 2, "busy threads ran on {seen} processor(s) only");
+    }
+
+    /// The same work on four threads, first all on one processor, then
+    /// spread over the processors: logs the speed-up (ADR-0141). Only
+    /// that the work finishes is checked; timings under emulation vary.
+    pub fn parallel_speed() {
+        let cpus = crate::smp::scheduling_cpus();
+        if cpus < 2 {
+            return;
+        }
+        fn run(pinned: bool) -> u64 {
+            static DONE: AtomicU64 = AtomicU64::new(0);
+            DONE.store(0, Ordering::Relaxed);
+            let work = || {
+                // A fixed amount of integer work, the same on every run.
+                let mut x = 0x9e37_79b9_7f4a_7c15u64;
+                for _ in 0..4_000_000u32 {
+                    x ^= x << 13;
+                    x ^= x >> 7;
+                    x ^= x << 17;
+                }
+                core::hint::black_box(x);
+                DONE.fetch_add(1, Ordering::Relaxed);
+            };
+            let start = crate::arch::cpu::rdtsc();
+            let ids: Vec<_> = (0..4)
+                .map(|_| {
+                    if pinned {
+                        sched::spawn_pinned("work", Priority::Normal, 0, work)
+                    } else {
+                        sched::spawn("work", Priority::Normal, work)
+                    }
+                })
+                .collect();
+            for id in ids {
+                sched::join(id);
+            }
+            assert_eq!(DONE.load(Ordering::Relaxed), 4, "a worker did not finish");
+            (crate::arch::cpu::rdtsc() - start) / (crate::arch::cpu::tsc_hz() / 1000).max(1)
+        }
+        let one = run(true);
+        let spread = run(false);
+        crate::kprint!(
+            "(4 workers: {one} ms on one processor, {spread} ms on {cpus}, {}.{}x) ",
+            one * 10 / spread.max(1) / 10,
+            one * 10 / spread.max(1) % 10
+        );
+    }
+
+    /// Each thread's SSE registers survive switches and moves between
+    /// processors: eight threads put their own value in xmm0 and xmm15,
+    /// give up the processor many times and check the values each time.
+    pub fn vector_registers_follow_threads() {
+        static BAD: AtomicU64 = AtomicU64::new(0);
+        let ids: Vec<_> = (1..=8u64)
+            .map(|n| {
+                sched::spawn("xmm", Priority::Normal, move || {
+                    let value = n * 0x0101_0101_0101_0101;
+                    for round in 0..120 {
+                        let (a, b): (u64, u64);
+                        // SAFETY: only xmm0 and xmm15 change; the kernel
+                        // itself never uses the vector registers, so they
+                        // hold this thread's values (saved and restored
+                        // with the thread on every switch).
+                        unsafe {
+                            core::arch::asm!("movq xmm0, {}", "movq xmm15, {}", in(reg) value, in(reg) value ^ round);
+                        }
+                        if round % 3 == 0 {
+                            sched::yield_now();
+                        } else {
+                            // Long enough for the timer to switch threads.
+                            let end = crate::arch::cpu::rdtsc() + crate::arch::cpu::tsc_hz() / 200 * (round % 7);
+                            while crate::arch::cpu::rdtsc() < end {
+                                core::hint::spin_loop();
+                            }
+                        }
+                        // SAFETY: as above; reads only.
+                        unsafe {
+                            core::arch::asm!("movq {}, xmm0", "movq {}, xmm15", out(reg) a, out(reg) b);
+                        }
+                        if a != value || b != value ^ round {
+                            BAD.fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for id in ids {
+            sched::join(id);
+        }
+        let bad = BAD.load(Ordering::Relaxed);
+        assert_eq!(bad, 0, "vector registers changed under {bad} check(s)");
     }
 
     /// Frees what exited threads left before a test counts free frames:
