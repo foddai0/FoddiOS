@@ -451,7 +451,7 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
     let index = find(dll)?;
     match name {
         ImportName::Name { name, .. } => export(index, name),
-        // Built-in DLLs export by name, and COMCTL32 and WS2_32 also by
+        // Built-in DLLs export by name, and COMCTL32, WS2_32 and OLEAUT32 also by
         // the ordinals programs import some of their functions with.
         ImportName::Ordinal(n) if DLLS[index].name == "comctl32.dll" => {
             export(index, comctl32::by_ordinal(n)?)
@@ -460,6 +460,9 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
         // specification, and programs import by them.
         ImportName::Ordinal(n) if DLLS[index].name == "ws2_32.dll" => {
             export(index, winsock::by_ordinal(n)?)
+        }
+        ImportName::Ordinal(n) if DLLS[index].name == "oleaut32.dll" => {
+            export(index, oleaut32::by_ordinal(n)?)
         }
         ImportName::Ordinal(_) => None,
     }

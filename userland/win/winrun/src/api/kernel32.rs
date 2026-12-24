@@ -446,7 +446,9 @@ pub(super) extern "win64" fn GetProcAddress(module: u64, name: *const u8) -> u64
     let found = if let Some(i) = super::module_index(module) {
         match wanted {
             ImportName::Name { name, .. } => super::export(i, name),
-            ImportName::Ordinal(_) => None,
+            ImportName::Ordinal(n) => {
+                super::resolve(super::DLLS[i].name.as_bytes(), ImportName::Ordinal(n))
+            }
         }
     } else if module == 0 || module == process::get().image_base {
         crate::loader::own_export(wanted)

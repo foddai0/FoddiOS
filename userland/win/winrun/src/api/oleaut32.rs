@@ -1064,3 +1064,31 @@ extern "win64" fn SafeArrayRedim(sa: *mut SafeArray, new: *const (u32, i32)) -> 
     }
     S_OK
 }
+
+/// The ordinals OLEAUT32 exports these functions by (fixed since its
+/// first versions; programs built with Microsoft's tools import OLEAUT32
+/// by ordinal).
+pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
+    Some(match n {
+        2 => b"SysAllocString",
+        4 => b"SysAllocStringLen",
+        6 => b"SysFreeString",
+        7 => b"SysStringLen",
+        8 => b"VariantInit",
+        9 => b"VariantClear",
+        10 => b"VariantCopy",
+        16 => b"SafeArrayDestroy",
+        17 => b"SafeArrayGetDim",
+        19 => b"SafeArrayGetUBound",
+        20 => b"SafeArrayGetLBound",
+        23 => b"SafeArrayAccessData",
+        24 => b"SafeArrayUnaccessData",
+        25 => b"SafeArrayGetElement",
+        26 => b"SafeArrayPutElement",
+        77 => b"SafeArrayGetVartype",
+        162 => b"LoadRegTypeLib",
+        314 => b"VarBstrCmp",
+        411 => b"SafeArrayCreateVector",
+        _ => return None,
+    })
+}
