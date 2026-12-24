@@ -73,6 +73,7 @@ pub mod user32;
 pub mod user32extra;
 pub mod usp10;
 pub mod version;
+pub mod waits;
 pub mod winhttp;
 pub mod wininet;
 pub mod winmm;
@@ -214,6 +215,7 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| jobapi::lookup(name))
         .or_else(|| npipeapi::lookup(name))
         .or_else(|| k32extra::lookup(name))
+        .or_else(|| waits::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
