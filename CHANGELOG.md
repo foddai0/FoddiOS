@@ -14,6 +14,10 @@ release moves it under its version when `develop` is merged into `main`.
   `make real-apps-disk` puts them on a 3 GiB FAT32 test disk. They are never
   stored in the repository or shipped (ADR-0140).
 
+### Fixed
+- The kernel checks the range of a narrowed I/O port capability more
+  strictly, with a new self test.
+
 ## [1.2.0] — 2026-12-24
 
 Everything merged into `develop` since 1.1.0. Highlights: the first built-in

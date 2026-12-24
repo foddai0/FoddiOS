@@ -149,3 +149,18 @@ impl CapTable {
         self.slots.get_mut(handle as usize)?.take()
     }
 }
+
+/// The sub-range `[new_base, new_base + new_count)` of the I/O port range
+/// `[base, base + count)`, or `None` if it is empty or does not lie inside
+/// it. `new_base` and `new_count` come from user space, so the sum is
+/// checked and both must fit the port space before they are narrowed.
+pub fn narrow_io_ports(base: u16, count: u16, new_base: u64, new_count: u64) -> Option<(u16, u16)> {
+    if new_count == 0 || new_base < u64::from(base) {
+        return None;
+    }
+    let end = new_base.checked_add(new_count)?;
+    if end > u64::from(base) + u64::from(count) {
+        return None;
+    }
+    Some((u16::try_from(new_base).ok()?, u16::try_from(new_count).ok()?))
+}
