@@ -1,6 +1,7 @@
 //! Small additions to several DLLs that Chromium's content_shell imports
 //! (ADR-0133), from Microsoft's public documentation of each function,
-//! and three small DLLs of their own: SHLWAPI, WTSAPI32 and PROPSYS.
+//! and small DLLs of their own: SHLWAPI, WTSAPI32, PROPSYS, OLEACC and
+//! UIAutomationCore.
 //!
 //! Where FoddiOS has no counterpart, the function says so with its
 //! documented failure (COM classes that are not registered, proxy
@@ -547,5 +548,140 @@ pub mod propsys {
             core::cmp::Ordering::Equal => 0,
             core::cmp::Ordering::Greater => 1,
         }
+    }
+}
+
+/// OLEACC.dll, Active Accessibility. FoddiOS has no accessibility
+/// clients for Windows programs yet, so no standard accessible objects
+/// are made: the functions fail as documented and programs carry on
+/// without them.
+pub mod oleacc {
+    use super::*;
+
+    exports! {
+        AccessibleChildren, AccessibleObjectFromWindow, CreateStdAccessibleObject,
+        LresultFromObject, WindowFromAccessibleObject,
+    }
+
+    const E_FAIL: HRESULT = 0x8000_4005u32 as i32;
+
+    extern "win64" fn CreateStdAccessibleObject(
+        _hwnd: u64,
+        _id: i32,
+        _iid: u64,
+        out: *mut u64,
+    ) -> HRESULT {
+        if out.is_null() {
+            return E_POINTER;
+        }
+        put(out, 0);
+        E_NOTIMPL
+    }
+
+    extern "win64" fn AccessibleObjectFromWindow(
+        _hwnd: u64,
+        _id: u32,
+        _iid: u64,
+        out: *mut u64,
+    ) -> HRESULT {
+        if out.is_null() {
+            return E_POINTER;
+        }
+        put(out, 0);
+        E_FAIL
+    }
+
+    extern "win64" fn AccessibleChildren(
+        _acc: u64,
+        _start: i32,
+        _count: i32,
+        _out: u64,
+        got: *mut i32,
+    ) -> HRESULT {
+        put(got, 0);
+        E_NOTIMPL
+    }
+
+    /// No accessibility client asks, so there is nothing to hand over: a
+    /// failure HRESULT, as the documentation allows.
+    extern "win64" fn LresultFromObject(_iid: u64, _wparam: u64, _object: u64) -> i64 {
+        E_NOTIMPL as i64
+    }
+
+    extern "win64" fn WindowFromAccessibleObject(_acc: u64, out: *mut u64) -> HRESULT {
+        put(out, 0);
+        E_FAIL
+    }
+}
+
+/// UIAutomationCore.dll, the provider side of UI Automation. No client
+/// listens, so events are accepted and dropped, and windows hand out no
+/// providers.
+pub mod uiautomation {
+    use super::*;
+
+    exports! {
+        UiaDisconnectAllProviders, UiaDisconnectProvider, UiaGetReservedMixedAttributeValue,
+        UiaGetReservedNotSupportedValue, UiaHostProviderFromHwnd, UiaRaiseAutomationEvent,
+        UiaRaiseAutomationPropertyChangedEvent, UiaRaiseStructureChangedEvent,
+        UiaReturnRawElementProvider,
+    }
+
+    extern "win64" fn UiaDisconnectAllProviders() -> HRESULT {
+        S_OK
+    }
+
+    extern "win64" fn UiaDisconnectProvider(_provider: u64) -> HRESULT {
+        S_OK
+    }
+
+    extern "win64" fn UiaGetReservedMixedAttributeValue(out: *mut u64) -> HRESULT {
+        put(out, 0);
+        E_NOTIMPL
+    }
+
+    extern "win64" fn UiaGetReservedNotSupportedValue(out: *mut u64) -> HRESULT {
+        put(out, 0);
+        E_NOTIMPL
+    }
+
+    extern "win64" fn UiaHostProviderFromHwnd(hwnd: u64, out: *mut u64) -> HRESULT {
+        if out.is_null() || hwnd == 0 {
+            return E_INVALIDARG;
+        }
+        put(out, 0);
+        E_NOTIMPL
+    }
+
+    extern "win64" fn UiaRaiseAutomationEvent(_provider: u64, _event: i32) -> HRESULT {
+        S_OK
+    }
+
+    extern "win64" fn UiaRaiseAutomationPropertyChangedEvent(
+        _provider: u64,
+        _id: i32,
+        _old: u64,
+        _new: u64,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    extern "win64" fn UiaRaiseStructureChangedEvent(
+        _provider: u64,
+        _kind: i32,
+        _id: u64,
+        _len: i32,
+    ) -> HRESULT {
+        S_OK
+    }
+
+    /// No client asked: nothing to return (0).
+    extern "win64" fn UiaReturnRawElementProvider(
+        _hwnd: u64,
+        _wparam: u64,
+        _lparam: u64,
+        _provider: u64,
+    ) -> i64 {
+        0
     }
 }

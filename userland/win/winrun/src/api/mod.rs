@@ -137,6 +137,8 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "urlmon.dll", lookup: smalldlls::urlmon },
     Dll { name: "shlwapi.dll", lookup: smalldlls::shlwapi::lookup },
     Dll { name: "wtsapi32.dll", lookup: smalldlls::wtsapi32::lookup },
+    Dll { name: "oleacc.dll", lookup: smalldlls::oleacc::lookup },
+    Dll { name: "uiautomationcore.dll", lookup: smalldlls::uiautomation::lookup },
     Dll { name: "propsys.dll", lookup: smalldlls::propsys::lookup },
     Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
     Dll { name: "bcryptprimitives.dll", lookup: bcrypt::primitives::lookup },
