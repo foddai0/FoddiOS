@@ -329,7 +329,8 @@ comes under NVIDIA's own licence and export terms.
 
 FoddiOS is an independent project. It is not affiliated with, endorsed or
 sponsored by Anthropic, PBC, Microsoft Corporation, Google LLC, Spotify AB,
-NVIDIA Corporation, OpenAI or Moonshot AI (the AI services Settings can add as agents). Claude
+NVIDIA Corporation, OpenAI or Moonshot AI (the last two are AI services
+Settings can add as agents). Claude
 and Anthropic are trademarks of Anthropic, PBC. Windows,
 BitLocker, Direct3D, Direct2D, DirectWrite, Microsoft Edge and Visual Studio
 are trademarks of the Microsoft group of companies. Google Chrome is a
