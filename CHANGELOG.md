@@ -26,6 +26,10 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
+- `docs/REQUIREMENTS.md` says what a computer needs to run FoddiOS: a 64-bit
+  x86 processor, 256 MiB of memory, 1 GiB of disk to install, BIOS or UEFI
+  with Secure Boot off, and no TPM. `make test-lowmem`, the last step of
+  `make test`, starts the release image with 256 MiB and opens Files (WF10).
 - Thread dump for hangs: on an NMI (QEMU's monitor command `nmi`) the kernel
   prints every thread with what it waits for (a call names the endpoint and
   the server thread that has it) and where it is in its program. The boot

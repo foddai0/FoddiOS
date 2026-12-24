@@ -87,6 +87,8 @@ enable the USB 3.0 (xHCI) controller in the machine's USB settings.
 
 ## Trying FoddiOS on a real computer
 
+What the computer needs (memory, disk, firmware) is in [REQUIREMENTS.md](REQUIREMENTS.md).
+
 Write `foddios.iso` to a USB stick as a raw image (Rufus in "DD image" mode on Windows, or
 `dd if=foddios.iso of=/dev/sdX bs=4M` on Linux) and boot from it, in BIOS or UEFI mode. The boot
 menu has two entries:

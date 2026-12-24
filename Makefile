@@ -50,7 +50,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers fuzz-frd
+.PHONY: test-lowmem test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers fuzz-frd
 
 all: iso
 
@@ -1153,6 +1153,7 @@ test: test-deps
 	@$(MAKE) --no-print-directory test-containers
 	@$(MAKE) --no-print-directory test-vmx
 	@$(MAKE) --no-print-directory test-backup-cloud
+	@$(MAKE) --no-print-directory test-lowmem
 	@echo "==> all boot tests passed"
 
 test-deps: iso test-isos $(WIN_APPS) $(DISK) $(USB_DISK) $(NTFS_DISK) $(NTFS_STICK) $(LINUX_DISK) $(TEST_KEYS) $(FRD_HEADLESS) $(LLM_FIXTURES) $(SPEECH_FIXTURES) $(CT_HOST)
@@ -3390,6 +3391,21 @@ test-release: release-iso $(DISK)
 	  ! grep -E "init: started (fs-check|disk-check|sys-check|winrun|net-check) " $$log || { echo "FAIL: a boot check ran in the release image"; exit 1; }; \
 	  ! mdir -i build/disk-release-$$fw.img ::/WinTest >/dev/null 2>&1 || { echo "FAIL: the release image wrote test files"; exit 1; }; \
 	  echo "release image ($$fw): ok"; \
+	done
+
+# The published minimum memory (docs/REQUIREMENTS.md, WF10): the release
+# image, started live, reaches the desktop and opens Files with LOWMEM_MEM,
+# in BIOS and in UEFI. It builds the release image over the test one, so
+# `make test` runs it last.
+LOWMEM_MEM := 256M
+test-lowmem: RELEASE = 1
+test-lowmem: release-iso
+	@for fw in $(or $(TEST_FW),bios uefi); do \
+	  QEMU_MEM=$(LOWMEM_MEM) QEMU_IDLE_TIMEOUT=240 \
+	  QEMU_KEYS="setup:name setup:live until:shell:_desktop_ready app:files until:files:_ready" \
+	    tools/qemu-test.sh $(RELEASE_ISO) $$fw timeout "init: starting system services (release image)" \
+	      "shell: desktop ready" "files: ready" || exit 1; \
+	  echo "low memory ($(LOWMEM_MEM), $$fw): ok"; \
 	done
 
 # Other AI programs (ADR-0101). A test program with a key of its own finds
