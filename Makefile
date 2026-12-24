@@ -1279,6 +1279,7 @@ test-boot-desktop: test-deps
 	  $(call classic-bar,build/disk-$$fw.img); \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
+	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/fs-check-speed; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \

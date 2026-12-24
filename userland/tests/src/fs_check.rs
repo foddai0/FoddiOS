@@ -130,12 +130,23 @@ fn main() -> i32 {
         Ok((total, free)) => println!("fs-check: space ok, {total} bytes, {free} free"),
         Err((step, e)) => println!("fs-check: space check '{step}' failed: error {e}"),
     }
-    match speed_check(&mut disk) {
+    // The speed check fills the disk's top folder for several seconds;
+    // only the desktop test asks for it, so the other tests' clicks on
+    // the Files navigation pane find the folders where they expect them.
+    let speed_asked = match disk.open(SPEED_FLAG) {
+        Ok(f) => {
+            disk.close(f);
+            true
+        }
+        Err(_) => false,
+    };
+    match if speed_asked { speed_check(&mut disk) } else { Ok(None) } {
         Ok(Some((write, read, create))) => println!(
             "fs-check: speed ok, {SPEED_MIB} MiB written in {write} ms, read in {read} ms, \
              {SPEED_FILES} files created and removed in {create} ms"
         ),
-        Ok(None) => println!("fs-check: speed check skipped, not enough free space"),
+        Ok(None) if speed_asked => println!("fs-check: speed check skipped, not enough free space"),
+        Ok(None) => {}
         Err((step, e)) => println!("fs-check: speed check '{step}' failed: error {e}"),
     }
     println!("fs-check: done");
@@ -264,6 +275,8 @@ fn space_check(disk: &mut Mount) -> Result<(u64, u64), (&'static str, i64)> {
     Ok((total, free))
 }
 
+/// A file that asks for the speed check (only the desktop test writes it).
+const SPEED_FLAG: &str = "FoddiOS/fs-check-speed";
 /// Size of the speed check's file, in MiB.
 const SPEED_MIB: u64 = 16;
 /// Files the speed check creates in one folder.

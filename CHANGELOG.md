@@ -439,7 +439,8 @@ release moves it under its version when `develop` is merged into `main`.
   longer slows down as it grows), and a new long name's short alias is
   chosen in one pass over the folder instead of one pass for each `~N`
   already taken. `fs-check` times a 16 MiB write and 200 files with the
-  same long start in one folder, and `make test` checks that it finishes.
+  same long start in one folder in the desktop test, and `make test`
+  checks that it finishes.
 - What goes to Claude also loses file names with an apostrophe before a
   space, such as `'Downloads/Mario' notes.pdf'`: the filter used to see the
   name end at that apostrophe and kept the rest (LEG16, ADR-0042).
