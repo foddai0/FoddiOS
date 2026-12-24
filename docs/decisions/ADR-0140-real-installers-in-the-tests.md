@@ -35,10 +35,21 @@ MB when they install.
   checked before the new sum is pinned. The first entries start
   `unpinned`, because this environment cannot reach the makers' servers.
   They are pinned on the first run on the build PC.
+- **What the tests may do with these programs**: install and run them
+  unmodified and observe their behaviour (the API calls they make, the
+  files and registry keys they touch) to make winrun compatible. The tests
+  never patch, crack or disassemble the makers' files, never get around
+  DRM, licence checks or ads, and never sign in with a real account in an
+  automated test. Any need beyond black-box observation goes to the legal
+  reviewer first.
 - **Not part of `make test`**: the tests that need these files need the
   makers' servers, which the cloud gate cannot reach, and their terms can
   change. They run in a target of their own, on machines that can reach
-  the servers.
+  the servers. The fetch runs only when the pinned file is missing or a
+  new release is pinned (the script skips a file it already has). The
+  boot tests run the installers with no network, or with network only for
+  a single manual run. They are never run in a loop against the makers'
+  servers.
 - **First two programs**: Google Chrome (the standalone offline installer
   for Windows x64) and Spotify (`SpotifySetup.exe`). Each new program gets
   a legal review of its download and use terms before it is added.

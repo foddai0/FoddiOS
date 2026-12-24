@@ -55,6 +55,8 @@ running OpenSSL; no OpenSSL code is used.
 | Google Chrome for Windows x64, standalone offline installer (`ChromeStandaloneSetup64.exe`), from dl.google.com | The tests of real installers (ADR-0140): `tools/fetch-winapp.sh` downloads it on the build machine and checks its pinned SHA-256; `make real-apps-disk` copies it onto a test disk only. Never redistributed. | Google Chrome Terms of Service and Additional Terms |
 | Spotify for Windows (`SpotifySetup.exe`), from download.scdn.co | The same, the same way | Spotify Terms of Use |
 
+Google Chrome is a trademark of Google LLC and Spotify is a trademark of Spotify AB. FoddiOS is not affiliated with or endorsed by either; their programs are used only as test inputs.
+
 ### Test tools built from source at build time (not stored in the repository or the images)
 
 | Component | Used for | License |
