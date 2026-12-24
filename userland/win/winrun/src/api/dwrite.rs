@@ -350,7 +350,7 @@ static FACTORY_VTABLE: VTable<24> = VTable([
     missing!("IDWriteFactory::CreateEllipsisTrimmingSign"),
     missing!("IDWriteFactory::CreateTextAnalyzer"),
     missing!("IDWriteFactory::CreateNumberSubstitution"),
-    missing!("IDWriteFactory::CreateGlyphRunAnalysis"),
+    super::dwglyphs::f_glyph_run_analysis as *const (),
 ]);
 
 /// The system collection: one object for the process, kept alive by a
