@@ -11,7 +11,9 @@
 //! - duplicate sections and files into it (`DuplicateHandle`,
 //!   `NtDuplicateObject`);
 //! - map and unmap views of sections in it (`NtMapViewOfSection`,
-//!   `MapViewOfFile2`).
+//!   `MapViewOfFile2`);
+//! - give its main thread a token to impersonate (`SetThreadToken`, as
+//!   Chromium's sandbox does before the child runs).
 //!
 //! A child made without `CREATE_SUSPENDED` is let go at once, after its
 //! inherited handles; one made with it waits until `ResumeThread`.
@@ -42,6 +44,7 @@ const OP_MAP: u64 = 3;
 const OP_UNMAP: u64 = 4;
 const OP_RESUME: u64 = 5;
 const OP_LIMITS: u64 = 6;
+const OP_THREAD_TOKEN: u64 = 7;
 
 /// Reply labels.
 const OK: u64 = 0;
@@ -159,16 +162,7 @@ pub fn give(pid: u32, object: &Object, want: Option<u64>) -> Result<u64, u32> {
         Object::File(f) => {
             // The child opens the file itself: the path goes in a page.
             let path = f.path.as_bytes();
-            let size = crate::layout::page_up(path.len().max(1) as u64);
-            let mem = ipc::mem_create(size).map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)?;
-            let at = crate::layout::LAUNCH_BUFFER;
-            if ipc::mem_map(mem, at).is_err() {
-                let _ = ipc::cap_close(mem);
-                return Err(crate::api::error::NOT_ENOUGH_MEMORY);
-            }
-            // SAFETY: the page was just mapped there, `size` bytes.
-            unsafe { core::ptr::copy_nonoverlapping(path.as_ptr(), at as *mut u8, path.len()) };
-            let _ = ipc::mem_unmap(at);
+            let mem = text_page(path)?;
             let mut msg = Message::new(OP_FILE);
             msg.data[0] = path.len() as u64;
             msg.data[1] = f.can_read as u64 | (f.can_write as u64) << 1;
@@ -179,6 +173,50 @@ pub fn give(pid: u32, object: &Object, want: Option<u64>) -> Result<u64, u32> {
         }
         _ => Err(crate::api::error::NOT_SUPPORTED),
     }
+}
+
+/// A page (or more) holding `text`, to send.
+fn text_page(text: &[u8]) -> Result<Handle, u32> {
+    let size = crate::layout::page_up(text.len().max(1) as u64);
+    let mem = ipc::mem_create(size).map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)?;
+    let at = crate::layout::LAUNCH_BUFFER;
+    if ipc::mem_map(mem, at).is_err() {
+        let _ = ipc::cap_close(mem);
+        return Err(crate::api::error::NOT_ENOUGH_MEMORY);
+    }
+    // SAFETY: the page was just mapped there, `size` bytes.
+    unsafe { core::ptr::copy_nonoverlapping(text.as_ptr(), at as *mut u8, text.len()) };
+    let _ = ipc::mem_unmap(at);
+    Ok(mem)
+}
+
+/// The text of a page sent by `text_page`, `len` bytes of it.
+fn read_page(mem: Handle, len: usize) -> String {
+    let at = crate::layout::LAUNCH_BUFFER;
+    let text = if len <= 32 * 1024 && ipc::mem_map(mem, at).is_ok() {
+        // SAFETY: the parent's page holds `len` bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(at as *const u8, len) };
+        let p = String::from_utf8_lossy(bytes).into_owned();
+        let _ = ipc::mem_unmap(at);
+        p
+    } else {
+        String::new()
+    };
+    let _ = ipc::cap_close(mem);
+    text
+}
+
+/// Has the child's main thread impersonate `token` (encoded as in the
+/// launch block), or stop impersonating with `None`.
+pub fn thread_token(pid: u32, token: Option<&crate::security::Token>) -> Result<(), u32> {
+    let mut msg = Message::new(OP_THREAD_TOKEN);
+    if let Some(t) = token {
+        let text = t.encode();
+        msg.cap = text_page(text.as_bytes())? as u64;
+        msg.data[0] = text.len() as u64;
+        msg.data[1] = 1;
+    }
+    request(pid, msg).map(|_| ())
 }
 
 /// Maps a view of `m` in the child: returns its address there.
@@ -255,6 +293,7 @@ pub fn pass_inherited(pid: u32, list: Option<&[u64]>) {
 
 /// Waits at the gate, answering the parent, until it says to run.
 pub fn gate() {
+    MAIN_THREAD.store(crate::threads::current_id() as u64, Ordering::Relaxed);
     let Some(ep) = cap() else { return };
     let mut requests = 0;
     loop {
@@ -284,6 +323,9 @@ pub fn gate() {
         println!("winrun: set up by the parent ({requests} request(s))");
     }
 }
+
+/// The id of the main thread, which `gate` runs on.
+static MAIN_THREAD: AtomicU64 = AtomicU64::new(0);
 
 /// The endpoint, kept after the gate for the service thread (plus one).
 static KEPT: AtomicU64 = AtomicU64::new(0);
@@ -362,18 +404,7 @@ fn serve(msg: &Message) -> Result<u64, u32> {
         }
         OP_FILE => {
             let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
-            let len = msg.data[0] as usize;
-            let at = crate::layout::LAUNCH_BUFFER;
-            let path = if len <= 32 * 1024 && ipc::mem_map(mem, at).is_ok() {
-                // SAFETY: the parent's page holds `len` bytes of the path.
-                let bytes = unsafe { core::slice::from_raw_parts(at as *const u8, len) };
-                let p = String::from_utf8_lossy(bytes).into_owned();
-                let _ = ipc::mem_unmap(at);
-                p
-            } else {
-                String::new()
-            };
-            let _ = ipc::cap_close(mem);
+            let path = read_page(mem, msg.data[0] as usize);
             let (read, write) = (msg.data[1] & 1 != 0, msg.data[1] & 2 != 0);
             let (h, _) = files::open(&path, read, write, files::OPEN_EXISTING)?;
             if let Some(f) = files::file(h) {
@@ -406,6 +437,19 @@ fn serve(msg: &Message) -> Result<u64, u32> {
         }
         OP_LIMITS => {
             crate::jobs::set_own(msg.data[0] as u32, msg.data[1], msg.data[2] as u32);
+            Ok(0)
+        }
+        OP_THREAD_TOKEN => {
+            let main = MAIN_THREAD.load(Ordering::Relaxed) as u32;
+            if msg.data[1] == 0 {
+                crate::security::set_thread_token(main, None);
+                return Ok(0);
+            }
+            let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
+            let text = read_page(mem, msg.data[0] as usize);
+            let t = crate::security::Token::decode(&text)
+                .ok_or(crate::api::error::INVALID_PARAMETER)?;
+            crate::security::set_thread_token(main, Some(crate::security::impersonation(t)));
             Ok(0)
         }
         OP_RESUME => Ok(0),

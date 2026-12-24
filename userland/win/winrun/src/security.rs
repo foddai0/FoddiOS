@@ -340,6 +340,12 @@ pub fn thread_token(id: u32) -> Option<Arc<Waitable>> {
 }
 
 /// Thread `id` impersonates `token` (`None`: reverts to the process's).
+/// The object for a thread impersonating a copy of `t`.
+pub fn impersonation(t: Token) -> Arc<Waitable> {
+    let imp = Token { primary: false, level: t.level.max(2), ..t };
+    Arc::new(Waitable::new(Kind::Token(alloc::boxed::Box::new(imp))))
+}
+
 pub fn set_thread_token(id: u32, token: Option<Arc<Waitable>>) {
     let s = state();
     s.threads.retain(|(t, _)| *t != id);
