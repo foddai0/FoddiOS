@@ -115,6 +115,11 @@ fn read_cr2() -> u64 {
 /// Common Rust entry point for every interrupt, called from `isr_common`.
 pub extern "C" fn dispatch(frame: &mut InterruptFrame) {
     if frame.vector == NMI {
+        // Another processor's TLB flush request, or a panic stopping all
+        // processors (ADR-0141).
+        if crate::smp::on_nmi() {
+            return;
+        }
         // A request for the thread dump (QEMU's monitor command `nmi`).
         // On its own stack (IST) and possibly inside a critical section:
         // only a flag is set, and the interrupted code resumes as it was.
@@ -169,11 +174,20 @@ fn handle(frame: &mut InterruptFrame) {
             panic!("CPU exception: {} (vector {v})\n{frame}", EXCEPTION_NAMES[v as usize])
         }
         APIC_TIMER => {
-            let now = TICKS.fetch_add(1, Ordering::Relaxed) + 1;
+            // Every processor's timer drives its own time slices; only the
+            // bootstrap processor's counts the time.
+            let bsp = super::percpu::this().index == 0;
+            let now = if bsp {
+                TICKS.fetch_add(1, Ordering::Relaxed) + 1
+            } else {
+                TICKS.load(Ordering::Relaxed)
+            };
             crate::random::add_interrupt(frame.vector);
             super::apic::end_of_interrupt();
-            crate::timer::tick(now);
-            crate::sched::tick(now);
+            if bsp {
+                crate::timer::tick(now);
+            }
+            crate::sched::tick(now, bsp);
             // May switch to another thread; this one resumes here later and
             // returns from the interrupt normally.
             crate::sched::preempt_if_needed();

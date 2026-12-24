@@ -26,10 +26,12 @@ release moves it under its version when `develop` is merged into `main`.
   what else it reads. The activity log says where each action came from.
 
 ### Added
-- The kernel starts the other processors of the machine (ADR-0141, step
-  1): each gets its own descriptor tables and interrupt stacks and waits;
-  threads still run on one processor. The self-test runs with four
-  processors and the R710 test machine with sixteen.
+- The kernel starts the other processors of the machine (ADR-0141): each
+  gets its own descriptor tables, interrupt stacks and data block. With
+  `smp` on the kernel command line they also run threads, with TLB
+  flushes between processors over NMI; without it they wait, as one
+  processor did everything before. The self-test runs with four
+  processors both ways, and the R710 test machine starts sixteen.
 - `tools/fetch-winapp.sh` downloads the official installers of real Windows
   programs (Chrome, Spotify) at test time and checks their pinned SHA-256;
   `make real-apps-disk` puts them on a 3 GiB FAT32 test disk. They are never

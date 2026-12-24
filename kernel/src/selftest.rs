@@ -332,6 +332,7 @@ mod tests {
     /// User requests stop before memory runs out: the last frames stay
     /// with the kernel.
     pub fn user_memory_reserve() {
+        settle_frames();
         use crate::mm::memobj::MemoryObject;
         assert!(frame::user_may_take(1));
         assert!(!frame::user_may_take(frame::free_count()), "no reserve kept");
@@ -420,7 +421,16 @@ mod tests {
         }
     }
 
+    /// Frees what exited threads left before a test counts free frames:
+    /// with several processors, their idle threads would free it during
+    /// the test otherwise (ADR-0141).
+    fn settle_frames() {
+        sched::sleep_ms(20);
+        sched::reap_now();
+    }
+
     pub fn frame_alloc_free() {
+        settle_frames();
         let before = frame::free_count();
         let mut frames = Vec::new();
         for _ in 0..256 {

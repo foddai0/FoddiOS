@@ -69,11 +69,15 @@ pub fn is_guard_page(addr: u64) -> bool {
 
 impl Drop for KernelStack {
     fn drop(&mut self) {
-        for i in 0..STACK_SIZE / PAGE_SIZE {
-            if let Some(phys) = paging::unmap(self.bottom() + i * PAGE_SIZE) {
-                // SAFETY: the page was just unmapped and belonged to this stack.
-                unsafe { frame::free(phys) };
-            }
+        let mut frames = [0u64; (STACK_SIZE / PAGE_SIZE) as usize];
+        for (i, f) in frames.iter_mut().enumerate() {
+            *f = paging::unmap(self.bottom() + i as u64 * PAGE_SIZE).unwrap_or(0);
+        }
+        // No processor may still reach the pages before they are reused.
+        crate::smp::flush_others();
+        for phys in frames.into_iter().filter(|&p| p != 0) {
+            // SAFETY: the page was unmapped everywhere and belonged to this stack.
+            unsafe { frame::free(phys) };
         }
         SLOTS.lock().free.push(self.slot);
     }

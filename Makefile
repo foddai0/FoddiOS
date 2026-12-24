@@ -479,6 +479,7 @@ iso: kernel initrd limine
 
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest-smp.iso "selftest smp"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
@@ -2300,6 +2301,8 @@ test-boot-vms: test-deps
 	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
 	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  grep -q "Processors: 4 of 4 started" build/test/selftest-$$fw.log || { echo "FAIL: the other processors did not start"; exit 1; }; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-smp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-smp-$$fw.log || { echo "FAIL: the other processors run no threads"; exit 1; }; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \

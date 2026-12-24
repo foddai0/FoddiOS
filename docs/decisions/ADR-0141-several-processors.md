@@ -1,6 +1,6 @@
 # ADR-0141: Several processors (SMP), in steps
 
-- Status: accepted (2026-12-24), step 1 done, step 2 started
+- Status: accepted (2026-12-24); steps 1 to 4 done, step 3 behind the `smp` flag
 
 ## Context
 FoddiOS has run on one processor since M0: the scheduler, the `syscall`
@@ -37,29 +37,50 @@ The work comes in steps, each one tested in QEMU:
    APIC with the timer off, then halts with interrupts off. The log says
    `Processors: N of M started`. The kernel self-test runs with four
    processors, the R710 machine with sixteen.
-2. **Per-CPU data (started).** Each CPU has a block that its
+2. **Per-CPU data (done).** Each CPU has a block that its
    `IA32_KERNEL_GS_BASE` points at (`arch::percpu`). The user's GS base
    stays loaded in kernel mode, as before (Windows programs keep their
    TEB there): the `syscall` stubs `swapgs` only for the four
    instructions that save the user stack pointer and load the kernel
    one, with interrupts off, and Rust code reads the MSR. Done: the
    `syscall` scratch slot, the kernel stack top and the TSS's ring-0
-   stack are per CPU, and VT-x takes the host TSS from the block. Still
-   to move in step 3: the scheduler's current thread and the FPU owner.
-3. **Scheduling on every processor.** Each AP gets an idle thread and
-   its Local APIC timer; the run queue keeps one lock at first; a thread
-   woken for an idle processor gets an IPI. The FPU state is saved on
-   every switch away (no lazy ownership across CPUs).
-4. **TLB shootdown.** Unmapping or protecting memory of an address space
-   that runs on another processor sends it an IPI to invalidate, and
-   waits for it.
-5. **Tests.** A program whose threads compute in parallel finishes
-   faster with four processors than with one, and the thread and IPC
-   tests pass with four processors.
+   stack are per CPU, and VT-x takes the host TSS from the block.
+3. **Scheduling on every processor (done, behind the `smp` flag).**
+   With `smp` on the kernel command line, each AP turns its boot context
+   into its own idle thread, starts its Local APIC timer at the BSP's
+   rate and takes threads. One lock still protects the whole scheduler;
+   each processor has its own running thread, time slice and reschedule
+   flag. A thread is `on_cpu` from the moment a processor picks it until
+   the switch away from it has saved its registers (`finish_switch`, run
+   by the thread switched to), and no other processor picks it, nor is
+   an exited thread's stack freed, before that. A wake-up that finds its
+   thread still running (it listed itself as a waiter and has not
+   blocked yet) is kept and makes the block return at once; futex waits
+   read the word and list the waiter under the waiters' lock. Only the
+   BSP counts ticks, runs the timers and wakes sleepers. Threads that run
+   virtual machines stay on the BSP, where VT-x and AMD-V are set up.
+   The idle and kernel times are averaged over the processors. The FPU
+   state is saved and restored at every switch, as before.
+4. **TLB shootdown (done).** After unmapping or narrowing mappings
+   (`mem_unmap`, `mem_protect`, unmapping a memory object, freeing a
+   kernel stack), `smp::flush_others` asks every other processor with an
+   NMI to reload CR3 (the kernel maps nothing global) and waits until all
+   did. An NMI comes in even while the processor spins with interrupts
+   off on a lock the asking one holds, so this cannot deadlock. A panic
+   stops the other processors the same way.
+5. **Tests, then on by default.** The kernel self-test runs with four
+   processors that take threads; a boot with `smp` and four processors
+   reaches the desktop and runs the Windows test programs. Still to do
+   before `smp` becomes the default: a program whose threads compute in
+   parallel finishes faster with four processors than with one, the
+   whole `make test` with several processors, a reschedule IPI so an
+   idle processor does not wait for its next tick, and CPU usage per
+   processor in the Task Manager.
 
 ## Consequences
-- Until step 3 the extra processors do nothing; the log and the Task
-  Manager still say one in use.
+- Without `smp` the extra processors start and wait: nothing changes
+  for the threads.
+- With `smp`, a woken thread may wait up to one tick (10 ms) for an idle
+  processor until the reschedule IPI exists; a multi-threaded process's
+  CPU time can grow faster than the clock.
 - The x2APIC limitation above.
-- Every global that assumes one CPU must be found in step 2; the
-  `SAFETY:` comments that say "single CPU" mark most of them.

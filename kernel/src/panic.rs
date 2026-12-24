@@ -15,9 +15,12 @@ fn panic(info: &PanicInfo) -> ! {
         crate::arch::halt_forever();
     }
 
-    // The panicking code may hold the output locks; it will never run again,
-    // so it is safe to break them.
-    // SAFETY: no other code runs after this point (single CPU for now).
+    // The other processors stop (ADR-0141). The panicking code may hold
+    // the output locks; it will never run again, so it is safe to break
+    // them.
+    crate::smp::stop_others();
+    // SAFETY: no other code runs after this point: the other processors
+    // halt in their NMI handler.
     unsafe {
         SERIAL.force_unlock();
         CONSOLE.force_unlock();

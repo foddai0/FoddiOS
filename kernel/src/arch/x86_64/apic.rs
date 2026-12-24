@@ -244,7 +244,42 @@ pub fn init(hz: u32, no_pit: bool, force_x2apic: bool) -> u64 {
     let timer_hz = elapsed as u64 * 100;
 
     // Periodic mode (bit 17), unmasked.
+    let count = (timer_hz / hz as u64).max(1) as u32;
+    TIMER_COUNT.store(count, Ordering::Relaxed);
     write(REG_LVT_TIMER, (1 << 17) | TIMER_VECTOR as u32);
-    write(REG_TIMER_INITIAL, (timer_hz / hz as u64).max(1) as u32);
+    write(REG_TIMER_INITIAL, count);
     timer_hz * 16
+}
+
+const REG_ICR_LOW: u64 = 0x300;
+const REG_ICR_HIGH: u64 = 0x310;
+/// The x2APIC's 64-bit interrupt command register.
+const X2APIC_ICR: u32 = 0x830;
+
+/// Sends a non-maskable interrupt to the processor whose Local APIC id is
+/// `lapic_id` (an NMI reaches it even with interrupts off, ADR-0141).
+pub fn send_nmi(lapic_id: u32) {
+    // Delivery mode NMI (100b), level assert, no shorthand.
+    let low = 0b100 << 8 | 1 << 14;
+    if x2apic() {
+        write_msr(X2APIC_ICR, (lapic_id as u64) << 32 | low);
+        return;
+    }
+    write(REG_ICR_HIGH, lapic_id << 24);
+    write(REG_ICR_LOW, low as u32);
+    // Delivery status (bit 12) clears once the APIC sent it.
+    while read(REG_ICR_LOW) & (1 << 12) != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// The bootstrap processor's timer count per tick, for the others.
+static TIMER_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Starts this application processor's timer at the bootstrap processor's
+/// rate (the processors of a machine share the bus clock).
+pub fn start_ap_timer() {
+    write(REG_TIMER_DIVIDE, 0b0011);
+    write(REG_LVT_TIMER, (1 << 17) | TIMER_VECTOR as u32);
+    write(REG_TIMER_INITIAL, TIMER_COUNT.load(Ordering::Relaxed));
 }
