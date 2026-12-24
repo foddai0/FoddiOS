@@ -2,8 +2,9 @@
 //!
 //! The `syscall` instruction does not switch stacks, so the entry stub swaps
 //! to the current thread's kernel stack, whose top the scheduler keeps in
-//! [`set_kernel_stack`]. Single CPU for now: the two scratch slots below
-//! become per-CPU data (via GS) when SMP arrives.
+//! [`set_kernel_stack`]. Both the slot for the user stack pointer and that
+//! top are in this CPU's [`super::percpu::PerCpu`] block, reached with
+//! `swapgs` for the first instructions only (ADR-0141).
 
 use super::gdt::{KERNEL_CODE, USER_CODE, USER_DATA};
 use core::arch::{asm, global_asm};
@@ -15,13 +16,6 @@ const IA32_CSTAR: u32 = 0xc000_0083;
 const IA32_FMASK: u32 = 0xc000_0084;
 const IA32_FS_BASE: u32 = 0xc000_0100;
 const IA32_GS_BASE: u32 = 0xc000_0101;
-
-/// Kernel stack top of the running thread (loaded on syscall entry).
-#[unsafe(no_mangle)]
-static mut SYSCALL_KERNEL_RSP: u64 = 0;
-/// Scratch slot for the user stack pointer during entry.
-#[unsafe(no_mangle)]
-static mut SYSCALL_USER_RSP: u64 = 0;
 
 /// Registers saved by `syscall_entry`, in stack order.
 #[repr(C)]
@@ -47,10 +41,14 @@ pub struct SyscallFrame {
 global_asm!(
     ".global syscall_entry",
     "syscall_entry:",
-    // Interrupts are off here (FMASK clears IF).
-    "mov [rip + SYSCALL_USER_RSP], rsp",
-    "mov rsp, [rip + SYSCALL_KERNEL_RSP]",
-    "push qword ptr [rip + SYSCALL_USER_RSP]",
+    // Interrupts are off here (FMASK clears IF), so nothing runs while
+    // GS holds this CPU's block; the second `swapgs` gives the user's GS
+    // back before anything else.
+    "swapgs",
+    "mov gs:[{user_rsp}], rsp",
+    "mov rsp, gs:[{kernel_rsp}]",
+    "push qword ptr gs:[{user_rsp}]",
+    "swapgs",
     "push rcx", // User RIP.
     "push r11", // User RFLAGS.
     "push rbp",
@@ -90,6 +88,8 @@ global_asm!(
     "pop rsp",
     "sysretq",
     dispatch = sym crate::syscall::dispatch,
+    user_rsp = const super::percpu::USER_RSP,
+    kernel_rsp = const super::percpu::KERNEL_RSP,
 );
 
 // `syscall` from 32-bit code (AMD processors only; Intel's raise #UD,
@@ -99,13 +99,17 @@ global_asm!(
 global_asm!(
     ".global syscall32_entry",
     "syscall32_entry:",
-    "mov [rip + SYSCALL_USER_RSP], rsp",
-    "mov rsp, [rip + SYSCALL_KERNEL_RSP]",
+    "swapgs",
+    "mov gs:[{user_rsp}], rsp",
+    "mov rsp, gs:[{kernel_rsp}]",
+    "swapgs",
     "and rsp, -16",
     "cld",
     "call {kill}",
     "ud2",
     kill = sym crate::syscall::compat_syscall,
+    user_rsp = const super::percpu::USER_RSP,
+    kernel_rsp = const super::percpu::KERNEL_RSP,
 );
 
 unsafe extern "C" {
@@ -113,7 +117,7 @@ unsafe extern "C" {
     fn syscall32_entry();
 }
 
-fn write_msr(msr: u32, value: u64) {
+pub(super) fn write_msr(msr: u32, value: u64) {
     // SAFETY: only called with architectural MSRs that exist on x86_64.
     unsafe {
         asm!("wrmsr", in("ecx") msr, in("eax") value as u32, in("edx") (value >> 32) as u32,
@@ -121,7 +125,7 @@ fn write_msr(msr: u32, value: u64) {
     };
 }
 
-fn read_msr(msr: u32) -> u64 {
+pub(super) fn read_msr(msr: u32) -> u64 {
     let (lo, hi): (u32, u32);
     // SAFETY: only called with architectural MSRs that exist on x86_64.
     unsafe { asm!("rdmsr", in("ecx") msr, out("eax") lo, out("edx") hi, options(nomem, nostack)) };
@@ -146,9 +150,7 @@ pub fn init() {
 /// Records the kernel stack of the thread about to run, for both the
 /// `syscall` entry path and interrupts from ring 3 (TSS.RSP0).
 pub fn set_kernel_stack(top: u64) {
-    // SAFETY: single CPU; called by the scheduler with interrupts disabled.
-    unsafe { SYSCALL_KERNEL_RSP = top };
-    super::gdt::set_rsp0(top);
+    super::percpu::this().set_kernel_stack(top);
 }
 
 /// Loads the GS base for the thread about to run. The kernel never uses

@@ -2,8 +2,9 @@
 //!
 //! The bootloader starts every application processor (AP) and parks it.
 //! [`start`] releases them: each one loads a GDT and a TSS of its own, the
-//! shared IDT, the same SSE and protection settings as the bootstrap
-//! processor (BSP) and its Local APIC with the timer off, and then waits
+//! shared IDT, the `syscall` MSRs, its per-CPU block
+//! ([`arch::percpu`]), the same SSE and protection settings as the
+//! bootstrap processor (BSP) and its Local APIC with the timer off, and then waits
 //! with interrupts off. This first step runs no threads on them: the
 //! scheduler, the `syscall` path and the TLB still assume one processor.
 //! What comes next is in ADR-0141.
@@ -15,6 +16,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 /// Application processors that finished their set-up.
 static ONLINE: AtomicU32 = AtomicU32::new(0);
+/// The next CPU index to hand out (0 is the bootstrap processor).
+static NEXT_INDEX: AtomicU32 = AtomicU32::new(1);
 
 // The bootloader jumps here on the AP's own stack, with the stack pointer
 // possibly 16-byte aligned (not 8 past it, as after a `call`): align it,
@@ -34,8 +37,10 @@ unsafe extern "C" {
 }
 
 extern "C" fn ap_entry(_info: &'static boot::MpInfo) -> ! {
-    arch::gdt::init_ap();
+    let tss = arch::gdt::init_ap();
     arch::idt::load();
+    arch::syscall::init();
+    arch::percpu::install(NEXT_INDEX.fetch_add(1, Ordering::Relaxed), tss);
     arch::fpu::init_ap();
     arch::cpu::enable_protections();
     arch::apic::init_ap();

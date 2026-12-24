@@ -85,8 +85,8 @@ struct DescriptorPointer {
 }
 
 /// Loads the GDT and TSS and reloads every segment register.
-/// Must be called once, early, on the bootstrap CPU.
-pub fn init() {
+/// Must be called once, early, on the bootstrap CPU. Returns its TSS.
+pub fn init() -> *mut Tss {
     // SAFETY: called once during single-threaded early boot, before any
     // interrupt can observe the half-initialized tables; the three stacks
     // are statics used only as this CPU's IST stacks.
@@ -98,13 +98,14 @@ pub fn init() {
         ];
         load(&raw mut GDT, &raw mut TSS, tops);
     }
+    &raw mut TSS
 }
 
 /// Gives an application processor (ADR-0141) a GDT and a TSS of its own,
 /// with its own interrupt stacks, and loads them. A TSS can be loaded on
 /// only one CPU (`ltr` marks it busy), so the tables are copied, not
-/// shared. They live as long as the kernel.
-pub fn init_ap() {
+/// shared. They live as long as the kernel. Returns the TSS.
+pub fn init_ap() -> *mut Tss {
     use alloc::boxed::Box;
     let stack = || Box::leak(Box::new(Stack([0; STACK_SIZE]))) as *mut Stack as u64;
     let tops = [stack(), stack(), stack()].map(|base| base + STACK_SIZE as u64);
@@ -123,6 +124,7 @@ pub fn init_ap() {
     // SAFETY: both tables and the stacks were just allocated for this CPU
     // alone and are never freed; interrupts are off on the CPU calling this.
     unsafe { load(gdt, tss, tops) };
+    tss
 }
 
 /// Points `tss` at the interrupt stacks `tops` (double fault, page fault,
@@ -170,18 +172,5 @@ unsafe fn load(gdt: *mut [u64; 8], tss: *mut Tss, tops: [u64; 3]) {
             tss = in(reg) TSS_SELECTOR as u64,
             tmp = out(reg) _,
         );
-    }
-}
-
-pub fn tss_base() -> u64 {
-    &raw const TSS as u64
-}
-
-/// Sets the stack used when an interrupt arrives in ring 3.
-pub fn set_rsp0(top: u64) {
-    // SAFETY: single CPU; the CPU only reads RSP0 on a privilege change.
-    unsafe {
-        let tss = &raw mut TSS;
-        (*tss).rsp[0] = top;
     }
 }

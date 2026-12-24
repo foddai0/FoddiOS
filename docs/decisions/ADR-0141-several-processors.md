@@ -1,6 +1,6 @@
 # ADR-0141: Several processors (SMP), in steps
 
-- Status: accepted (2026-12-24), step 1 done
+- Status: accepted (2026-12-24), step 1 done, step 2 started
 
 ## Context
 FoddiOS has run on one processor since M0: the scheduler, the `syscall`
@@ -37,10 +37,15 @@ The work comes in steps, each one tested in QEMU:
    APIC with the timer off, then halts with interrupts off. The log says
    `Processors: N of M started`. The kernel self-test runs with four
    processors, the R710 machine with sixteen.
-2. **Per-CPU data.** A per-CPU block reached through the kernel GS base
-   (`swapgs` on entry from ring 3, since Windows programs use the user
-   GS base for their TEB): the `syscall` scratch slots, the current
-   thread, the TSS's ring-0 stack, the FPU owner.
+2. **Per-CPU data (started).** Each CPU has a block that its
+   `IA32_KERNEL_GS_BASE` points at (`arch::percpu`). The user's GS base
+   stays loaded in kernel mode, as before (Windows programs keep their
+   TEB there): the `syscall` stubs `swapgs` only for the four
+   instructions that save the user stack pointer and load the kernel
+   one, with interrupts off, and Rust code reads the MSR. Done: the
+   `syscall` scratch slot, the kernel stack top and the TSS's ring-0
+   stack are per CPU, and VT-x takes the host TSS from the block. Still
+   to move in step 3: the scheduler's current thread and the FPU owner.
 3. **Scheduling on every processor.** Each AP gets an idle thread and
    its Local APIC timer; the run queue keeps one lock at first; a thread
    woken for an idle processor gets an IPI. The FPU state is saved on
