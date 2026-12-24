@@ -10,15 +10,19 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [1.2.0] — 2026-12-24
 
-Everything merged into `develop` since 1.1.0. Highlights: the built-in
-network ports of the Dell PowerEdge R710 (tested on an emulated R710, not
-yet on the real server), Mail and Calendar as separate apps, a user password
-at sign-in and optional encryption of your folder, FoddiFS (our own file
-system), reading NTFS disks, remote desktop on a server without a monitor
-and the Remote app, containers, virtual machines on Intel processors with up
-to four processors and snapshots, the first steps of Wi-Fi, of the voice
-assistant and of JavaScript in the browser, and more Windows programs
-(Direct3D 11, Direct2D, DirectWrite, installers).
+Everything merged into `develop` since 1.1.0. Highlights: the first built-in
+network port of the Dell PowerEdge R710 (tested on an emulated R710, not yet
+on the real server), Mail and Calendar as separate apps (tested against
+stand-in servers so far), a user password at sign-in and optional encryption
+of the files in your folder (file contents only; the code has not been
+audited), FoddiFS (our own file system, experimental), reading NTFS disks
+(read-only, tested on disk images), remote desktop on a server without a
+monitor and the Remote app, containers, virtual machines on Intel processors
+(tried on an emulated Intel PC so far) with up to four processors and
+snapshots, the first steps of the voice assistant and of JavaScript in the
+browser, the first steps of Wi-Fi (no driver for a Wi-Fi card yet), and more
+of the Windows programming interfaces (Direct3D 11, Direct2D, DirectWrite,
+installers).
 Experimental: try it in a virtual machine.
 
 ### Security
@@ -37,6 +41,18 @@ Experimental: try it in a virtual machine.
   instructions in a document the agent reads cannot delete, move or write
   anything without your answer; they can still influence what it says and
   what else it reads. The activity log says where each action came from.
+- Open SMB connections follow, within about two seconds, the changes an
+  administrator makes to a shared folder and to who may use it; files open
+  through a connection that loses its access are closed. In FoddiOS 1.1.0
+  and earlier a connection keeps its access until the client connects
+  again: after taking access away there, restart the computer.
+- A virtual machine's guest can no longer hang the computer with debug or
+  alignment check exceptions that raise each other without end
+  (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are
+  affected on AMD processors: run only guests you trust there.
+- The HTTP request parser (`libc/http`, used by the web admin panel)
+  refuses a request with several Content-Length headers that differ
+  (RFC 9112 section 6.3), found by the security watch of 2026-12-21.
 
 ### Added
 - `tools/real-update-check.sh` checks the update path with the published
@@ -376,7 +392,8 @@ Experimental: try it in a virtual machine.
   compatible service or a model on this computer.
 - Weekly security review (off by default): an AI agent reads the Security
   Center's and health reports once a week and writes its advice into the
-  day's report. Claude does it as a batch at half the price, deleted after
+  day's report. Claude does it as a batch, which Anthropic prices at half (December
+  2026), deleted after
   the answer is read.
 - Your own price for an AI service, so its cost shows in "Usage and budget",
   and a notification when the spending limit stops the system's AI work.
@@ -454,12 +471,9 @@ Experimental: try it in a virtual machine.
   (or parked): every frame of it redrew every remote screen, about
   290 KiB a frame on a fast machine, which also broke the copy check of
   `tools/frd-check.py` under KVM.
-- The assistant uses Claude Opus 5.6, which requires Anthropic to keep
-  requests and answers for 30 days; the storage optimization uses Claude Sonnet 5.6.
-- A moving wallpaper stays still while the desktop is on remote screens:
-  every frame of it redrew every remote screen, about 290 KiB a frame on
-  a fast machine, which also made the copy check of `tools/frd-check.py`
-  fail under KVM.
+- The assistant uses Claude Opus 5.6, whose requests and answers Anthropic
+  keeps for 30 days, or longer when flagged (Anthropic's policy as of
+  December 2026); the storage optimization uses Claude Sonnet 5.6.
 - Roadmap: six new milestones (A15 origin of an agent's action, A16 MCP, M36
   installing next to another system, M37 disks from other computers, M38
   Wi-Fi, V9 Linux programs on the desktop), and M33 (the store) records the
@@ -566,20 +580,6 @@ Experimental: try it in a virtual machine.
 - A backup plan that has never run waits five minutes after it is set up before its schedule runs it, so the first backup is the one asked for and not a second one started by the timer.
 - The remote desktop test bounds the bytes of a copied frame per pixel the window moved, so a slow machine that joins pointer steps into one frame no longer fails it.
 - Windows programs: the work area (what a maximized window fills, `SPI_GETWORKAREA`, `GetMonitorInfo`) now leaves exactly the space the taskbar keeps on its edge, docked or floating, and follows the bar when it moves (ADR-0069); it used to keep a fixed 30 px at the top and 80 px at the bottom.
-
-### Security
-- Open SMB connections follow, within about two seconds, the changes an
-  administrator makes to a shared folder and to who may use it; files open
-  through a connection that loses its access are closed. In FoddiOS 1.1.0
-  and earlier a connection keeps its access until the client connects
-  again: after taking access away there, restart the computer.
-- A virtual machine's guest can no longer hang the computer with debug or
-  alignment check exceptions that raise each other without end
-  (CVE-2015-5307 and CVE-2015-8104 describe the same problem in others). FoddiOS 1.1.0 and earlier are
-  affected on AMD processors: run only guests you trust there.
-- The HTTP request parser (`libc/http`, used by the web admin panel)
-  refuses a request with several Content-Length headers that differ
-  (RFC 9112 section 6.3), found by the security watch of 2026-12-21.
 
 ## [1.1.0] — 2026-12-20
 
