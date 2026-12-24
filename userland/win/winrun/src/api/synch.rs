@@ -864,18 +864,26 @@ const DUPLICATE_SAME_ACCESS: u32 = 2;
 /// (FILE_MAP_WRITE), GENERIC_WRITE, GENERIC_ALL and MAXIMUM_ALLOWED.
 const SECTION_WRITE_RIGHTS: u32 = 0x2 | 0x4000_0000 | 0x1000_0000 | 0x0200_0000;
 
-/// A read-only copy of the section `handle` when `access` (unless the
-/// same access is asked for) leaves out writing and the section allows
-/// it; `None` when the duplicate keeps the section as it is.
+/// For a section `handle` duplicated with `access` (unless the same
+/// access is asked for): a read-only copy when `access` leaves out
+/// writing and the section allows it, and a refusal when `access` asks
+/// to write a read-only section (Chromium tells read-only shared memory
+/// apart that way). `None` when the duplicate keeps the section as it is.
 fn narrowed(handle: u64, access: u32, options: u32) -> Option<Result<Object, u32>> {
-    if options & DUPLICATE_SAME_ACCESS != 0 || access & SECTION_WRITE_RIGHTS != 0 {
+    if options & DUPLICATE_SAME_ACCESS != 0 {
         return None;
     }
     let Some(Object::Mapping(m)) = files::get(handle) else { return None };
-    if m.access == crate::mapping::Access::Read {
-        return None;
+    let read_only = m.access == crate::mapping::Access::Read;
+    // MAXIMUM_ALLOWED takes what there is.
+    let wants_write = access & SECTION_WRITE_RIGHTS & !0x0200_0000 != 0;
+    match (read_only, wants_write) {
+        (true, true) => Some(Err(error::ACCESS_DENIED)),
+        (false, false) if access & 0x0200_0000 == 0 => {
+            Some(crate::mapping::read_only_copy(m).map(Object::Mapping))
+        }
+        _ => None,
     }
-    Some(crate::mapping::read_only_copy(m).map(Object::Mapping))
 }
 
 /// Whether the child behind process handle `handle` still runs; one that
