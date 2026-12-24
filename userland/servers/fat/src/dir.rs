@@ -807,10 +807,7 @@ pub fn read(vol: &mut Volume, node: Node, offset: u64, out: &mut [u8]) -> Result
     }
     let want = out.len().min((node.size as u64 - offset) as usize);
     let csize = vol.cluster_bytes() as u64;
-    let mut cluster = Some(node.cluster);
-    for _ in 0..offset / csize {
-        cluster = vol.next(cluster.ok_or(EIO)?)?;
-    }
+    let mut cluster = vol.cluster_at(node.cluster, offset / csize)?;
     let mut done = 0;
     let mut skip = (offset % csize) as usize;
     let csize = csize as usize;
