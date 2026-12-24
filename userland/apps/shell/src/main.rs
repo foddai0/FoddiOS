@@ -117,6 +117,9 @@ pub const CONSENT: ipc::Handle = 24;
 pub const CONTAINERS: ipc::Handle = 25;
 /// The music service (`musicd`): the player next to the taskbar.
 pub const MUSIC: ipc::Handle = 26;
+/// The voice service (`voiced`, ADR-0109), passed on to the assistant's
+/// panel.
+pub const VOICE: ipc::Handle = 27;
 
 /// True when FoddiOS runs from the ISO (or USB stick) and can be installed.
 pub fn live() -> bool {

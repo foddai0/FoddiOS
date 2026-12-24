@@ -260,6 +260,9 @@ fn main() -> i32 {
             .expect("init: mint");
     let voiced_check =
         ipc::cap_mint(voiced_ep, rights::SEND | rights::GRANT, 9).expect("init: mint");
+    // Passed on by the shell to the assistant's panel.
+    let voiced_shell =
+        ipc::cap_mint(voiced_ep, rights::SEND | rights::GRANT, 10).expect("init: mint");
 
     // Network: devmgr -> NIC driver <- netd <- clients. The driver signals
     // netd's event notification when frames arrive.
@@ -971,6 +974,8 @@ fn main() -> i32 {
                 Grant::only(containersd_ep, rights::SEND | rights::GRANT),
                 // The music player next to the taskbar.
                 Grant::only(musicd_ep, rights::SEND),
+                // The voice service, passed on to the assistant's panel.
+                Grant::only(voiced_shell, rights::SEND | rights::GRANT),
             ],
             [slot, 0, 0, 0],
             true,

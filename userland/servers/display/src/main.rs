@@ -1622,7 +1622,7 @@ impl Server {
             }
             return;
         }
-        if code == key::ASK_CLAUDE || code == key::OPEN_START {
+        if code == key::ASK_CLAUDE || code == key::OPEN_START || code == key::TALK {
             // A system shortcut: the shell handles it, whatever has the focus.
             self.send(BADGE_SHELL, Event::new(EventKind::Key, 0, code, 0, 0));
             return;

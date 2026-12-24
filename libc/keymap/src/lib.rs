@@ -231,6 +231,11 @@ pub fn translate(layout: Layout, u: u8, m: u8) -> Option<u32> {
         _ => {}
     }
     if ctrl {
+        // Ctrl+Shift+Space talks to the assistant (ADR-0109): the only
+        // shortcut that keeps Shift on a text key.
+        if u == usage::SPACE && shift {
+            return Some(' ' as u32 | code::CTRL | code::SHIFT);
+        }
         // Shortcuts keep the US meaning of the key, whatever the layout.
         let c = character(Layout::Us, u, m & !(mods::SHIFT | mods::CAPS | mods::ALTGR))?;
         return Some(c as u32 | code::CTRL);
@@ -436,6 +441,10 @@ mod tests {
         assert_eq!(it(usage::A + 2, mods::CTRL), Some('c' as u32 | code::CTRL));
         assert_eq!(it(usage::A + 2, mods::CTRL | mods::SHIFT), Some('c' as u32 | code::CTRL));
         assert_eq!(it(usage::SPACE, mods::CTRL), Some(' ' as u32 | code::CTRL));
+        assert_eq!(
+            it(usage::SPACE, mods::CTRL | mods::SHIFT),
+            Some(' ' as u32 | code::CTRL | code::SHIFT)
+        );
         assert_eq!(it(usage::ESCAPE, mods::CTRL), Some(code::ESCAPE | code::CTRL));
         assert_eq!(it(usage::ESCAPE, 0), Some(code::ESCAPE));
         assert_eq!(us(usage::A + 21, mods::CTRL), Some('v' as u32 | code::CTRL));

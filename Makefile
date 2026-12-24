@@ -565,6 +565,12 @@ VMS_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   move:-2000,-2000 move:300,286 press release wait:1 \
   move:-2000,-2000 move:791,611 press release until:vms:_showing_the_screen wait:3 dump:build/screen-vm-$$fw.ppm
 
+# The voice in the assistant's panel (ADR-0109): Ctrl+Shift+Space opens it
+# listening; in test images voiced hears the test sound.
+VOICE_SCRIPT = until:shell:_locked wait:1 ret until:shell:_sign-in_screen wait:1 ret until:shell:_desktop_ready \
+  seen:llm-check:_voiced:_heard wait:2 ctrl-shift-spc until:claude:_listening dump:build/screen-voice-$$fw.ppm \
+  until:claude:_asked wait:2
+
 DESKTOP_SCRIPT = wait:1 dump:build/screen-welcome-$$fw.ppm \
   $(SETUP_DISK_KEYS) \
   until:shell:_desktop_ready wait:2 move:-2000,-2000 move:728,776 press release until:about:_ready wait:1 \
@@ -1817,6 +1823,17 @@ test-boot-desktop: test-deps
 	  python3 tools/check-screen.py build/screen-taskmgr-$$fw.ppm has=232a3b has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-perf-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-taskmgr-net-$$fw.ppm has=232a3b || exit 1; \
+	  cp $(DISK) build/disk-voice-$$fw.img; mmd -i build/disk-voice-$$fw.img ::/FoddiOS ::/FoddiOS/llm-test; \
+	  mcopy -i build/disk-voice-$$fw.img build/speech/tiny-whisper-f32.gguf build/speech/tiny-whisper-f32.expect build/speech/sound.f32 ::/FoddiOS/llm-test/; \
+	  printf 'lang=it\nname=Valerio\n' | mcopy -o -i build/disk-voice-$$fw.img - ::/FoddiOS/profile; \
+	  echo on | mcopy -i build/disk-voice-$$fw.img - ::/FoddiOS/llm-test/voice-test; \
+	  od -An -N16 -tx1 /dev/urandom | tr -d ' \n' | mcopy -i build/disk-voice-$$fw.img - ::/FoddiOS/claude-key; \
+	  echo stand-in | mcopy -i build/disk-voice-$$fw.img - ::/claude-test-server; \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_NET=1 QEMU_DISK=build/disk-voice-$$fw.img QEMU_DISK_RW=1 QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(VOICE_SCRIPT)" \
+	    tools/qemu-test.sh $(ISO) $$fw timeout "voiced: ready" "shell: Ctrl+Shift+Space, talking to the assistant" "claude: listening" \
+	      "voiced: test mode, the test sound instead of the microphone" "voiced: listening" "voiced: sentence 1 heard, 8 characters" \
+	      "claude: heard a sentence, 8 characters" "claude: asked (1 turns)" "llm-check: voiced: heard the test sentence as the reference" || exit 1; \
+	  python3 tools/check-screen.py build/screen-voice-$$fw.ppm has=6383c6 || exit 1; \
 	done
 
 # Windows programs, SATA and remote desktop, USB and backup.

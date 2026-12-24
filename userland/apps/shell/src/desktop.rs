@@ -520,7 +520,13 @@ impl<'a> Desktop<'a> {
         let p =
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
-        let sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
+        let mut sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
+        // The voice service records under audiod badge 5 for the Claude
+        // app, whose panel listens (ADR-0109): the user is asked once, like
+        // for any program, and the prompt names the assistant.
+        if let Some(s) = sound.as_mut() {
+            s.register(5, "/boot/voiced");
+        }
         let geom = BarGeom::new(foddi_gfx::theme::get().taskbar, w, h, tray_extras(&sound, false));
         let g = geom.strip;
         let bar = d.create(g.w, g.h, p.x + g.x, p.y + g.y, LAYER_TOP | FLAG_ALPHA, "")?;
@@ -2153,7 +2159,12 @@ impl<'a> Desktop<'a> {
                     Grant::only(crate::SHELL_APPS, rights::SEND),
                 ][..],
             },
-            Service::Claude => &[Grant::all(cap), Grant::only(crate::CLAUDE, rights::SEND)],
+            // Handle 2: the voice service, for the panel (ADR-0109).
+            Service::Claude => &[
+                Grant::all(cap),
+                Grant::only(crate::CLAUDE, rights::SEND),
+                Grant::only(crate::VOICE, rights::SEND),
+            ],
             Service::Updates => &[Grant::all(cap), Grant::only(crate::UPDATES, rights::SEND)],
             Service::ClaudeSettings => {
                 // Settings may change the firewall: a netd badge with the
@@ -2815,6 +2826,11 @@ impl<'a> Desktop<'a> {
         }
         if e.is(EventKind::Key) && self.menu_open && e.surface == self.menu.id {
             return self.menu_key(d, e.code);
+        }
+        if e.is(EventKind::Key) && e.code == key::TALK {
+            println!("shell: Ctrl+Shift+Space, talking to the assistant");
+            self.set_menu(d, false);
+            return self.open_chat(d, libfoddi::voice::SUMMON_LISTEN);
         }
         if e.is(EventKind::Key) && e.code == key::ASK_CLAUDE {
             println!("shell: Ctrl+Space, opening Claude");
