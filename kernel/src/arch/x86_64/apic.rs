@@ -32,6 +32,8 @@ const REG_TIMER_DIVIDE: u64 = 0x3e0;
 pub const TIMER_VECTOR: u8 = 48;
 /// Vector for spurious APIC interrupts (low 4 bits must be 1 on old CPUs).
 pub const SPURIOUS_VECTOR: u8 = 0xff;
+/// Asks another processor to look for a thread to run (ADR-0141).
+pub const RESCHEDULE_VECTOR: u8 = 0xf0;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
 /// The Local APIC is in x2APIC mode (registers are MSRs).
@@ -268,6 +270,22 @@ pub fn send_nmi(lapic_id: u32) {
     write(REG_ICR_HIGH, lapic_id << 24);
     write(REG_ICR_LOW, low as u32);
     // Delivery status (bit 12) clears once the APIC sent it.
+    while read(REG_ICR_LOW) & (1 << 12) != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// Sends the reschedule interrupt to the processor whose Local APIC id is
+/// `lapic_id`.
+pub fn send_reschedule(lapic_id: u32) {
+    // Delivery mode fixed, level assert, no shorthand.
+    let low = RESCHEDULE_VECTOR as u64 | 1 << 14;
+    if x2apic() {
+        write_msr(X2APIC_ICR, (lapic_id as u64) << 32 | low);
+        return;
+    }
+    write(REG_ICR_HIGH, lapic_id << 24);
+    write(REG_ICR_LOW, low as u32);
     while read(REG_ICR_LOW) & (1 << 12) != 0 {
         core::hint::spin_loop();
     }

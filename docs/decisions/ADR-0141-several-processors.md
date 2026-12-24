@@ -59,8 +59,12 @@ The work comes in steps, each one tested in QEMU:
    read the word and list the waiter under the waiters' lock. Only the
    BSP counts ticks, runs the timers and wakes sleepers. Threads that run
    virtual machines stay on the BSP, where VT-x and AMD-V are set up.
-   The idle and kernel times are averaged over the processors. The FPU
-   state is saved and restored at every switch, as before.
+   The idle and kernel times are averaged over the processors, and the
+   running thread is charged at every tick (one that has a processor to
+   itself is never switched away from). When a thread becomes ready, an
+   idle processor that may run it gets a reschedule interrupt (vector
+   0xf0) instead of waiting for its next tick. The FPU state is saved and
+   restored at every switch, as before.
 4. **TLB shootdown (done).** After unmapping or narrowing mappings
    (`mem_unmap`, `mem_protect`, unmapping a memory object, freeing a
    kernel stack), `smp::flush_others` asks every other processor with an
@@ -73,14 +77,13 @@ The work comes in steps, each one tested in QEMU:
    reaches the desktop and runs the Windows test programs. Still to do
    before `smp` becomes the default: a program whose threads compute in
    parallel finishes faster with four processors than with one, the
-   whole `make test` with several processors, a reschedule IPI so an
-   idle processor does not wait for its next tick, and CPU usage per
+   whole `make test` with several processors, and CPU usage per
    processor in the Task Manager.
 
 ## Consequences
 - Without `smp` the extra processors start and wait: nothing changes
   for the threads.
-- With `smp`, a woken thread may wait up to one tick (10 ms) for an idle
-  processor until the reschedule IPI exists; a multi-threaded process's
-  CPU time can grow faster than the clock.
+- With `smp`, a multi-threaded process's CPU time can grow faster than
+  the clock. Kernel self-tests that check the order of threads pin them
+  to one processor.
 - The x2APIC limitation above.

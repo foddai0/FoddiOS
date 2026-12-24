@@ -209,16 +209,20 @@ mod tests {
         let order = Arc::new(AtomicU64::new(0));
         let low_saw = Arc::new(AtomicU64::new(0));
         let me = sched::current();
+        // All three on this processor: with several, an idle one would run
+        // the low-priority thread at once.
+        let here = sched::this_cpu();
+        sched::pin_current(here);
         let low = {
             let (order, low_saw) = (order.clone(), low_saw.clone());
-            sched::spawn("low", Priority::Low, move || {
+            sched::spawn_pinned("low", Priority::Low, here, move || {
                 low_saw.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             })
         };
         // A high-priority thread preempts us immediately and runs first.
         let high = {
             let order = order.clone();
-            sched::spawn("high", Priority::High, move || {
+            sched::spawn_pinned("high", Priority::High, here, move || {
                 order.fetch_add(1, Ordering::SeqCst);
             })
         };
@@ -227,6 +231,7 @@ mod tests {
         sched::join(high);
         sched::join(low); // Low only runs while we sleep in `join`.
         assert_eq!(low_saw.load(Ordering::SeqCst), 2);
+        sched::unpin_current();
     }
 
     pub fn many_threads_and_reaping() {

@@ -12,6 +12,7 @@ pub const PAGE_FAULT: u64 = 14;
 pub const PIC_BASE: u64 = pic::IRQ_BASE as u64;
 pub const APIC_TIMER: u64 = super::apic::TIMER_VECTOR as u64;
 pub const APIC_SPURIOUS: u64 = super::apic::SPURIOUS_VECTOR as u64;
+pub const APIC_RESCHEDULE: u64 = super::apic::RESCHEDULE_VECTOR as u64;
 pub const DEVICE_BASE: u64 = super::ioapic::IRQ_VECTOR_BASE as u64;
 
 /// System timer frequency in Hz.
@@ -193,6 +194,12 @@ fn handle(frame: &mut InterruptFrame) {
             crate::sched::preempt_if_needed();
         }
         APIC_SPURIOUS => {} // No EOI for spurious APIC interrupts.
+        APIC_RESCHEDULE => {
+            // Another processor made a thread ready for this idle one.
+            super::apic::end_of_interrupt();
+            crate::sched::reschedule_here();
+            crate::sched::preempt_if_needed();
+        }
         v if (DEVICE_BASE..DEVICE_BASE + super::ioapic::MAX_GSI as u64).contains(&v) => {
             crate::random::add_interrupt(v);
             crate::irq::handle((v - DEVICE_BASE) as u32);

@@ -152,6 +152,8 @@ struct Scheduler {
     /// The thread each processor is switching away from: its `on_cpu`
     /// is cleared once the switch is complete ([`finish_switch`]).
     prev: [Option<ThreadId>; MAX_CPUS],
+    /// A reschedule interrupt is on its way to the processor.
+    kicked: [bool; MAX_CPUS],
 }
 
 /// The most processors the scheduler uses.
@@ -177,10 +179,33 @@ impl Scheduler {
         let t = self.thread_mut(id);
         t.state = State::Ready;
         t.deadline = None;
-        let level = t.priority as usize;
+        let (level, pin, idle) = (t.priority as usize, t.pin, t.idle);
         // Capacity was reserved at spawn time: this never allocates, which
         // matters because it can run inside the timer interrupt.
         self.ready[level].push_back(id);
+        if !idle {
+            self.kick_idle(pin);
+        }
+    }
+
+    /// Wakes one other processor that runs its idle thread and may take a
+    /// thread pinned to `pin`, so it does not wait for its next tick.
+    fn kick_idle(&mut self, pin: Option<usize>) {
+        let n = crate::smp::scheduling_cpus() as usize;
+        if n < 2 {
+            return;
+        }
+        let me = cpu();
+        let found = (0..n.min(MAX_CPUS)).find(|&c| {
+            c != me
+                && pin.is_none_or(|p| p == c)
+                && !self.kicked[c]
+                && self.threads.iter().any(|t| t.id == self.current[c] && t.idle)
+        });
+        if let Some(c) = found {
+            self.kicked[c] = true;
+            crate::smp::kick(c);
+        }
     }
 
     /// Charges the CPU time since the last switch to the running thread.
@@ -285,6 +310,7 @@ pub fn init() {
             graveyard: Vec::new(),
             slice_start: [crate::arch::cpu::rdtsc(); MAX_CPUS],
             prev: [None; MAX_CPUS],
+            kicked: [false; MAX_CPUS],
         };
         sched.reserve_queues();
         *SCHED.lock() = Some(sched);
@@ -365,10 +391,21 @@ pub fn pin_current(c: usize) {
     if !moved {
         // `schedule` lets go of a thread pinned elsewhere; the processor it
         // is pinned to picks it up.
-        while without_interrupts(cpu) != c {
+        while this_cpu() != c {
             schedule();
         }
     }
+}
+
+/// Lets the running thread move between processors again.
+pub fn unpin_current() {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        if let Some(sched) = guard.as_mut() {
+            let current = sched.cur();
+            sched.thread_mut(current).pin = None;
+        }
+    })
 }
 
 /// Called by a thread right after a processor switched to it: the thread
@@ -379,10 +416,18 @@ fn finish_switch() {
     let Some(sched) = guard.as_mut() else { return };
     let c = cpu();
     let Some(prev) = sched.prev[c].take() else { return };
+    let mut waiting = None;
     if let Some(t) =
         sched.threads.iter_mut().chain(sched.graveyard.iter_mut()).find(|t| t.id == prev)
     {
         t.on_cpu = false;
+        if t.state == State::Ready && !t.idle {
+            waiting = Some(t.pin);
+        }
+    }
+    // It was preempted while still ready: an idle processor may take it now.
+    if let Some(pin) = waiting {
+        sched.kick_idle(pin);
     }
 }
 
@@ -391,7 +436,7 @@ pub fn spawn<F>(name: &'static str, priority: Priority, f: F) -> ThreadId
 where
     F: FnOnce() + Send + 'static,
 {
-    spawn_in(name, priority, None, 0, f).expect("out of memory for a kernel thread")
+    spawn_in(name, priority, None, 0, None, f).expect("out of memory for a kernel thread")
 }
 
 /// Creates a thread of a user process. It starts in the kernel and drops to
@@ -404,11 +449,24 @@ pub fn spawn_user(
     priority: Priority,
     fault_handler: u64,
 ) -> Option<ThreadId> {
-    spawn_in("user", priority, Some(process), fault_handler, move || {
+    spawn_in("user", priority, Some(process), fault_handler, None, move || {
         // SAFETY: the scheduler loaded this process's address space and
         // registered our kernel stack before switching to this thread.
         unsafe { crate::arch::syscall::enter_user(entry, user_rsp, args) }
     })
+}
+
+/// Creates a kernel thread running `f` that only processor `c` runs.
+pub fn spawn_pinned<F>(name: &'static str, priority: Priority, c: usize, f: F) -> ThreadId
+where
+    F: FnOnce() + Send + 'static,
+{
+    spawn_in(name, priority, None, 0, Some(c), f).expect("out of memory for a kernel thread")
+}
+
+/// The index of the processor the caller runs on.
+pub fn this_cpu() -> usize {
+    without_interrupts(cpu)
 }
 
 fn spawn_in<F>(
@@ -416,6 +474,7 @@ fn spawn_in<F>(
     priority: Priority,
     process: Option<Arc<Process>>,
     fault_handler: u64,
+    pin: Option<usize>,
     f: F,
 ) -> Option<ThreadId>
 where
@@ -454,7 +513,7 @@ where
             wait: Wait::Unknown,
             on_cpu: false,
             wake_pending: false,
-            pin: None,
+            pin,
             idle: false,
         }));
         sched.reserve_queues();
@@ -899,6 +958,9 @@ pub fn tick(now: u64, bsp: bool) {
         }
     }
 
+    // Charge the running thread at every tick too: one that has its
+    // processor to itself is never switched away from.
+    sched.account();
     let c = cpu();
     let current = sched.current[c];
     let current_priority = sched.thread_mut(current).priority;
@@ -909,6 +971,15 @@ pub fn tick(now: u64, bsp: bool) {
     if higher_ready || (sched.quantum_left[c] == 0 && peer_ready) {
         request_reschedule();
     }
+}
+
+/// The reschedule interrupt arrived: look for a thread at the end of it.
+pub fn reschedule_here() {
+    let mut guard = SCHED.lock();
+    if let Some(sched) = guard.as_mut() {
+        sched.kicked[cpu()] = false;
+    }
+    request_reschedule();
 }
 
 /// Called at the end of an interrupt: switches threads if the timer asked for it.

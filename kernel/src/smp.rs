@@ -96,6 +96,16 @@ pub fn start(scheduling: bool) -> (u32, u32) {
     (1 + ONLINE.load(Ordering::SeqCst), mp.cpu_count.max(1) as u32)
 }
 
+/// Sends processor `index` the reschedule interrupt.
+pub fn kick(index: usize) {
+    if index < MAX {
+        let lapic = LAPIC[index].load(Ordering::Relaxed);
+        if lapic != u32::MAX {
+            arch::apic::send_reschedule(lapic);
+        }
+    }
+}
+
 /// Processors that take threads: 1, or all online ones with `smp`.
 pub fn scheduling_cpus() -> u32 {
     if SCHEDULING.load(Ordering::Relaxed) { 1 + ONLINE.load(Ordering::Relaxed) } else { 1 }
