@@ -1270,12 +1270,13 @@ extern "win64" fn NtDuplicateObject(
     source: u64,
     target_process: u64,
     target: *mut u64,
-    _access: u32,
+    access: u32,
     attributes: u32,
     options: u32,
 ) -> NTSTATUS {
     let inherit = attributes & OBJ_INHERIT != 0;
-    match super::synch::duplicate(source_process, source, target_process, inherit, options) {
+    match super::synch::duplicate(source_process, source, target_process, access, inherit, options)
+    {
         Ok(h) => {
             if !target.is_null() {
                 // SAFETY: the program passed room for the handle.
