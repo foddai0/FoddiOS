@@ -269,11 +269,11 @@ const SPEED_MIB: u64 = 16;
 /// Files the speed check creates in one folder.
 const SPEED_FILES: usize = 200;
 
-/// Formats "fs-check-speed/chrome_resources_NNN.pak": long names with the
+/// Formats "fs-check-speed/app_resources_NNN.pak": long names with the
 /// same start, as an installer writes them, so every file gets a `~N`
 /// short alias.
 fn speed_name(i: usize, out: &mut [u8; 48]) -> &str {
-    let prefix = b"fs-check-speed/chrome_resources_";
+    let prefix = b"fs-check-speed/app_resources_";
     out[..prefix.len()].copy_from_slice(prefix);
     let at = prefix.len();
     out[at] = b'0' + (i / 100 % 10) as u8;
