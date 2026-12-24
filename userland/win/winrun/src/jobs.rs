@@ -237,7 +237,7 @@ impl Job {
         let (flags, memory, ui) = (self.limits.flags, self.memory_limit(), self.limits.ui);
         if pid == syscall::getpid() as u32 {
             set_own(flags, memory, ui);
-        } else if crate::control::waiting(pid) {
+        } else if crate::control::reachable(pid) {
             if let Err(e) = crate::control::limit(pid, flags, memory, ui) {
                 println!("winrun: cannot hand process {pid} its job's limits: error {e}");
             }

@@ -1203,7 +1203,10 @@ extern "win64" fn NtMapViewOfSection(
         crate::mapping::map_view(&m, offset, len, write, copy)
     } else {
         match super::synch::child_pid(target) {
-            Some(pid) => crate::control::map(pid, &m, offset, len, write),
+            Some(pid) if super::synch::child_alive(target, pid) => {
+                crate::control::map(pid, &m, offset, len, write)
+            }
+            Some(_) => Err(super::error::ACCESS_DENIED),
             None => Err(super::error::INVALID_HANDLE),
         }
     };
@@ -1244,7 +1247,8 @@ extern "win64" fn NtUnmapViewOfSection(target: u64, base: u64) -> NTSTATUS {
         if crate::mapping::unmap_view(base) { Ok(()) } else { Err(487) }
     } else {
         match super::synch::child_pid(target) {
-            Some(pid) => crate::control::unmap(pid, base),
+            Some(pid) if super::synch::child_alive(target, pid) => crate::control::unmap(pid, base),
+            Some(_) => Err(super::error::ACCESS_DENIED),
             None => Err(super::error::INVALID_HANDLE),
         }
     };

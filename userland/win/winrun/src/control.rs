@@ -15,6 +15,11 @@
 //!
 //! A child made without `CREATE_SUSPENDED` is let go at once, after its
 //! inherited handles; one made with it waits until `ResumeThread`.
+//!
+//! Once it runs, a thread of the child's own keeps answering the same
+//! requests (ADR-0133), so a parent can still duplicate sections and
+//! files into it and map views there, as Chromium's browser does for
+//! the shared memory it hands its renderers.
 
 use crate::files::{self, Object};
 use crate::mapping::{self, Access, Mapping};
@@ -22,6 +27,7 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
+use core::sync::atomic::{AtomicU64, Ordering};
 use libfoddi::ipc::{self, Handle, Message, NO_CAP};
 use libfoddi::println;
 
@@ -58,6 +64,8 @@ pub fn cap() -> Option<Handle> {
 struct Child {
     pid: u32,
     ep: Handle,
+    /// Let go: past its gate, answered by its service thread.
+    running: bool,
 }
 
 struct Children(UnsafeCell<Vec<Child>>);
@@ -80,11 +88,16 @@ pub fn endpoint() -> Option<Handle> {
 
 /// Remembers the child `pid` at its gate behind `ep`.
 pub fn started(pid: u32, ep: Handle) {
-    children().push(Child { pid, ep });
+    children().push(Child { pid, ep, running: false });
 }
 
 /// Whether the child `pid` waits at its gate.
 pub fn waiting(pid: u32) -> bool {
+    children().iter().any(|c| c.pid == pid && !c.running)
+}
+
+/// Whether the child `pid` takes requests: at its gate or running.
+pub fn reachable(pid: u32) -> bool {
     children().iter().any(|c| c.pid == pid)
 }
 
@@ -187,15 +200,28 @@ pub fn unmap(pid: u32, addr: u64) -> Result<(), u32> {
     request(pid, msg).map(|_| ())
 }
 
-/// Lets the child run its program; it no longer takes requests.
+/// Lets the child run its program; its service thread then answers.
 pub fn resume(pid: u32) -> bool {
     let ok = request(pid, Message::new(OP_RESUME)).is_ok();
+    let list = children();
+    if let Some(i) = list.iter().position(|c| c.pid == pid) {
+        if ok {
+            list[i].running = true;
+        } else {
+            let c = list.remove(i);
+            let _ = ipc::cap_close(c.ep);
+        }
+    }
+    ok
+}
+
+/// Forgets the child `pid` (it ended).
+pub fn forget(pid: u32) {
     let list = children();
     if let Some(i) = list.iter().position(|c| c.pid == pid) {
         let c = list.remove(i);
         let _ = ipc::cap_close(c.ep);
     }
-    ok
 }
 
 /// Gives the child every handle it inherits: those of `list` (a handle
@@ -253,10 +279,54 @@ pub fn gate() {
         }
         requests += 1;
     }
-    let _ = ipc::cap_close(ep);
+    KEPT.store(ep as u64 + 1, Ordering::Relaxed);
     if requests > 0 {
         println!("winrun: set up by the parent ({requests} request(s))");
     }
+}
+
+/// The endpoint, kept after the gate for the service thread (plus one).
+static KEPT: AtomicU64 = AtomicU64::new(0);
+
+/// Starts the thread that answers the parent while the program runs.
+/// Called once the thread machinery is up, before the program's code.
+pub fn keep_serving() {
+    let ep = KEPT.load(Ordering::Relaxed);
+    if ep == 0 {
+        return;
+    }
+    let had = crate::threads::locked_by_me();
+    crate::threads::ensure_locked();
+    if crate::threads::create(service as *const () as u64, ep - 1, 64 << 10, false, false).is_none()
+    {
+        println!("winrun: no thread to answer the parent; it can no longer set this process up");
+    }
+    if !had {
+        crate::threads::unlock();
+    }
+}
+
+/// The service thread: waits for a request without the winrun lock and
+/// answers it with the lock held. It ends when the parent goes away.
+extern "win64" fn service(ep: u64) -> u32 {
+    let ep = ep as Handle;
+    loop {
+        let mut msg = Message::new(0);
+        let Ok(token) = ipc::recv(ep, &mut msg) else { break };
+        crate::threads::ensure_locked();
+        let answer = match msg.label {
+            OP_RESUME => Ok(0),
+            _ => serve(&msg),
+        };
+        crate::threads::unlock();
+        let mut reply = Message::new(OK);
+        match answer {
+            Ok(v) => reply.data[0] = v,
+            Err(e) => reply.label = e as u64,
+        }
+        let _ = ipc::reply(token, &reply);
+    }
+    0
 }
 
 fn access_of(word: u64) -> (Access, bool) {

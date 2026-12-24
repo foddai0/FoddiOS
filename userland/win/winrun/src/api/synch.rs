@@ -859,6 +859,19 @@ pub(super) fn child_pid(handle: u64) -> Option<u32> {
     }
 }
 
+/// Whether the child behind process handle `handle` still runs; one that
+/// ended is forgotten, so no request waits for it.
+pub(super) fn child_alive(handle: u64, pid: u32) -> bool {
+    let alive = match files::get(handle) {
+        Some(Object::Waitable(w)) => w.process_code().is_none(),
+        _ => false,
+    };
+    if !alive {
+        crate::control::forget(pid);
+    }
+    alive
+}
+
 /// Another handle for the same object: in this process (events, mutexes,
 /// semaphores, threads, processes and sections), or in a child that waits
 /// at its start (sections and files, ADR-0129).
@@ -887,9 +900,12 @@ pub(super) fn duplicate(
         }
     } else {
         let Some(pid) = child_pid(target_process) else { return Err(error::INVALID_HANDLE) };
+        if !child_alive(target_process, pid) {
+            return Err(error::ACCESS_DENIED);
+        }
         let Some(o) = files::get(handle) else { return Err(error::INVALID_HANDLE) };
-        if !crate::control::waiting(pid) {
-            // A child that already runs takes no handles from outside.
+        if !crate::control::reachable(pid) {
+            // Only children this process started take handles from it.
             return Err(error::ACCESS_DENIED);
         }
         crate::control::give(pid, o, None)?
@@ -920,7 +936,14 @@ extern "win64" fn DuplicateHandle(
             }
             TRUE
         }
-        Err(e) => fail(e, FALSE),
+        Err(e) => {
+            if target_process != crate::process::CURRENT_PROCESS {
+                libfoddi::println!(
+                    "winrun: DuplicateHandle into another process failed (error {e})"
+                );
+            }
+            fail(e, FALSE)
+        }
     }
 }
 

@@ -342,6 +342,8 @@ fn main() -> i32 {
 extern "win64" fn start() -> ! {
     let p = process::get();
     let (base, callbacks, entry) = (p.image_base, p.tls_callbacks.clone(), p.entry);
+    // The parent may still set this process up while it runs.
+    control::keep_serving();
     // The DLLs it imports first (`DllMain`), as the Windows loader does.
     if !modules::attach_new() {
         process::exit(0xc000_0142) // STATUS_DLL_INIT_FAILED

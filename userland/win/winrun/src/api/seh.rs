@@ -996,7 +996,36 @@ fn unhandled(record: &mut ExceptionRecord, ctx: &mut Context) {
         }
     }
     delay_load_report(record);
+    call_chain(ctx);
     fatal(record.code, record.address)
+}
+
+/// Prints the image offsets of the frames above an unhandled exception,
+/// walked with the program's unwind information, for its bug report.
+fn call_chain(ctx: &Context) {
+    let p = process::get();
+    let mut cur = ctx.clone();
+    let mut line = alloc::string::String::new();
+    for _ in 0..16 {
+        let pc = cur.rip();
+        if !in_image(pc) {
+            break;
+        }
+        let mut base = 0;
+        let entry = RtlLookupFunctionEntry(pc, &mut base, 0);
+        let (mut data, mut frame) = (0, 0);
+        virtual_unwind(0, base, pc, entry, &mut cur, &mut data, &mut frame);
+        if !on_stack(frame) || !in_image(cur.rip()) {
+            break;
+        }
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(" {:#x}", cur.rip() - p.image_base),
+        );
+    }
+    if !line.is_empty() {
+        libfoddi::println!("winrun: {}: called from (image offsets){line}", p.name);
+    }
 }
 
 /// Exception codes of a delay-load helper (the C++ toolchain's
