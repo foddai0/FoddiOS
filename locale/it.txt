@@ -348,6 +348,7 @@ volume.tip.muted = Volume: disattivato
 microphone.in_use = Microfono in uso
 microphone.in_use_by = Microfono usato da {}
 microphone.ask = Consentire a {} di usare il microfono?
+microphone.program.voiced = l'ascolto dell'assistente
 microphone.ask.text = Il programma, e quelli che avvia, potranno registrare finché non togli il permesso in Impostazioni > Sistema > Audio.
 microphone.allow = Consenti
 microphone.deny = Non consentire

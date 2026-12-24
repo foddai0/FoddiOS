@@ -14,6 +14,12 @@ use foddi_gfx::ui::{self, ButtonKind, State, color};
 use foddi_gfx::{Canvas, Rect, icons};
 use foddi_locale::{Lang, Text, tr, tr_fmt};
 use foddi_sound::settings::{MAX_FILE, MAX_PATH, file_name};
+
+/// The program's name as the user reads it: the voice service records for
+/// the assistant, and says so (ADR-0109).
+fn shown_name(lang: Lang, path: &str) -> &str {
+    if path == "/boot/voiced" { tr(lang, "microphone.program.voiced") } else { file_name(path) }
+}
 use libfoddi::audio::{self, Audio, Sound};
 use libfoddi::display::{Display, FLAG_ALPHA, FLAG_POPUP, LAYER_TOP, Surface};
 use libfoddi::fs::Mount;
@@ -385,7 +391,7 @@ impl SoundUi {
 
     /// The recording sign's tip: who records.
     pub fn recording_tip<'b>(&self, lang: Lang, f: &Font, out: &'b mut [u8]) -> &'b str {
-        match file_name(self.recorder.as_str()) {
+        match shown_name(lang, self.recorder.as_str()) {
             "" => tr_fmt(lang, "microphone.in_use", "", out),
             name => {
                 let mut short = [0u8; 96];
@@ -458,7 +464,7 @@ impl SoundUi {
         icon::draw(&mut c, icons::MIC, tile.x + 9, tile.y + 9, 22, color::nav_active_text());
         let (x, wide) = (card.x + 76, CARD_W - 96);
         let mut short = [0u8; 96];
-        let name = ui::shorten(&f.semibold16, file_name(path), 150, &mut short);
+        let name = ui::shorten(&f.semibold16, shown_name(lang, path), 150, &mut short);
         let mut buf = [0u8; 192];
         let title = tr_fmt(lang, "microphone.ask", name, &mut buf);
         f.semibold16.draw(&mut c, x, card.y + 36, title, color::foreground());

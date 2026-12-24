@@ -521,9 +521,9 @@ impl<'a> Desktop<'a> {
             outputs.iter().flatten().find(|o| o.primary).copied().unwrap_or(outputs[0].unwrap());
         let (w, h) = (p.width, p.height);
         let mut sound = SoundUi::new(d, &mut disk, (SOUND, TIMER_SOUND));
-        // The voice service records under audiod badge 5 for the
-        // assistant's panel, the only program it is given to (ADR-0109):
-        // the user is asked once, like for any program.
+        // The voice service records under audiod badge 5 for the Claude
+        // app, whose panel listens (ADR-0109): the user is asked once, like
+        // for any program, and the prompt names the assistant.
         if let Some(s) = sound.as_mut() {
             s.register(5, "/boot/voiced");
         }

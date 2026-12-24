@@ -348,6 +348,7 @@ volume.tip.muted = Volume: muted
 microphone.in_use = Microphone in use
 microphone.in_use_by = Microphone in use by {}
 microphone.ask = Let {} use the microphone?
+microphone.program.voiced = the assistant's voice input
 microphone.ask.text = It, and programs it starts, can record until you turn this off in Settings > System > Sound.
 microphone.allow = Allow
 microphone.deny = Don't allow

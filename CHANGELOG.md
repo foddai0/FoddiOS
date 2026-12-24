@@ -27,6 +27,11 @@ release moves it under its version when `develop` is merged into `main`.
   the server thread that has it) and where it is in its program. The boot
   tests ask for it when a line they wait for does not come, so a hang in a
   test log names the stuck call.
+- Talking to the assistant (ADR-0109): Ctrl+Shift+Space opens the
+  assistant's panel listening, and the sentence heard is sent as the
+  question, shown in the chat like a typed one. The microphone is asked
+  for once, as "the assistant's voice input". Only with a speech model in
+  `FoddiOS/models`, which the Models app does not offer yet.
 - Voice service (ADR-0109): `voiced` listens for one sentence through the
   microphone permission, lowers the music meanwhile, finds the end of the
   sentence from the silence after it and turns it into text on the
