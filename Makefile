@@ -2791,7 +2791,7 @@ test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	    "zlib version 1.3.1" "large_inflate(): OK" "inflate with dictionary: hello, hello!" \
 	    "winapps.exe: zlib's example passed and minigzip compressed and restored a file" \
 	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \
-	    "winapps.exe: Chromium's content_shell started and printed its version" \
+	    "winapps.exe: Chromium's content_shell rendered a page" \
 	    "winapps.exe: All real-program checks passed" "winrun: winapps.exe exited with code 72" || exit 1; \
 	  if grep -a "winapps.exe: FAILED" build/test/winappstest-$$fw.log; then exit 1; fi; \
 	done

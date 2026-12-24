@@ -177,27 +177,40 @@ static void bzip2_tests(void)
         printf("bzip2's own test passed: 6 files compressed and decompressed\n");
 }
 
-/* Chromium's content_shell, part 1: the browser process starts and
- * prints its version. */
+/* Chromium's content_shell, part 1: it loads a page in its web test
+ * mode and prints the page's text, which means the browser, its child
+ * processes and Blink ran. Chromium's sandbox is not supported yet
+ * (ADR-0133), so it runs with --no-sandbox. */
 static void chromium_tests(void)
 {
     const char *dir = "C:\\winapps\\chromium";
-    const char *out = "C:\\winapps\\chromium\\version.txt";
-    long code = run("C:\\winapps\\chromium\\content_shell.exe", "content_shell.exe --version", dir, NULL, out);
-    char text[256] = {0};
-    HANDLE f = CreateFileA(out, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    const char *page = "C:\\winapps\\chromium\\hello.html";
+    const char *out = "C:\\winapps\\chromium\\dump.txt";
+    HANDLE f = CreateFileA(page, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    if (f == INVALID_HANDLE_VALUE) {
+        fail("content_shell: writing the test page");
+        return;
+    }
+    const char *html = "<!DOCTYPE html><title>hello</title><script>testRunner.dumpAsText();</script>"
+                       "<p>FoddiOS runs Chromium</p>";
     DWORD n = 0;
+    WriteFile(f, html, (DWORD)strlen(html), &n, NULL);
+    CloseHandle(f);
+    long code = run("C:\\winapps\\chromium\\content_shell.exe",
+                    "content_shell.exe --no-sandbox --run-web-tests C:\\winapps\\chromium\\hello.html",
+                    dir, NULL, out);
+    char text[1024] = {0};
+    f = CreateFileA(out, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
     if (f != INVALID_HANDLE_VALUE) {
         ReadFile(f, text, sizeof text - 1, &n, NULL);
         CloseHandle(f);
     }
-    text[strcspn(text, "\r\n")] = 0;
-    printf("content_shell --version exited with code %ld and printed: %s\n", code, text);
-    if (code != 0 || strncmp(text, "Content Shell ", 14) != 0) {
-        fail("content_shell --version");
+    printf("content_shell exited with code %ld and printed: %s\n", code, text);
+    if (strstr(text, "FoddiOS runs Chromium") == NULL) {
+        fail("content_shell web test");
         return;
     }
-    printf("Chromium's content_shell started and printed its version\n");
+    printf("Chromium's content_shell rendered a page\n");
 }
 
 int main(void)
