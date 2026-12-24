@@ -44,8 +44,14 @@ libfoddi::entry!(main);
 
 const DISPLAY: Handle = 0;
 const SERVER: Handle = 1;
+/// The voice service (ADR-0109); the shell grants it to the panel.
+const VOICED: Handle = 2;
 /// Where the buffer shared with claude-d is mapped.
 const SHARED_BUF: u64 = 0x1000_0000;
+/// Where the buffer shared with voiced is mapped.
+const VOICE_BUF: u64 = 0x1100_0000;
+/// voiced signals this bit when what it hears changes.
+const TIMER_VOICE: u64 = 1 << 5;
 
 /// Window size at start.
 const W: i32 = 640;
@@ -199,6 +205,10 @@ struct App<'f> {
     decision: Option<bool>,
     /// The assistant's panel, when this is it and not a window.
     panel: Option<panel::Panel>,
+    /// The voice service, once the panel listened (ADR-0109).
+    voice: Option<libfoddi::voice::Voice>,
+    /// The microphone is open for the panel.
+    listening: bool,
 }
 
 /// A change that waits for the user.
@@ -566,6 +576,68 @@ impl<'f> App<'f> {
         self.input.clear();
         self.find_agent();
         self.present(d);
+    }
+
+    /// Starts listening for one sentence, which is then asked like typed
+    /// text (ADR-0109).
+    fn listen(&mut self, d: &Display) {
+        use libfoddi::voice::*;
+        if self.listening || self.busy != Busy::Idle || self.screen == Screen::Connect {
+            return;
+        }
+        if self.voice.is_none() {
+            match Voice::connect(VOICED, VOICE_BUF) {
+                Ok(mut v) => {
+                    if let Err(e) = v.watch(d.notification, TIMER_VOICE) {
+                        println!("claude: the voice service cannot tell us: error {e}");
+                        return;
+                    }
+                    self.voice = Some(v);
+                }
+                Err(e) => {
+                    println!("claude: no voice service: error {e}");
+                    return;
+                }
+            }
+        }
+        let lang = if self.lang == Lang::Italian { LANG_ITALIAN } else { LANG_ENGLISH };
+        let Some(v) = self.voice.as_mut() else { return };
+        match v.listen(lang) {
+            Ok(()) => {
+                self.listening = true;
+                println!("claude: listening");
+            }
+            Err(e) => println!("claude: cannot listen: error {e}"),
+        }
+        self.present(d);
+    }
+
+    /// voiced signalled: the sentence may be ready.
+    fn voice_changed(&mut self, d: &mut Display) {
+        use libfoddi::voice::*;
+        if !self.listening {
+            return;
+        }
+        let Some(v) = self.voice.as_mut() else { return };
+        let Ok((s, text)) = v.state() else { return };
+        match s.state {
+            STATE_HEARD => {
+                self.listening = false;
+                // What was said is the user's: the journal only gets its length.
+                println!("claude: heard a sentence, {} characters", text.chars().count());
+                self.input.clear();
+                for ch in text.chars() {
+                    self.input.key(ch as u32);
+                }
+                self.send(d);
+            }
+            STATE_NOTHING | STATE_FAILED | STATE_IDLE => {
+                self.listening = false;
+                println!("claude: nothing heard");
+                self.present(d);
+            }
+            _ => {}
+        }
     }
 
     fn send(&mut self, d: &mut Display) {
@@ -1320,6 +1392,8 @@ fn main() -> i32 {
         confirm: None,
         decision: None,
         panel,
+        voice: None,
+        listening: false,
     };
     app.find_agent();
     if app.panel.is_some() {
@@ -1350,6 +1424,9 @@ fn main() -> i32 {
             if app.event(&mut d, e) {
                 return 0;
             }
+        }
+        if bits & TIMER_VOICE != 0 {
+            app.voice_changed(&mut d);
         }
         if bits & panel::TIMER_GROW != 0 {
             app.panel_tick(&d);

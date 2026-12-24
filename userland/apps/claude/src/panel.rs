@@ -203,7 +203,8 @@ pub fn draw_field(c: &mut Canvas, f: &Fonts, app: &App) {
     let end = if app.is_claude() { web().x } else { send().x };
     let input = app.input.as_str();
     let caret = if input.is_empty() {
-        let hint = tr(app.lang, "claude.panel.hint");
+        let hint = if app.listening { "claude.panel.listening" } else { "claude.panel.hint" };
+        let hint = tr(app.lang, hint);
         f.regular14.draw_centered_v(c, x + 3, r.y, r.h, hint, color::muted());
         x
     } else {
@@ -290,13 +291,17 @@ impl App<'_> {
         p.size = Size::Chat;
         (p.from, p.to) = (p.origin, p.origin);
         p.go(d, anim::MEDIUM, connect);
-        if typed != 0 && !connect {
+        let listen = typed == libfoddi::voice::SUMMON_LISTEN;
+        if typed != 0 && !connect && !listen {
             self.input.key(typed);
         }
         self.caret = true;
         self.present(d);
         if let Some(s) = &self.win {
             let _ = d.show(s, true);
+        }
+        if listen {
+            self.listen(d);
         }
     }
 
@@ -353,7 +358,9 @@ impl App<'_> {
         }
         if e.is(EventKind::Summon) {
             let just = syscall::uptime_ms() - p.dismissed_ms < JUST_MS && p.dismissed_ms != 0;
-            if p.shown() {
+            if p.shown() && e.position == libfoddi::voice::SUMMON_LISTEN {
+                self.listen(d);
+            } else if p.shown() {
                 self.panel_hide(d);
             } else if !just || e.position != 0 {
                 let (w, h) = ((e.code >> 16) as i32, (e.code & 0xffff) as i32);

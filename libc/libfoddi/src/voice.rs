@@ -34,6 +34,10 @@ pub const VOICE_WATCH: u64 = 5;
 /// Reply: `data[0]` `INFO_*` flags.
 pub const VOICE_INFO: u64 = 6;
 
+/// The "character typed" of a summon of the assistant's panel that makes
+/// it listen instead (above every Unicode scalar value).
+pub const SUMMON_LISTEN: u32 = 0x11_0000;
+
 pub const LANG_ENGLISH: u64 = 0;
 pub const LANG_ITALIAN: u64 = 1;
 
