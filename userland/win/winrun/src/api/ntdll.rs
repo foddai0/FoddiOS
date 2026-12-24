@@ -959,14 +959,6 @@ extern "win64" fn ZwQuerySystemInformation(
     NtQuerySystemInformation(class, out, len, ret)
 }
 
-// ---- Objects -----------------------------------------------------------------------
-
-const OBJECT_BASIC_INFORMATION: u32 = 0;
-const OBJECT_NAME_INFORMATION: u32 = 1;
-const OBJECT_TYPE_INFORMATION: u32 = 2;
-const OBJECT_HANDLE_FLAG_INFORMATION: u32 = 4;
-
-/// The NT type name of what a handle holds.
 // ---- Function tables of generated code --------------------------------------------
 
 /// `RtlAddGrowableFunctionTable(table, functions, count, max, rangeBase,
@@ -992,6 +984,13 @@ extern "win64" fn RtlAddGrowableFunctionTable(
 extern "win64" fn RtlGrowFunctionTable(_table: u64, _count: u32) {}
 
 extern "win64" fn RtlDeleteGrowableFunctionTable(_table: u64) {}
+
+// ---- Objects -----------------------------------------------------------------------
+
+const OBJECT_BASIC_INFORMATION: u32 = 0;
+const OBJECT_NAME_INFORMATION: u32 = 1;
+const OBJECT_TYPE_INFORMATION: u32 = 2;
+const OBJECT_HANDLE_FLAG_INFORMATION: u32 = 4;
 
 /// The access a handle grants: the mask it was duplicated with, else what
 /// Windows grants by default for its kind of object. Files and pipes are
@@ -1022,6 +1021,7 @@ pub(super) fn kind_name(handle: u64) -> Option<&'static str> {
     type_name(handle)
 }
 
+/// The NT type name of what a handle holds.
 fn type_name(handle: u64) -> Option<&'static str> {
     if handle == CURRENT_PROCESS {
         return Some("Process");
