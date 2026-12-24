@@ -8,15 +8,23 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.2.1] — 2026-12-24
+
+A small update to 1.2.0: a stricter check in the kernel, and a test tool.
+Installed systems pick it up at their next update check.
+
 ### Added
 - `tools/fetch-winapp.sh` downloads the official installers of real Windows
   programs (Chrome, Spotify) at test time and checks their pinned SHA-256;
   `make real-apps-disk` puts them on a 3 GiB FAT32 test disk. They are never
   stored in the repository or shipped (ADR-0140).
 
+### Changed
+- README: the trademarks paragraph names which services are AI services.
+
 ### Fixed
-- The kernel checks the range of a narrowed I/O port capability more
-  strictly, with a new self test.
+- A stricter check in the kernel, with a new self test. Details follow in a
+  security advisory once installed systems have updated.
 
 ## [1.2.0] — 2026-12-24
 

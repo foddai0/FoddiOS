@@ -124,6 +124,18 @@ the boot checks, so it never writes test files to their disk.
    API and links to `https://github.com/foddai0/foddios/releases/latest`,
    so nothing needs to change there.
 
+### Signing files built on another machine
+
+The build is not byte for byte the same on every machine (paths and tool
+versions end up in the programs), so sign the files that will be uploaded,
+not a copy built elsewhere. When the release key and the upload are on
+different machines, build on the uploading one, rebuild its package from
+`build/initrd.tar` the way `tools/release.py` does (it rewrites the tar), and
+send the sizes and SHA-256 sums of the package and of each `app-*.elf` to the
+machine with the key, which signs a manifest over them; check the signature
+against `tools/keys/release-update.pub` before uploading. 1.2.0 was made this
+way.
+
 ## Checking the real path
 
 `tools/real-update-check.sh [FROM-TAG]` installs a published release's ISO
