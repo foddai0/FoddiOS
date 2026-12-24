@@ -197,7 +197,7 @@ fn get_object(h: u64, size: i32, out: u64, unicode: bool) -> i32 {
             }
             need as i32
         }
-        Object::Dc(_) => 0,
+        Object::Dc(_) | Object::Region(_) => 0,
     }
 }
 
@@ -593,13 +593,23 @@ extern "win64" fn IntersectClipRect(dc: u64, l: i32, t: i32, r: i32, b: i32) -> 
     })
 }
 
-/// Only removing the clip (a null region) is supported.
+/// A null region removes the clip; a region clips to its bounding box
+/// (exact for the rectangular regions programs mostly use).
 extern "win64" fn SelectClipRgn(dc: u64, region: u64) -> i32 {
-    with_dc(dc, 0, |d| {
-        if region == 0 {
-            d.clip = None;
+    let bounds = if region == 0 {
+        None
+    } else {
+        match gdi::get(region) {
+            Some(Object::Region(rects)) => Some(super::gdiextra::bounds(rects)),
+            _ => return 0,
         }
-        2
+    };
+    with_dc(dc, 0, |d| {
+        d.clip = bounds;
+        match bounds {
+            Some(b) if b.is_empty() => 1,
+            _ => 2,
+        }
     })
 }
 
@@ -893,7 +903,7 @@ extern "win64" fn StretchBlt(
 
 /// The pixels of a DIB the program passes (`BITMAPINFO` and bits), as a
 /// top-down 32-bit image: 32, 24, 8, 4 and 1 bits per pixel, uncompressed.
-fn dib_pixels(bmi: u64, bits: u64) -> Option<(Vec<u32>, i32, i32)> {
+pub(super) fn dib_pixels(bmi: u64, bits: u64) -> Option<(Vec<u32>, i32, i32)> {
     let header = rd32(bmi, 0) as u64;
     let w = rd32(bmi, 4) as i32;
     let h = rd32(bmi, 8) as i32;

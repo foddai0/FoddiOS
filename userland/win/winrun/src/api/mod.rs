@@ -39,6 +39,7 @@ pub mod filemap;
 pub mod folders;
 pub mod fonts;
 pub mod gdi32;
+pub mod gdiextra;
 pub mod gdiplus;
 pub mod iconapi;
 pub mod imm32;
@@ -163,7 +164,7 @@ fn ole32_lookup(name: &[u8]) -> Option<usize> {
 
 /// GDI32.dll: drawing, and fonts in their own module.
 fn gdi32_lookup(name: &[u8]) -> Option<usize> {
-    gdi32::lookup(name).or_else(|| fonts::lookup(name))
+    gdi32::lookup(name).or_else(|| fonts::lookup(name)).or_else(|| gdiextra::lookup(name))
 }
 
 /// COMDLG32.dll: file dialogs, then the colour, font and print dialogs.
