@@ -50,7 +50,7 @@ MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
 WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
-.PHONY: test-lowmem test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers fuzz-frd
+.PHONY: real-apps-disk test-lowmem test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers fuzz-frd
 
 all: iso
 
@@ -3437,6 +3437,28 @@ test-lowmem: release-iso
 	      "shell: desktop ready" "files: ready" || exit 1; \
 	  echo "low memory ($(LOWMEM_MEM), $$fw): ok"; \
 	done
+
+# Real Windows programs (ADR-0140): the makers' official installers,
+# fetched at test time by tools/fetch-winapp.sh into build/real-apps/ and
+# checked against the sums pinned in tools/real-apps/installers.txt. They
+# go only onto this test disk (FAT32, REAL_APPS_SIZE, sparse), under
+# \Installers: never into the repository or an image. Not part of `make
+# test`: the installers need the makers' download servers.
+REAL_APPS_SIZE ?= 3G
+REAL_APPS ?= chrome spotify
+REAL_APPS_DISK := build/disk-real-apps.img
+real-apps-disk:
+	tools/fetch-winapp.sh $(REAL_APPS)
+	truncate -s 0 $(REAL_APPS_DISK) 2>/dev/null || true
+	truncate -s $(REAL_APPS_SIZE) $(REAL_APPS_DISK)
+	mformat -i $(REAL_APPS_DISK) -F -v REALAPPS ::
+	mmd -i $(REAL_APPS_DISK) ::/Installers
+	for n in $(REAL_APPS); do \
+	  f=$$(awk -v n="$$n" '$$1 == n { print $$2 }' tools/real-apps/installers.txt); \
+	  mcopy -i $(REAL_APPS_DISK) build/real-apps/$$f ::/Installers/ || exit 1; \
+	done
+	mdir -i $(REAL_APPS_DISK) ::/Installers
+	@echo "==> $(REAL_APPS_DISK)"
 
 # Other AI programs (ADR-0101). A test program with a key of its own finds
 # the tools, reads the health report and a file, and asks twice to delete a

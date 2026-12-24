@@ -8,6 +8,12 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- `tools/fetch-winapp.sh` downloads the official installers of real Windows
+  programs (Chrome, Spotify) at test time and checks their pinned SHA-256;
+  `make real-apps-disk` puts them on a 3 GiB FAT32 test disk. They are never
+  stored in the repository or shipped (ADR-0140).
+
 ## [1.2.0] — 2026-12-24
 
 Everything merged into `develop` since 1.1.0. Highlights: the first built-in
