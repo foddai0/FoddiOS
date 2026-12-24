@@ -353,7 +353,12 @@ const INIT_ONCE_INIT_FAILED: u32 = 4;
 /// `InitOnceBeginInitialize`: the first caller gets `pending` TRUE and
 /// runs the initialization itself, then calls `InitOnceComplete`; others
 /// wait for it (or, with `INIT_ONCE_CHECK_ONLY`, only look).
-extern "win64" fn InitOnceBeginInitialize(once: u64, flags: u32, pending: *mut BOOL, context: *mut u64) -> BOOL {
+extern "win64" fn InitOnceBeginInitialize(
+    once: u64,
+    flags: u32,
+    pending: *mut BOOL,
+    context: *mut u64,
+) -> BOOL {
     let w = word(once);
     // SAFETY: the INIT_ONCE is 8 bytes, 8-byte aligned.
     let whole = unsafe { &*(once as *const AtomicU64) };

@@ -645,7 +645,12 @@ pub(super) extern "win64" fn VirtualFree(addr: u64, size: usize, kind: u32) -> B
 }
 
 /// Changes the protection of committed pages or of pages of the image.
-pub(super) extern "win64" fn VirtualProtect(addr: u64, size: usize, protect: u32, old: *mut u32) -> BOOL {
+pub(super) extern "win64" fn VirtualProtect(
+    addr: u64,
+    size: usize,
+    protect: u32,
+    old: *mut u32,
+) -> BOOL {
     let Some(protect) = memory::protection(protect) else {
         return fail(error::INVALID_PARAMETER, FALSE);
     };

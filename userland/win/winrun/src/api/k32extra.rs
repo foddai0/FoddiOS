@@ -264,11 +264,23 @@ fn times(creation: *mut u64, exit: *mut u64, kernel: *mut u64, user: *mut u64) -
     TRUE
 }
 
-extern "win64" fn GetProcessTimes(_p: u64, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> BOOL {
+extern "win64" fn GetProcessTimes(
+    _p: u64,
+    c: *mut u64,
+    e: *mut u64,
+    k: *mut u64,
+    u: *mut u64,
+) -> BOOL {
     times(c, e, k, u)
 }
 
-extern "win64" fn GetThreadTimes(_t: u64, c: *mut u64, e: *mut u64, k: *mut u64, u: *mut u64) -> BOOL {
+extern "win64" fn GetThreadTimes(
+    _t: u64,
+    c: *mut u64,
+    e: *mut u64,
+    k: *mut u64,
+    u: *mut u64,
+) -> BOOL {
     times(c, e, k, u)
 }
 
@@ -296,7 +308,12 @@ extern "win64" fn SetProcessInformation(_p: u64, _class: u32, _info: u64, _size:
 }
 
 /// No mitigation policy is on; the structures read as zero.
-extern "win64" fn GetProcessMitigationPolicy(_p: u64, _policy: u32, buf: *mut u8, size: usize) -> BOOL {
+extern "win64" fn GetProcessMitigationPolicy(
+    _p: u64,
+    _policy: u32,
+    buf: *mut u8,
+    size: usize,
+) -> BOOL {
     if buf.is_null() {
         return fail(error::INVALID_PARAMETER, FALSE);
     }
@@ -343,7 +360,12 @@ extern "win64" fn FreeLibraryAndExitThread(module: u64, code: u32) -> ! {
     super::synch::ExitThread(code)
 }
 
-extern "win64" fn QueryFullProcessImageNameW(process: u64, _flags: u32, buf: *mut u16, size: *mut u32) -> BOOL {
+extern "win64" fn QueryFullProcessImageNameW(
+    process: u64,
+    _flags: u32,
+    buf: *mut u16,
+    size: *mut u32,
+) -> BOOL {
     if !own_process(process) || size.is_null() {
         return fail(error::ACCESS_DENIED, FALSE);
     }
@@ -359,7 +381,13 @@ extern "win64" fn QueryFullProcessImageNameW(process: u64, _flags: u32, buf: *mu
 
 // ---- Memory of a process ---------------------------------------------------
 
-extern "win64" fn VirtualAllocEx(process: u64, addr: u64, size: usize, kind: u32, protect: u32) -> u64 {
+extern "win64" fn VirtualAllocEx(
+    process: u64,
+    addr: u64,
+    size: usize,
+    kind: u32,
+    protect: u32,
+) -> u64 {
     if !own_process(process) {
         return fail(error::ACCESS_DENIED, 0);
     }
@@ -373,7 +401,13 @@ extern "win64" fn VirtualFreeEx(process: u64, addr: u64, size: usize, kind: u32)
     k32::VirtualFree(addr, size, kind)
 }
 
-extern "win64" fn VirtualProtectEx(process: u64, addr: u64, size: usize, protect: u32, old: *mut u32) -> BOOL {
+extern "win64" fn VirtualProtectEx(
+    process: u64,
+    addr: u64,
+    size: usize,
+    protect: u32,
+    old: *mut u32,
+) -> BOOL {
     if !own_process(process) {
         return fail(error::ACCESS_DENIED, FALSE);
     }
@@ -392,11 +426,23 @@ fn copy_own(process: u64, from: u64, to: u64, size: usize, done: *mut usize) -> 
     TRUE
 }
 
-extern "win64" fn ReadProcessMemory(process: u64, addr: u64, buf: u64, size: usize, done: *mut usize) -> BOOL {
+extern "win64" fn ReadProcessMemory(
+    process: u64,
+    addr: u64,
+    buf: u64,
+    size: usize,
+    done: *mut usize,
+) -> BOOL {
     copy_own(process, addr, buf, size, done)
 }
 
-extern "win64" fn WriteProcessMemory(process: u64, addr: u64, buf: u64, size: usize, done: *mut usize) -> BOOL {
+extern "win64" fn WriteProcessMemory(
+    process: u64,
+    addr: u64,
+    buf: u64,
+    size: usize,
+    done: *mut usize,
+) -> BOOL {
     copy_own(process, buf, addr, size, done)
 }
 
@@ -429,7 +475,12 @@ extern "win64" fn DiscardVirtualMemory(_addr: u64, _size: usize) -> u32 {
     0
 }
 
-extern "win64" fn PrefetchVirtualMemory(_process: u64, _count: usize, _entries: u64, _flags: u32) -> BOOL {
+extern "win64" fn PrefetchVirtualMemory(
+    _process: u64,
+    _count: usize,
+    _entries: u64,
+    _flags: u32,
+) -> BOOL {
     TRUE
 }
 
@@ -492,7 +543,12 @@ fn modules() -> Vec<(u64, u64, u64)> {
     list
 }
 
-extern "win64" fn K32EnumProcessModules(process: u64, out: *mut u64, cb: u32, needed: *mut u32) -> BOOL {
+extern "win64" fn K32EnumProcessModules(
+    process: u64,
+    out: *mut u64,
+    cb: u32,
+    needed: *mut u32,
+) -> BOOL {
     if !own_process(process) {
         return fail(error::ACCESS_DENIED, FALSE);
     }
@@ -505,7 +561,12 @@ extern "win64" fn K32EnumProcessModules(process: u64, out: *mut u64, cb: u32, ne
     TRUE
 }
 
-extern "win64" fn K32GetModuleInformation(process: u64, module: u64, out: *mut u64, cb: u32) -> BOOL {
+extern "win64" fn K32GetModuleInformation(
+    process: u64,
+    module: u64,
+    out: *mut u64,
+    cb: u32,
+) -> BOOL {
     if !own_process(process) || out.is_null() || cb < 24 {
         return fail(error::INVALID_PARAMETER, FALSE);
     }
@@ -522,7 +583,12 @@ extern "win64" fn K32GetModuleInformation(process: u64, module: u64, out: *mut u
     TRUE
 }
 
-extern "win64" fn K32GetModuleFileNameExA(process: u64, module: u64, buf: *mut u8, size: u32) -> u32 {
+extern "win64" fn K32GetModuleFileNameExA(
+    process: u64,
+    module: u64,
+    buf: *mut u8,
+    size: u32,
+) -> u32 {
     if !own_process(process) {
         return fail(error::ACCESS_DENIED, 0);
     }
@@ -537,7 +603,12 @@ extern "win64" fn RtlPcToFileHeader(pc: u64, base: *mut u64) -> u64 {
 }
 
 /// No stack walk yet: no frames.
-extern "win64" fn RtlCaptureStackBackTrace(_skip: u32, _count: u32, _frames: u64, hash: *mut u32) -> u16 {
+extern "win64" fn RtlCaptureStackBackTrace(
+    _skip: u32,
+    _count: u32,
+    _frames: u64,
+    hash: *mut u32,
+) -> u16 {
     put(hash, 0);
     0
 }
@@ -587,7 +658,13 @@ extern "win64" fn HeapWalk(_heap: u64, _entry: u64) -> BOOL {
 
 // ---- System, power, locales ------------------------------------------------
 
-extern "win64" fn GetProductInfo(_major: u32, _minor: u32, _sp_major: u32, _sp_minor: u32, kind: *mut u32) -> BOOL {
+extern "win64" fn GetProductInfo(
+    _major: u32,
+    _minor: u32,
+    _sp_major: u32,
+    _sp_minor: u32,
+    kind: *mut u32,
+) -> BOOL {
     put(kind, 0x30); // PRODUCT_PROFESSIONAL
     TRUE
 }
@@ -622,7 +699,12 @@ extern "win64" fn PowerClearRequest(_request: u64, _kind: u32) -> BOOL {
     TRUE
 }
 
-extern "win64" fn GetThreadPreferredUILanguages(flags: u32, count: *mut u32, out: u64, cap: *mut u32) -> BOOL {
+extern "win64" fn GetThreadPreferredUILanguages(
+    flags: u32,
+    count: *mut u32,
+    out: u64,
+    cap: *mut u32,
+) -> BOOL {
     super::nls::GetUserPreferredUILanguages(flags & 0xC, count, out, cap)
 }
 
@@ -653,7 +735,10 @@ extern "win64" fn EnumSystemLocalesEx(
     TRUE
 }
 
-extern "win64" fn EnumSystemLocalesW(callback: extern "win64" fn(*const u16) -> BOOL, _flags: u32) -> BOOL {
+extern "win64" fn EnumSystemLocalesW(
+    callback: extern "win64" fn(*const u16) -> BOOL,
+    _flags: u32,
+) -> BOOL {
     for (_, id) in LOCALES {
         let w: Vec<u16> = id.encode_utf16().chain([0]).collect();
         if callback(w.as_ptr()) == 0 {
@@ -667,7 +752,10 @@ extern "win64" fn ResolveLocaleName(name: *const u16, out: *mut u16, size: i32) 
     let text = if name.is_null() { "en-US".into() } else { super::fileapi::w(name) };
     let resolved = LOCALES
         .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case(&text) || n[..2].eq_ignore_ascii_case(text.get(..2).unwrap_or("")))
+        .find(|(n, _)| {
+            n.eq_ignore_ascii_case(&text)
+                || n[..2].eq_ignore_ascii_case(text.get(..2).unwrap_or(""))
+        })
         .map_or("en-US", |l| l.0);
     let w: Vec<u16> = resolved.encode_utf16().chain([0]).collect();
     if out.is_null() || size < w.len() as i32 {
@@ -942,7 +1030,13 @@ extern "win64" fn GetPackagePathByFullName(_name: u64, _len: *mut u32, _path: u6
     ERROR_NOT_FOUND as i32
 }
 
-extern "win64" fn GetPackagesByPackageFamily(_family: u64, count: *mut u32, _names: u64, len: *mut u32, _buf: u64) -> i32 {
+extern "win64" fn GetPackagesByPackageFamily(
+    _family: u64,
+    count: *mut u32,
+    _names: u64,
+    len: *mut u32,
+    _buf: u64,
+) -> i32 {
     put(count, 0);
     put(len, 0);
     0

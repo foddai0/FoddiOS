@@ -274,7 +274,10 @@ fn acl_used(p: *const u8) -> usize {
 }
 
 extern "win64" fn InitializeAcl(acl: *mut u8, size: u32, revision: u32) -> BOOL {
-    if acl.is_null() || size < 8 || !(ACL_REVISION as u32..=ACL_REVISION_DS as u32).contains(&revision) {
+    if acl.is_null()
+        || size < 8
+        || !(ACL_REVISION as u32..=ACL_REVISION_DS as u32).contains(&revision)
+    {
         return fail(error::INVALID_PARAMETER, FALSE);
     }
     // SAFETY: the program's buffer of `size` bytes, at least 8.
@@ -356,7 +359,12 @@ fn sid_or_fail(sid: *const u8) -> Result<Sid, BOOL> {
     read_sid(sid).ok_or_else(|| fail(ERROR_INVALID_SID, FALSE))
 }
 
-extern "win64" fn AddAccessAllowedAce(acl: *mut u8, revision: u32, mask: u32, sid: *const u8) -> BOOL {
+extern "win64" fn AddAccessAllowedAce(
+    acl: *mut u8,
+    revision: u32,
+    mask: u32,
+    sid: *const u8,
+) -> BOOL {
     AddAccessAllowedAceEx(acl, revision, 0, mask, sid)
 }
 
@@ -368,12 +376,21 @@ extern "win64" fn AddAccessAllowedAceEx(
     sid: *const u8,
 ) -> BOOL {
     match sid_or_fail(sid) {
-        Ok(sid) => append(acl, revision, Ace { kind: ACCESS_ALLOWED_ACE_TYPE, flags: flags as u8, mask, sid }),
+        Ok(sid) => append(
+            acl,
+            revision,
+            Ace { kind: ACCESS_ALLOWED_ACE_TYPE, flags: flags as u8, mask, sid },
+        ),
         Err(e) => e,
     }
 }
 
-extern "win64" fn AddAccessDeniedAce(acl: *mut u8, revision: u32, mask: u32, sid: *const u8) -> BOOL {
+extern "win64" fn AddAccessDeniedAce(
+    acl: *mut u8,
+    revision: u32,
+    mask: u32,
+    sid: *const u8,
+) -> BOOL {
     match sid_or_fail(sid) {
         Ok(sid) => append(acl, revision, Ace { kind: ACCESS_DENIED_ACE_TYPE, flags: 0, mask, sid }),
         Err(e) => e,
@@ -418,7 +435,9 @@ extern "win64" fn MapGenericMask(mask: *mut u32, mapping: *const u32) {
     // SAFETY: the program's mask and its GENERIC_MAPPING (four masks).
     unsafe {
         let mut m = mask.read_unaligned();
-        for (i, bit) in [GENERIC_READ, GENERIC_WRITE, GENERIC_EXECUTE, GENERIC_ALL].into_iter().enumerate() {
+        for (i, bit) in
+            [GENERIC_READ, GENERIC_WRITE, GENERIC_EXECUTE, GENERIC_ALL].into_iter().enumerate()
+        {
             if m & bit != 0 {
                 m |= mapping.add(i).read_unaligned();
             }
@@ -447,7 +466,8 @@ impl Descriptor {
         let mut control = self.control | SE_SELF_RELATIVE;
         control &= !(SE_DACL_PRESENT | SE_SACL_PRESENT);
         let mut offsets = [0u32; 4];
-        for (i, part) in [&self.owner, &self.group, &self.sacl, &self.dacl].into_iter().enumerate() {
+        for (i, part) in [&self.owner, &self.group, &self.sacl, &self.dacl].into_iter().enumerate()
+        {
             if let Some(bytes) = part {
                 offsets[i] = out.len() as u32;
                 out.extend_from_slice(bytes);
@@ -664,7 +684,11 @@ extern "win64" fn GetSecurityDescriptorLength(sd: *const u8) -> u32 {
     Descriptor::read(sd).map_or(0, |d| d.relative().len() as u32)
 }
 
-extern "win64" fn GetSecurityDescriptorControl(sd: *const u8, control: *mut u16, revision: *mut u32) -> BOOL {
+extern "win64" fn GetSecurityDescriptorControl(
+    sd: *const u8,
+    control: *mut u16,
+    revision: *mut u32,
+) -> BOOL {
     if sd.is_null() {
         return fail(ERROR_INVALID_SECURITY_DESCR, FALSE);
     }
@@ -684,7 +708,15 @@ fn part_at(sd: *const u8, i: usize) -> u64 {
     }
 }
 
-fn get_acl(sd: *const u8, i: usize, bit: u16, defaulted_bit: u16, present: *mut BOOL, acl: *mut u64, defaulted: *mut BOOL) -> BOOL {
+fn get_acl(
+    sd: *const u8,
+    i: usize,
+    bit: u16,
+    defaulted_bit: u16,
+    present: *mut BOOL,
+    acl: *mut u64,
+    defaulted: *mut BOOL,
+) -> BOOL {
     if sd.is_null() || rd8(sd, 0) != 1 {
         return fail(ERROR_INVALID_SECURITY_DESCR, FALSE);
     }
@@ -698,15 +730,31 @@ fn get_acl(sd: *const u8, i: usize, bit: u16, defaulted_bit: u16, present: *mut 
     TRUE
 }
 
-extern "win64" fn GetSecurityDescriptorDacl(sd: *const u8, present: *mut BOOL, acl: *mut u64, defaulted: *mut BOOL) -> BOOL {
+extern "win64" fn GetSecurityDescriptorDacl(
+    sd: *const u8,
+    present: *mut BOOL,
+    acl: *mut u64,
+    defaulted: *mut BOOL,
+) -> BOOL {
     get_acl(sd, 3, SE_DACL_PRESENT, SE_DACL_DEFAULTED, present, acl, defaulted)
 }
 
-extern "win64" fn GetSecurityDescriptorSacl(sd: *const u8, present: *mut BOOL, acl: *mut u64, defaulted: *mut BOOL) -> BOOL {
+extern "win64" fn GetSecurityDescriptorSacl(
+    sd: *const u8,
+    present: *mut BOOL,
+    acl: *mut u64,
+    defaulted: *mut BOOL,
+) -> BOOL {
     get_acl(sd, 2, SE_SACL_PRESENT, SE_SACL_DEFAULTED, present, acl, defaulted)
 }
 
-fn get_sid(sd: *const u8, i: usize, defaulted_bit: u16, sid: *mut u64, defaulted: *mut BOOL) -> BOOL {
+fn get_sid(
+    sd: *const u8,
+    i: usize,
+    defaulted_bit: u16,
+    sid: *mut u64,
+    defaulted: *mut BOOL,
+) -> BOOL {
     if sd.is_null() || rd8(sd, 0) != 1 {
         return fail(ERROR_INVALID_SECURITY_DESCR, FALSE);
     }
@@ -715,11 +763,19 @@ fn get_sid(sd: *const u8, i: usize, defaulted_bit: u16, sid: *mut u64, defaulted
     TRUE
 }
 
-extern "win64" fn GetSecurityDescriptorOwner(sd: *const u8, sid: *mut u64, defaulted: *mut BOOL) -> BOOL {
+extern "win64" fn GetSecurityDescriptorOwner(
+    sd: *const u8,
+    sid: *mut u64,
+    defaulted: *mut BOOL,
+) -> BOOL {
     get_sid(sd, 0, SE_OWNER_DEFAULTED, sid, defaulted)
 }
 
-extern "win64" fn GetSecurityDescriptorGroup(sd: *const u8, sid: *mut u64, defaulted: *mut BOOL) -> BOOL {
+extern "win64" fn GetSecurityDescriptorGroup(
+    sd: *const u8,
+    sid: *mut u64,
+    defaulted: *mut BOOL,
+) -> BOOL {
     get_sid(sd, 1, SE_GROUP_DEFAULTED, sid, defaulted)
 }
 
@@ -734,13 +790,25 @@ fn set_part(sd: *mut u8, i: usize, value: u64, set: u16, clear: u16) -> BOOL {
     TRUE
 }
 
-extern "win64" fn SetSecurityDescriptorDacl(sd: *mut u8, present: BOOL, acl: u64, defaulted: BOOL) -> BOOL {
-    let set = if present != 0 { SE_DACL_PRESENT } else { 0 } | if defaulted != 0 { SE_DACL_DEFAULTED } else { 0 };
+extern "win64" fn SetSecurityDescriptorDacl(
+    sd: *mut u8,
+    present: BOOL,
+    acl: u64,
+    defaulted: BOOL,
+) -> BOOL {
+    let set = if present != 0 { SE_DACL_PRESENT } else { 0 }
+        | if defaulted != 0 { SE_DACL_DEFAULTED } else { 0 };
     set_part(sd, 3, if present != 0 { acl } else { 0 }, set, SE_DACL_PRESENT | SE_DACL_DEFAULTED)
 }
 
-extern "win64" fn SetSecurityDescriptorSacl(sd: *mut u8, present: BOOL, acl: u64, defaulted: BOOL) -> BOOL {
-    let set = if present != 0 { SE_SACL_PRESENT } else { 0 } | if defaulted != 0 { SE_SACL_DEFAULTED } else { 0 };
+extern "win64" fn SetSecurityDescriptorSacl(
+    sd: *mut u8,
+    present: BOOL,
+    acl: u64,
+    defaulted: BOOL,
+) -> BOOL {
+    let set = if present != 0 { SE_SACL_PRESENT } else { 0 }
+        | if defaulted != 0 { SE_SACL_DEFAULTED } else { 0 };
     set_part(sd, 2, if present != 0 { acl } else { 0 }, set, SE_SACL_PRESENT | SE_SACL_DEFAULTED)
 }
 
@@ -873,7 +941,12 @@ fn trustee_sid(form: u32, name: u64) -> Option<Sid> {
     }
 }
 
-extern "win64" fn SetEntriesInAclW(count: u32, entries: *const u8, old: *const u8, out: *mut u64) -> u32 {
+extern "win64" fn SetEntriesInAclW(
+    count: u32,
+    entries: *const u8,
+    old: *const u8,
+    out: *mut u64,
+) -> u32 {
     if out.is_null() || (count != 0 && entries.is_null()) {
         return error::INVALID_PARAMETER;
     }
@@ -893,14 +966,22 @@ extern "win64" fn SetEntriesInAclW(count: u32, entries: *const u8, old: *const u
         let e = unsafe { entries.add(i * EXPLICIT_ACCESS_SIZE) };
         let (mask, mode, inherit) = (rd32(e, 0), rd32(e, 4), rd32(e, 8));
         let Some(sid) = trustee_sid(rd32(e, 28), rd64(e, 40)) else { return ERROR_NONE_MAPPED };
-        let flags = (inherit as u8) & (OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE | NO_PROPAGATE_INHERIT_ACE | INHERIT_ONLY_ACE);
+        let flags = (inherit as u8)
+            & (OBJECT_INHERIT_ACE
+                | CONTAINER_INHERIT_ACE
+                | NO_PROPAGATE_INHERIT_ACE
+                | INHERIT_ONLY_ACE);
         match mode {
-            GRANT_ACCESS => allowed.push(Ace { kind: ACCESS_ALLOWED_ACE_TYPE, flags, mask, sid }.bytes()),
+            GRANT_ACCESS => {
+                allowed.push(Ace { kind: ACCESS_ALLOWED_ACE_TYPE, flags, mask, sid }.bytes())
+            }
             SET_ACCESS => {
                 drop.push(sid.clone());
                 allowed.push(Ace { kind: ACCESS_ALLOWED_ACE_TYPE, flags, mask, sid }.bytes());
             }
-            DENY_ACCESS => denied.push(Ace { kind: ACCESS_DENIED_ACE_TYPE, flags, mask, sid }.bytes()),
+            DENY_ACCESS => {
+                denied.push(Ace { kind: ACCESS_DENIED_ACE_TYPE, flags, mask, sid }.bytes())
+            }
             REVOKE_ACCESS => drop.push(sid),
             _ => return error::INVALID_PARAMETER,
         }
@@ -959,8 +1040,11 @@ const ACE_FLAGS: &[(&str, u8)] = &[
     ("ID", INHERITED_ACE),
 ];
 
-const ACE_TYPES: &[(&str, u8)] =
-    &[("A", ACCESS_ALLOWED_ACE_TYPE), ("D", ACCESS_DENIED_ACE_TYPE), ("ML", SYSTEM_MANDATORY_LABEL_ACE_TYPE)];
+const ACE_TYPES: &[(&str, u8)] = &[
+    ("A", ACCESS_ALLOWED_ACE_TYPE),
+    ("D", ACCESS_DENIED_ACE_TYPE),
+    ("ML", SYSTEM_MANDATORY_LABEL_ACE_TYPE),
+];
 
 /// A SID in SDDL: an alias (with OW and CO for the user) or "S-1-...".
 fn sddl_sid(text: &str) -> Option<Sid> {
@@ -972,7 +1056,7 @@ fn sddl_sid(text: &str) -> Option<Sid> {
 
 /// Splits `text` into codes of two letters.
 fn pairs(text: &str) -> Option<Vec<&str>> {
-    if text.len() % 2 != 0 || !text.is_ascii() {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
         return None;
     }
     Some((0..text.len()).step_by(2).map(|i| &text[i..i + 2]).collect())
@@ -1014,10 +1098,8 @@ fn sddl_acl(text: &str) -> Option<(u16, Vec<u8>)> {
         } else if let Some(r) = f.strip_prefix("AI") {
             control |= SE_DACL_AUTO_INHERITED;
             f = r;
-        } else if let Some(r) = f.strip_prefix("AR") {
-            f = r;
         } else {
-            return None;
+            f = f.strip_prefix("AR")?;
         }
     }
     let mut aces = Vec::new();
@@ -1041,7 +1123,9 @@ fn parse_sddl(text: &str) -> Option<Descriptor> {
         match bytes[i] {
             b'(' => depth += 1,
             b')' => depth -= 1,
-            b'O' | b'G' | b'D' | b'S' if depth == 0 && bytes.get(i + 1) == Some(&b':') => starts.push(i),
+            b'O' | b'G' | b'D' | b'S' if depth == 0 && bytes.get(i + 1) == Some(&b':') => {
+                starts.push(i)
+            }
             _ => {}
         }
     }
@@ -1143,7 +1227,9 @@ extern "win64" fn ConvertSecurityDescriptorToStringSecurityDescriptorW(
         }
         acl_text(acl, &mut text);
     }
-    if let (Some(acl), true) = (&d.sacl, info & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION) != 0) {
+    if let (Some(acl), true) =
+        (&d.sacl, info & (SACL_SECURITY_INFORMATION | LABEL_SECURITY_INFORMATION) != 0)
+    {
         text.push_str("S:");
         acl_text(acl, &mut text);
     }
@@ -1168,7 +1254,12 @@ fn next_handle() -> u64 {
     NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed)
 }
 
-extern "win64" fn EventRegister(_provider: u64, _callback: u64, _context: u64, handle: *mut u64) -> u32 {
+extern "win64" fn EventRegister(
+    _provider: u64,
+    _callback: u64,
+    _context: u64,
+    handle: *mut u64,
+) -> u32 {
     put(handle, next_handle());
     ERROR_SUCCESS
 }
@@ -1341,6 +1432,12 @@ extern "win64" fn RegDisablePredefinedCache() -> u32 {
 
 /// Change notifications are not provided: a program that asks learns so
 /// and does not wait for one that never comes.
-extern "win64" fn RegNotifyChangeKeyValue(_key: u64, _subtree: BOOL, _filter: u32, _event: u64, _asynchronous: BOOL) -> u32 {
+extern "win64" fn RegNotifyChangeKeyValue(
+    _key: u64,
+    _subtree: BOOL,
+    _filter: u32,
+    _event: u64,
+    _asynchronous: BOOL,
+) -> u32 {
     ERROR_CALL_NOT_IMPLEMENTED
 }

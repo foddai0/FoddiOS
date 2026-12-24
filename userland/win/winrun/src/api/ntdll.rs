@@ -1445,10 +1445,10 @@ extern "win64" fn NtWriteFile(
     // file's own position, as no offset does.
     // SAFETY: a non-null offset points at the program's LARGE_INTEGER.
     let at = (!offset.is_null()).then(|| unsafe { offset.read_unaligned() }).filter(|&o| o >= 0);
-    if let Some(at) = at {
-        if super::fileapi::SetFilePointerEx(handle, at, core::ptr::null_mut(), 0) == 0 {
-            return io_status(iosb, crate::aio::ntstatus(process::last_error()) as NTSTATUS, 0);
-        }
+    if let Some(at) = at
+        && super::fileapi::SetFilePointerEx(handle, at, core::ptr::null_mut(), 0) == 0
+    {
+        return io_status(iosb, crate::aio::ntstatus(process::last_error()) as NTSTATUS, 0);
     }
     let mut written = 0u32;
     if super::fileapi::WriteFile(handle, data, size, &mut written, 0) == 0 {
@@ -1481,9 +1481,13 @@ extern "win64" fn NtQueryVolumeInformationFile(
         return io_status(iosb, STATUS_INFO_LENGTH_MISMATCH, 0);
     }
     let device = match handle {
-        crate::process::STDIN | crate::process::STDOUT | crate::process::STDERR => FILE_DEVICE_CONSOLE,
+        crate::process::STDIN | crate::process::STDOUT | crate::process::STDERR => {
+            FILE_DEVICE_CONSOLE
+        }
         h if files::file(h).is_some() => FILE_DEVICE_DISK,
-        h if matches!(files::get(h), Some(Object::Pipe(_) | Object::NamedPipe(_))) => FILE_DEVICE_NAMED_PIPE,
+        h if matches!(files::get(h), Some(Object::Pipe(_) | Object::NamedPipe(_))) => {
+            FILE_DEVICE_NAMED_PIPE
+        }
         _ => return io_status(iosb, STATUS_INVALID_HANDLE, 0),
     };
     // SAFETY: the program passed at least 8 bytes (checked above).

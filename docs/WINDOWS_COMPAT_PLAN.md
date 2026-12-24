@@ -143,25 +143,34 @@ Ground rules that carry over:
 
 Later goal of M25 (Valerio, 2026-12-22), after content_shell: **Google Chrome**, downloaded by the user from Google and installed unmodified, runs on FoddiOS. Chrome is not shipped inside FoddiOS (that would need Google's permission), and before any "Get Chrome" shortcut is added the legal reviewer checks Google's terms.
 
-### Week 11 — Electron
+### Real programs first (re-planned 2026-12-24, Valerio)
+
+Valerio made compatibility with real downloaded Windows programs one of
+the project's most important goals, measured by acceptance tests in a
+FoddiOS VM: download the real Google Chrome for Windows and start it,
+then the same for Spotify with music audibly playing; then Microsoft
+Edge and Visual Studio, and in the end every Windows program, as Wine
+aims to. The days after content_shell are re-ordered around those tests
+(the Electron and Claude Desktop days move after them). Progress per
+program is tracked in `docs/WINDOWS-APPS.md`.
 
 | Day | Task | Done when | State |
 |-----|------|-----------|-------|
-| 51 | **Electron's sample app** (released binary at a pinned version): the main process (Node.js) starts | The sample prints from its main process | todo |
-| 52 | **Electron, part 2**: a BrowserWindow shows the sample's page | The window and its text are checked | todo |
-| 53 | **Electron, part 3**: IPC between main and renderer, menus, dialogs, the tray, notifications | Each is checked by the sample | todo |
-| 54 | **Electron, part 4**: auto-update and Squirrel-style installers (installing per user into `AppData`) | A sample installer installs and starts the app | todo |
-| 55 | **Code signing and reputation/signature warnings**: `WinVerifyTrust` for Authenticode signatures, shown in the installer flow | A signed and an unsigned sample are told apart | todo |
+| 51 | **Installers**: Chrome's offline installer unpacks (its 7-Zip/LZMA archive is read by the installer itself), writes the registry, `Program Files`, shortcuts; the FAT server writes hundreds of MB fast (roadmap track) | Chrome's files and Start menu entry exist | todo |
+| 52 | **Chrome, first launch**: the browser, GPU and renderer processes start (sandbox on), the new tab page draws in software | Chrome's window shows its new tab page | todo |
+| 53 | **Chrome, browsing**: a test page over HTTPS, then a real site; typing in the address bar | A page loads and a link is followed | todo |
+| 54 | **Spotify, install and launch**: its web installer fetches the app, the CEF window starts | Spotify's sign-in window appears | todo |
+| 55 | **Spotify, sound**: WASAPI shared-mode output through FoddiOS's audio service, Media Foundation where Spotify asks for it | A test tone from a CEF page plays; then Valerio signs in by hand and music plays | todo |
+| 56 | **Windows Installer (MSI)**: `msiexec` and the MSI database format, enough for Edge's installer | Edge's MSI installs | todo |
+| 57 | **Edge, first launch** | Edge's window shows a page | todo |
+| 58 | **Services**: the service control manager (`CreateService`, `StartService`), for updaters and installers | A test service starts and stops | todo |
+| 59 | **.NET, part 1**: plan of the .NET track (the open-source .NET runtime first, then what .NET Framework 4.8 and WPF need for Visual Studio) | ADR and plan in the repository | todo |
+| 60 | **Wrap-up**: compatibility list, ADRs, the plan after day 60 (Electron, Claude Desktop, Visual Studio) | The list and the next plan are in the repository | todo |
 
-### Week 12 — Claude Desktop
-
-| Day | Task | Done when | State |
-|-----|------|-----------|-------|
-| 56 | **Claude Desktop, part 1**: the user downloads Anthropic's installer on FoddiOS; the installer runs and installs the app unmodified | The app's files are installed and its Start menu entry appears | todo |
-| 57 | **Claude Desktop, part 2**: the app starts and shows its window | The window appears | todo |
-| 58 | **Claude Desktop, part 3**: sign-in in the app's own normal flow through the system browser (`ShellExecute` of its URL, its URL protocol handler) | A test account signs in, by hand, with Valerio | todo |
-| 59 | **Claude Desktop, part 4**: what breaks in daily use, fixed (clipboard, drag and drop, file pickers, notifications) | A short daily-use checklist passes | todo |
-| 60 | **Wrap-up**: compatibility list updated (`docs/WINDOWS-APPS.md`), ADRs and docs, the plan after day 60 | The list and the next plan are in the repository | todo |
+Realism: Chrome starting with its window by about day 52 is possible if
+the remaining pieces are small; Spotify playing music is more likely
+just after. Visual Studio is a track of months, not days: it needs .NET
+Framework and WPF.
 
 ## Log
 

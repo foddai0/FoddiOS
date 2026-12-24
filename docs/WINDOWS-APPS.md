@@ -5,7 +5,39 @@ Open-source Windows programs that run unmodified in winrun, checked by
 pinned commit and builds it with MinGW-w64 (x86-64, `msvcrt.dll`). The
 programs are not part of FoddiOS: they go only onto the test disk.
 
-## What runs
+## Downloaded programs: the targets (Valerio, 2026-12-24)
+
+The measure of Windows compatibility is real programs, downloaded from
+their makers and run unmodified. Their files are never committed, put on
+the FoddiOS image or redistributed: a test fetches the official
+installer, checks it against a pinned SHA-256 (`tools/fetch-winapp.sh`,
+ADR-0140) and puts it on the test disk. Tests observe the programs from
+outside only: no patching, disassembling or circumventing of DRM or ads,
+no real accounts in automated tests (ADR-0140).
+
+Each program goes through four steps: **downloaded** (the installer is
+fetched in a FoddiOS VM), **installed** (the installer runs and leaves
+the program's files and shortcuts), **started** (its window appears),
+**usable** (its main use works: browsing, playing music, editing code).
+
+| Program | Built on | Downloaded | Installed | Started | Usable | Next step |
+|---------|----------|------------|-----------|---------|--------|-----------|
+| Chromium content_shell r1781464 (engine only, zip) | Chromium | yes (test disk) | not needed | starts, stops during start-up | no | days 46–49 |
+| Google Chrome (offline installer, x64) | Chromium | harness ready (ADR-0140) | no | no | no | days 50–52 |
+| Spotify (`SpotifySetup.exe`) | Chromium Embedded Framework | harness ready (ADR-0140) | no | no | no | days 53–55; signing in is Valerio's |
+| Microsoft Edge | Chromium, installed through Windows Installer (MSI) | no | no | no | no | after the MSI engine (day 56) |
+| Visual Studio 2022 Community | .NET Framework 4.8, WPF, its own Electron installer | no | no | no | no | the .NET track (months, see the plan) |
+
+What may stay out of reach: programs whose protection depends on a
+kernel driver of their own (some games' anti-cheat) or on hardware
+FoddiOS does not have; protected video in browsers (Widevine) needs the
+module Google ships inside Chrome, which must run as it does on Windows,
+and if it checks for a real Windows it will not play. On the Dell R710
+(Xeon 5500/5600: SSE4.2, no AVX; a 2D-only Matrox video chip) every
+program draws in software through winrun's Direct3D 11, which works but
+is slower than on a recent PC.
+
+## What runs (built from source)
 
 | Program | Version (commit) | Licence | Test in winrun | Result |
 |---------|------------------|---------|----------------|--------|

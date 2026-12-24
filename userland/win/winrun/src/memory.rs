@@ -570,7 +570,11 @@ impl Virtual {
                 self.free.insert(i, (b, base - b));
             }
         }
-        self.regions.push(Region { base, size: end - base, granules: alloc::collections::BTreeMap::new() });
+        self.regions.push(Region {
+            base,
+            size: end - base,
+            granules: alloc::collections::BTreeMap::new(),
+        });
         Some(base)
     }
 
@@ -625,7 +629,8 @@ impl Virtual {
         let Some(range) = r.range(addr, size) else { return false };
         let (first, last) = (range.start / GRANULE_PAGES, (range.end - 1) / GRANULE_PAGES);
         // Only the mapped granules in the range; the rest has nothing.
-        let mapped: alloc::vec::Vec<usize> = r.granules.range(first..=last).map(|(&g, _)| g).collect();
+        let mapped: alloc::vec::Vec<usize> =
+            r.granules.range(first..=last).map(|(&g, _)| g).collect();
         for g in mapped {
             let pages = r.granules.get_mut(&g).expect("listed above");
             let lo = range.start.max(g * GRANULE_PAGES);

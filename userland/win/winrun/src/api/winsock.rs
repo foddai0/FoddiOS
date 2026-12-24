@@ -26,7 +26,6 @@ use libfoddi::ipc::{self, Message};
 use libfoddi::net::{self, IpAddr, Ipv4, Ipv6, Net};
 use libfoddi::syscall::{self, EAGAIN};
 
-
 /// The ordinals of the Windows Sockets 1.1 specification's functions
 /// (its appendix lists them), which WS2_32 keeps.
 pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {

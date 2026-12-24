@@ -1006,7 +1006,11 @@ fn delay_load_report(record: &ExceptionRecord) {
     // (x64 layout: szDll at 24, fImportByName at 32, the name or ordinal
     // at 40), which it keeps on its stack while the exception is handled.
     let (dll, by_name, what) = unsafe {
-        (info.add(3).read_unaligned(), info.add(4).read_unaligned() as u32, info.add(5).read_unaligned())
+        (
+            info.add(3).read_unaligned(),
+            info.add(4).read_unaligned() as u32,
+            info.add(5).read_unaligned(),
+        )
     };
     if dll == 0 {
         return;

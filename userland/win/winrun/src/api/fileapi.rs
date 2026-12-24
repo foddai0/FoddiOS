@@ -320,7 +320,12 @@ extern "win64" fn SetFilePointer(handle: u64, low: i32, high: *mut i32, method: 
     }
 }
 
-pub(super) extern "win64" fn SetFilePointerEx(handle: u64, distance: i64, new: *mut i64, method: u32) -> BOOL {
+pub(super) extern "win64" fn SetFilePointerEx(
+    handle: u64,
+    distance: i64,
+    new: *mut i64,
+    method: u32,
+) -> BOOL {
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
     match f.seek(distance, method) {
         Ok(pos) => {
