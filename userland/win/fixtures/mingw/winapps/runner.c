@@ -1,7 +1,8 @@
 /*
  * The real-programs test (ADR-0086): runs unmodified open-source programs
  * that tools/win-apps.sh built with MinGW-w64 (Lua, zlib's test programs,
- * bzip2) through CreateProcess, the way their own test targets do, and
+ * bzip2), and Chromium's content_shell as the Chromium project builds it
+ * (tools/chromium.sh, ADR-0133), through CreateProcess, the way their own test targets do, and
  * compares the files they write. The programs and their data are on the
  * test disk under C:\winapps; their output goes to winrun's log.
  */
@@ -176,6 +177,85 @@ static void bzip2_tests(void)
         printf("bzip2's own test passed: 6 files compressed and decompressed\n");
 }
 
+/* Chromium's content_shell, part 1: the browser loads a local page in
+ * its normal mode; the page's script logs a line to the console, which
+ * the browser writes to its log (stderr), and closes the window, which
+ * ends content_shell. That line means the browser, its child processes
+ * and Blink ran the page. Chromium's sandbox is not supported yet
+ * (ADR-0133), so it runs with --no-sandbox. */
+static void chromium_tests(void)
+{
+    const char *page = "C:\\winapps\\chromium\\hello.html";
+    const char *out = "C:\\winapps\\chromium\\log.txt";
+    const char *html = "<!DOCTYPE html><title>hello</title>"
+                       "<script>console.log('FoddiOS ' + 'runs Chromium'); window.close();</script>";
+    HANDLE f = CreateFileA(page, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL);
+    DWORD n = 0;
+    if (f == INVALID_HANDLE_VALUE) {
+        fail("content_shell: writing the test page");
+        return;
+    }
+    WriteFile(f, html, (DWORD)strlen(html), &n, NULL);
+    CloseHandle(f);
+
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    /* Appending: the browser and its child processes all write to it. */
+    HANDLE log = CreateFileA(out, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa,
+                             CREATE_ALWAYS, 0, NULL);
+    if (log == INVALID_HANDLE_VALUE) {
+        fail("content_shell: creating its log");
+        return;
+    }
+    char line[512];
+    snprintf(line, sizeof line,
+             "content_shell.exe --no-sandbox --single-process --disable-gpu --enable-logging=stderr --v=0 file:///C:/winapps/chromium/hello.html");
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = log;
+    si.hStdError = log;
+    if (!CreateProcessA("C:\\winapps\\chromium\\content_shell.exe", line, NULL, NULL, TRUE, 0, NULL,
+                        "C:\\winapps\\chromium", &si, &pi)) {
+        printf("cannot start content_shell: error %lu\n", GetLastError());
+        CloseHandle(log);
+        fail("content_shell");
+        return;
+    }
+    CloseHandle(log);
+    DWORD code = 0;
+    if (WaitForSingleObject(pi.hProcess, 180000) != WAIT_OBJECT_0) {
+        printf("content_shell still runs after 180 s: ending it\n");
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+    }
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+
+    static char text[65536];
+    memset(text, 0, sizeof text);
+    f = CreateFileA(out, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        ReadFile(f, text, sizeof text - 1, &n, NULL);
+        CloseHandle(f);
+    }
+    printf("content_shell exited with code %ld after writing %lu bytes of log\n", (long)code, n);
+    char *hit = strstr(text, "FoddiOS runs Chromium");
+    if (hit == NULL) {
+        fail("content_shell: the page's console line is not in its log");
+        return;
+    }
+    char *start = hit;
+    while (start > text && start[-1] != '\n')
+        start--;
+    start[strcspn(start, "\r\n")] = 0;
+    printf("content_shell logged: %s\n", start);
+    printf("Chromium's content_shell rendered a page\n");
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -183,6 +263,7 @@ int main(void)
     lua_tests();
     zlib_tests();
     bzip2_tests();
+    chromium_tests();
     if (failures) {
         printf("FAILED: %d check(s)\n", failures);
         return 1;

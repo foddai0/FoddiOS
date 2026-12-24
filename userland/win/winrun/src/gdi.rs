@@ -272,8 +272,8 @@ pub struct Bitmap {
     pub bpp: u16,
     /// Top-down storage, or bottom-up for DIB sections with a positive
     /// height.
-    bits: Box<[u32]>,
-    bottom_up: bool,
+    pub(crate) bits: Box<[u32]>,
+    pub(crate) bottom_up: bool,
     /// Created by `CreateDIBSection`: the program writes `bits` directly.
     pub dib: bool,
     /// Selected into a memory DC (a bitmap is in at most one).
@@ -364,6 +364,8 @@ pub enum Object {
     },
     Bitmap(Bitmap),
     Dc(Box<Dc>),
+    /// A region: the union of disjoint rectangles (`api/gdiextra.rs`).
+    Region(Vec<foddi_gfx::Rect>),
 }
 
 /// Object types, as `GetObjectType` returns them.
@@ -373,6 +375,7 @@ pub mod kind {
     pub const DC: u32 = 3;
     pub const BITMAP: u32 = 7;
     pub const FONT: u32 = 6;
+    pub const REGION: u32 = 8;
     pub const MEMDC: u32 = 10;
 }
 
@@ -383,6 +386,7 @@ impl Object {
             Object::Pen(_) => kind::PEN,
             Object::Font { .. } => kind::FONT,
             Object::Bitmap(_) => kind::BITMAP,
+            Object::Region(_) => kind::REGION,
             Object::Dc(d) => match d.target {
                 Target::Window { .. } => kind::DC,
                 Target::Memory => kind::MEMDC,

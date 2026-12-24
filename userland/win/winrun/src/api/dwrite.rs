@@ -171,6 +171,11 @@ fn style_name(weight: u32) -> &'static str {
 }
 
 /// The fonts, by family and then weight.
+/// How many fonts the system collection has.
+pub(super) fn font_count() -> usize {
+    fonts().len()
+}
+
 fn fonts() -> Vec<FontInfo> {
     let mut out: Vec<FontInfo> = Vec::new();
     let mut i = 0;
@@ -295,19 +300,19 @@ impl Drop for Factory {
 
 impl Com for Factory {
     const VTABLES: [*const (); 4] = [
-        &FACTORY_VTABLE as *const VTable<24> as *const (),
+        &FACTORY_VTABLE as *const VTable<40> as *const (),
         core::ptr::null(),
         core::ptr::null(),
         core::ptr::null(),
     ];
     fn interface(iid: &Guid) -> Option<usize> {
-        (*iid == IID_FACTORY).then_some(0)
+        (*iid == IID_FACTORY || super::dwrite3::is_later_factory(iid)).then_some(0)
     }
 }
 
 /// `DWriteCreateFactory(type, iid, out)`: shared and isolated factories
-/// are the same here. The later factory interfaces (`IDWriteFactory1`
-/// and up) are not provided yet.
+/// are the same here. The factory is also an `IDWriteFactory1`, `2` and
+/// `3` (`dwrite3`).
 extern "win64" fn DWriteCreateFactory(kind: u32, iid: *const Guid, out: *mut u64) -> HRESULT {
     if out.is_null() {
         return E_POINTER;
@@ -317,7 +322,7 @@ extern "win64" fn DWriteCreateFactory(kind: u32, iid: *const Guid, out: *mut u64
         return E_INVALIDARG;
     }
     let Some(g) = read_guid(iid) else { return E_POINTER };
-    if g != IID_FACTORY && g != IID_IUNKNOWN {
+    if g != IID_FACTORY && g != IID_IUNKNOWN && !super::dwrite3::is_later_factory(&g) {
         return E_NOINTERFACE;
     }
     let f = make(Factory { loaders: Vec::new() });
@@ -326,7 +331,7 @@ extern "win64" fn DWriteCreateFactory(kind: u32, iid: *const Guid, out: *mut u64
     hr
 }
 
-static FACTORY_VTABLE: VTable<24> = VTable([
+static FACTORY_VTABLE: VTable<40> = VTable([
     query::<Factory, 0> as *const (),
     dxgi::add_ref::<Factory, 0> as *const (),
     release::<Factory, 0> as *const (),
@@ -350,7 +355,26 @@ static FACTORY_VTABLE: VTable<24> = VTable([
     missing!("IDWriteFactory::CreateEllipsisTrimmingSign"),
     missing!("IDWriteFactory::CreateTextAnalyzer"),
     missing!("IDWriteFactory::CreateNumberSubstitution"),
-    missing!("IDWriteFactory::CreateGlyphRunAnalysis"),
+    super::dwglyphs::entry(),
+    // IDWriteFactory1
+    missing!("IDWriteFactory1::GetEudcFontCollection"),
+    missing!("IDWriteFactory1::CreateCustomRenderingParams"),
+    // IDWriteFactory2
+    super::dwrite3::f2_system_fallback as *const (),
+    missing!("IDWriteFactory2::CreateFontFallbackBuilder"),
+    super::dwrite3::f2_translate_color_run as *const (),
+    missing!("IDWriteFactory2::CreateCustomRenderingParams"),
+    super::dwglyphs::f2_glyph_run_analysis as *const (),
+    // IDWriteFactory3
+    super::dwglyphs::f2_glyph_run_analysis as *const (),
+    missing!("IDWriteFactory3::CreateCustomRenderingParams"),
+    super::dwrite3::f3_face_reference as *const (),
+    super::dwrite3::f3_face_reference_path as *const (),
+    super::dwrite3::f3_system_font_set as *const (),
+    super::dwrite3::f3_set_builder as *const (),
+    super::dwrite3::f3_collection_from_set as *const (),
+    super::dwrite3::f3_system_collection as *const (),
+    missing!("IDWriteFactory3::GetFontDownloadQueue"),
 ]);
 
 /// The system collection: one object for the process, kept alive by a
@@ -379,7 +403,7 @@ extern "win64" fn f_system_collection(_this: u64, out: *mut u64, _check: u32) ->
 }
 
 /// `CreateFontFileReference(path, writeTime, out)`.
-extern "win64" fn f_file_reference(
+pub(super) extern "win64" fn f_file_reference(
     _this: u64,
     path: *const u16,
     _time: u64,
@@ -458,7 +482,7 @@ fn own_key_file(loader: u64, key: *const u8, size: u32, out: *mut u64) -> HRESUL
 
 /// `CreateFontFace(type, count, files, index, simulations, out)`: faces of
 /// the bundled font files only.
-extern "win64" fn f_font_face(
+pub(super) extern "win64" fn f_font_face(
     _this: u64,
     _kind: u32,
     count: u32,
@@ -719,17 +743,17 @@ pub struct Collection;
 
 impl Com for Collection {
     const VTABLES: [*const (); 4] = [
-        &COLLECTION_VTABLE as *const VTable<7> as *const (),
+        &COLLECTION_VTABLE as *const VTable<9> as *const (),
         core::ptr::null(),
         core::ptr::null(),
         core::ptr::null(),
     ];
     fn interface(iid: &Guid) -> Option<usize> {
-        (*iid == IID_COLLECTION).then_some(0)
+        (*iid == IID_COLLECTION || *iid == super::dwrite3::IID_COLLECTION1).then_some(0)
     }
 }
 
-static COLLECTION_VTABLE: VTable<7> = VTable([
+static COLLECTION_VTABLE: VTable<9> = VTable([
     query::<Collection, 0> as *const (),
     dxgi::add_ref::<Collection, 0> as *const (),
     release::<Collection, 0> as *const (),
@@ -737,13 +761,16 @@ static COLLECTION_VTABLE: VTable<7> = VTable([
     c_family as *const (),
     c_find as *const (),
     c_font_from_face as *const (),
+    // IDWriteFontCollection1
+    super::dwrite3::c1_font_set as *const (),
+    c_family as *const (),
 ]);
 
 extern "win64" fn c_family_count(_this: u64) -> u32 {
     FAMILY_NAMES.len() as u32
 }
 
-extern "win64" fn c_family(_this: u64, i: u32, out: *mut u64) -> HRESULT {
+pub(super) extern "win64" fn c_family(_this: u64, i: u32, out: *mut u64) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -909,8 +936,8 @@ fn fonts_by_distance(family: usize, weight: u32) -> Vec<usize> {
 // ---- Fonts ---------------------------------------------------------------------
 
 pub struct FontObj {
-    font: usize,
-    sims: u32,
+    pub(super) font: usize,
+    pub(super) sims: u32,
 }
 
 impl Com for FontObj {
@@ -1090,6 +1117,11 @@ fn face(this: u64) -> &'static Face {
 
 extern "win64" fn ff_type(_this: u64) -> u32 {
     FACE_TYPE_BITMAP
+}
+
+/// A font file object for bundled font `n` (one reference).
+pub(super) fn bundled_file(n: usize) -> u64 {
+    make(FontFile { source: Source::Bundled(n), key: (n as u32).to_le_bytes().to_vec() })
 }
 
 extern "win64" fn ff_files(this: u64, count: *mut u32, out: *mut u64) -> HRESULT {
@@ -1295,7 +1327,7 @@ extern "win64" fn ff_gdi_glyph_metrics(
 
 // ---- Font files, loaders and streams --------------------------------------------
 
-enum Source {
+pub(super) enum Source {
     /// A bundled font, by number.
     Bundled(usize),
     /// A file by path (the local loader's).
@@ -1305,8 +1337,8 @@ enum Source {
 }
 
 pub struct FontFile {
-    source: Source,
-    key: Vec<u8>,
+    pub(super) source: Source,
+    pub(super) key: Vec<u8>,
 }
 
 impl Drop for FontFile {
@@ -1338,7 +1370,7 @@ static FILE_VTABLE: VTable<6> = VTable([
     file_analyze as *const (),
 ]);
 
-fn file_of(p: u64) -> Option<&'static FontFile> {
+pub(super) fn file_of(p: u64) -> Option<&'static FontFile> {
     // SAFETY: an interface pointer: its first word is its vtable.
     (p != 0 && unsafe { *(p as *const *const ()) } == FontFile::VTABLES[0])
         .then(|| &*data::<FontFile, 0>(p))

@@ -731,7 +731,7 @@ extern "win64" fn GetVolumeInformationA(
 }
 
 #[allow(clippy::too_many_arguments)]
-extern "win64" fn GetVolumeInformationW(
+pub(super) extern "win64" fn GetVolumeInformationW(
     root: *const u16,
     label: *mut u16,
     label_size: u32,

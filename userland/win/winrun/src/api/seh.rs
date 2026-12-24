@@ -895,6 +895,20 @@ extern "win64" fn fault_exception(fault: *const u64, ctx: *mut Context) -> ! {
             p.name,
             record.code
         );
+        // A jump to address 0 or another unmapped place usually came from
+        // a call: name the caller, which the return address shows.
+        let rsp = ctx.rsp();
+        if rsp & 7 == 0 && (0x1_0000..0x7fff_ffff_0000).contains(&rsp) {
+            // SAFETY: the faulting thread's stack pointer, which a call
+            // just used; the process ends after this read anyway.
+            let ret = unsafe { (rsp as *const u64).read() };
+            let rva = ret.wrapping_sub(p.image_base);
+            libfoddi::println!(
+                "winrun: {}: return address {ret:#x} (image offset {rva:#x}{})",
+                p.name,
+                if in_image(ret) { "" } else { ", not in the program" }
+            );
+        }
         process::exit(record.code)
     }
     dispatch(&mut record, ctx);
@@ -981,7 +995,83 @@ fn unhandled(record: &mut ExceptionRecord, ctx: &mut Context) {
             return;
         }
     }
+    delay_load_report(record);
+    call_chain(ctx);
     fatal(record.code, record.address)
+}
+
+/// Prints the image offsets of the frames above an unhandled exception,
+/// walked with the program's unwind information, for its bug report.
+fn call_chain(ctx: &Context) {
+    let p = process::get();
+    let mut cur = ctx.clone();
+    let mut line = alloc::string::String::new();
+    for _ in 0..16 {
+        let pc = cur.rip();
+        if !in_image(pc) {
+            break;
+        }
+        let mut base = 0;
+        let entry = RtlLookupFunctionEntry(pc, &mut base, 0);
+        let (mut data, mut frame) = (0, 0);
+        virtual_unwind(0, base, pc, entry, &mut cur, &mut data, &mut frame);
+        if !on_stack(frame) || !in_image(cur.rip()) {
+            break;
+        }
+        let _ = core::fmt::Write::write_fmt(
+            &mut line,
+            format_args!(" {:#x}", cur.rip() - p.image_base),
+        );
+    }
+    if !line.is_empty() {
+        libfoddi::println!("winrun: {}: called from (image offsets){line}", p.name);
+    }
+}
+
+/// Exception codes of a delay-load helper (the C++ toolchain's
+/// `VcppException(ERROR_SEVERITY_ERROR, ERROR_MOD_NOT_FOUND)` and
+/// `(..., ERROR_PROC_NOT_FOUND)`); their first parameter points at a
+/// `DelayLoadInfo`.
+const DELAY_LOAD_NO_MODULE: u32 = 0xC06D_007E;
+const DELAY_LOAD_NO_PROC: u32 = 0xC06D_007F;
+
+/// Names the DLL and function a delay-loaded import failed on, so a
+/// missing built-in function shows up as clearly as a missing import.
+fn delay_load_report(record: &ExceptionRecord) {
+    if !matches!(record.code, DELAY_LOAD_NO_MODULE | DELAY_LOAD_NO_PROC)
+        || record.count < 1
+        || record.info[0] == 0
+    {
+        return;
+    }
+    let info = record.info[0] as *const u64;
+    // SAFETY: the helper raised the exception with its DelayLoadInfo
+    // (x64 layout: szDll at 24, fImportByName at 32, the name or ordinal
+    // at 40), which it keeps on its stack while the exception is handled.
+    let (dll, by_name, what) = unsafe {
+        (
+            info.add(3).read_unaligned(),
+            info.add(4).read_unaligned() as u32,
+            info.add(5).read_unaligned(),
+        )
+    };
+    if dll == 0 {
+        return;
+    }
+    // SAFETY: NUL-terminated names in the program's delay-import table.
+    let dll = unsafe { super::cstr(dll as *const u8) };
+    let dll = core::str::from_utf8(dll).unwrap_or("?");
+    if by_name != 0 && what != 0 {
+        // SAFETY: as above.
+        let name = core::str::from_utf8(unsafe { super::cstr(what as *const u8) }).unwrap_or("?");
+        libfoddi::println!("winrun: {}: delay-loaded {dll}!{name} is missing", process::get().name);
+    } else {
+        libfoddi::println!(
+            "winrun: {}: delay-loaded {dll} (ordinal {}) is missing",
+            process::get().name,
+            what as u32
+        );
+    }
 }
 
 fn fatal(code: u32, address: u64) -> ! {

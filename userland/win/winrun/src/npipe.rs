@@ -337,3 +337,89 @@ pub fn progress(handle: u64, op: &mut Op) -> Option<(u64, u32)> {
         }
     }
 }
+
+/// What `pass_on` tells the child about an end, in one word.
+const PASS_SERVER: u64 = 1;
+const PASS_OVERLAPPED: u64 = 2;
+const PASS_RX: u64 = 4;
+const PASS_TX: u64 = 8;
+
+impl Pipe {
+    /// For a child this end is passed on to (ADR-0133): a capability for
+    /// the instance (a copy; this process keeps its own) and a word that
+    /// describes the end. The child's ends are counted here, so the other
+    /// side sees them open from now on.
+    pub fn pass_on(&self) -> Result<(ipc::Handle, u64), u32> {
+        let r = self.recipe()?;
+        if let Some(e) = &self.rx {
+            e.pass_on();
+        }
+        if let Some(e) = &self.tx {
+            e.pass_on();
+        }
+        Ok(r)
+    }
+}
+
+/// The end a parent passed on with `Pipe::pass_on`: `mem` becomes this
+/// process's; the ends are already counted.
+pub fn adopt(mem: ipc::Handle, word: u64, name: String) -> Option<Pipe> {
+    let map = Mapping::new(mem, 2)?;
+    let server = word & PASS_SERVER != 0;
+    // The server reads ring 1 and writes ring 0; the client the other way.
+    let (rx_ring, tx_ring) = if server { (1, 0) } else { (0, 1) };
+    let rx = (word & PASS_RX != 0).then(|| End { map: map.clone(), write: false, ring: rx_ring });
+    let tx = (word & PASS_TX != 0).then(|| End { map: map.clone(), write: true, ring: tx_ring });
+    Some(Pipe {
+        server,
+        name,
+        map,
+        rx,
+        tx,
+        shared: None,
+        overlapped: word & PASS_OVERLAPPED != 0,
+        mode: (word >> 32) as u32,
+        out_size: 0,
+        in_size: 0,
+        max_instances: 0,
+    })
+}
+
+/// Another end on the instance `mem` described by `word` (as
+/// `Pipe::pass_on` describes one), counted now: a duplicate of a handle
+/// a child holds, made in this process.
+pub fn reopen(mem: ipc::Handle, word: u64, name: String) -> Option<Pipe> {
+    let map = Mapping::new(mem, 2)?;
+    let server = word & PASS_SERVER != 0;
+    let (rx_ring, tx_ring) = if server { (1, 0) } else { (0, 1) };
+    let rx = (word & PASS_RX != 0).then(|| pipe::attach(&map, rx_ring, false));
+    let tx = (word & PASS_TX != 0).then(|| pipe::attach(&map, tx_ring, true));
+    Some(Pipe {
+        server,
+        name,
+        map,
+        rx,
+        tx,
+        shared: None,
+        overlapped: word & PASS_OVERLAPPED != 0,
+        mode: (word >> 32) as u32,
+        out_size: 0,
+        in_size: 0,
+        max_instances: 0,
+    })
+}
+
+impl Pipe {
+    /// The instance's memory object (a copy) and the word that describes
+    /// this end, without counting another end: for `reopen` later.
+    pub fn recipe(&self) -> Result<(ipc::Handle, u64), u32> {
+        let mem = ipc::cap_dup(self.map.mem, u32::MAX)
+            .map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)?;
+        let word = if self.server { PASS_SERVER } else { 0 }
+            | if self.overlapped { PASS_OVERLAPPED } else { 0 }
+            | if self.rx.is_some() { PASS_RX } else { 0 }
+            | if self.tx.is_some() { PASS_TX } else { 0 }
+            | (self.mode as u64) << 32;
+        Ok((mem, word))
+    }
+}

@@ -26,6 +26,45 @@ use libfoddi::ipc::{self, Message};
 use libfoddi::net::{self, IpAddr, Ipv4, Ipv6, Net};
 use libfoddi::syscall::{self, EAGAIN};
 
+/// The ordinals of the Windows Sockets 1.1 specification's functions
+/// (its appendix lists them), which WS2_32 keeps.
+pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
+    Some(match n {
+        1 => b"accept",
+        2 => b"bind",
+        3 => b"closesocket",
+        4 => b"connect",
+        5 => b"getpeername",
+        6 => b"getsockname",
+        7 => b"getsockopt",
+        8 => b"htonl",
+        9 => b"htons",
+        10 => b"ioctlsocket",
+        11 => b"inet_addr",
+        12 => b"inet_ntoa",
+        13 => b"listen",
+        14 => b"ntohl",
+        15 => b"ntohs",
+        16 => b"recv",
+        17 => b"recvfrom",
+        18 => b"select",
+        19 => b"send",
+        20 => b"sendto",
+        21 => b"setsockopt",
+        22 => b"shutdown",
+        23 => b"socket",
+        51 => b"gethostbyaddr",
+        52 => b"gethostbyname",
+        57 => b"gethostname",
+        111 => b"WSAGetLastError",
+        112 => b"WSASetLastError",
+        115 => b"WSAStartup",
+        116 => b"WSACleanup",
+        151 => b"__WSAFDIsSet",
+        _ => return None,
+    })
+}
+
 exports! {
     WSACleanup, WSAGetLastError, WSASetLastError, WSAStartup, __WSAFDIsSet, accept, bind,
     closesocket, connect, freeaddrinfo, FreeAddrInfoW, getaddrinfo, GetAddrInfoW,
@@ -34,7 +73,9 @@ exports! {
     listen, ntohl, ntohs, recv, recvfrom, select, send, sendto, setsockopt, shutdown, socket,
     WSACloseEvent, WSACreateEvent, WSAEnumNetworkEvents, WSAEventSelect, WSAGetOverlappedResult,
     WSAPoll, WSARecv, WSARecvFrom, WSAResetEvent, WSASend, WSASendTo, WSASetEvent, WSASocketA,
-    WSASocketW, WSAWaitForMultipleEvents,
+    WSASocketW, WSAWaitForMultipleEvents, FreeAddrInfoExW, GetAddrInfoExW, GetAddrInfoExCancel,
+    WSADuplicateSocketW, WSAEnumProtocolsW, WSAIoctl, WSALookupServiceBeginW, WSALookupServiceNextW,
+    WSALookupServiceEnd, WSASetServiceW,
 }
 
 type SOCKET = u64;
@@ -1999,4 +2040,234 @@ extern "win64" fn getnameinfo(
         return wsa::EFAULT as i32;
     }
     0
+}
+
+// ---- ADDRINFOEXW, protocols, name services ---------------------------------
+
+// ADDRINFOEXW on x64: the four ints of ADDRINFOW (0..16), ai_addrlen (16),
+// ai_canonname (24), ai_addr (32), ai_blob (40), ai_bufferlength (48),
+// ai_provider (56), ai_next (64): 72 bytes. Each node made here carries its
+// address (32 bytes) and name after it.
+const ADDRINFOEX_SIZE: u64 = 72;
+
+/// Copies an ADDRINFOW chain into ADDRINFOEXW nodes.
+fn to_ex(mut w: u64) -> Result<u64, i32> {
+    let (mut first, mut prev) = (0u64, 0u64);
+    while w != 0 {
+        let canon = rd64(w, 24);
+        let name = if canon != 0 { crate::user::read_text(canon, true) } else { String::new() };
+        let name_size = if canon != 0 { (name.encode_utf16().count() + 1) * 2 } else { 0 };
+        let block = HEAP.alloc(ADDRINFOEX_SIZE + 32 + name_size as u64) as u64;
+        if block == 0 {
+            free_ex(first);
+            return Err(wsa::ENOBUFS as i32);
+        }
+        bytes_mut(block, (ADDRINFOEX_SIZE + 32) as usize).fill(0);
+        bytes_mut(block, 16).copy_from_slice(bytes_mut(w, 16));
+        let len = rd64(w, 16).min(32);
+        wr64(block, 16, len);
+        bytes_mut(block + ADDRINFOEX_SIZE, len as usize)
+            .copy_from_slice(bytes_mut(rd64(w, 32), len as usize));
+        wr64(block, 32, block + ADDRINFOEX_SIZE);
+        if name_size > 0 {
+            put_str(block + ADDRINFOEX_SIZE + 32, name_size / 2, &name, true);
+            wr64(block, 24, block + ADDRINFOEX_SIZE + 32);
+        }
+        if prev == 0 {
+            first = block;
+        } else {
+            wr64(prev, 64, block);
+        }
+        prev = block;
+        w = rd64(w, 40);
+    }
+    Ok(first)
+}
+
+fn free_ex(mut p: u64) {
+    while p != 0 {
+        let next = rd64(p, 64);
+        HEAP.free(p as *mut u8);
+        p = next;
+    }
+}
+
+extern "win64" fn FreeAddrInfoExW(p: u64) {
+    free_ex(p);
+}
+
+/// Resolves at once, also when asked to overlap: the result is ready on
+/// return, the OVERLAPPED's event is set, and the call returns 0.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn GetAddrInfoExW(
+    name: u64,
+    service: u64,
+    _namespace: u32,
+    _provider: u64,
+    hints: u64,
+    out: *mut u64,
+    _timeout: u64,
+    overlapped: u64,
+    _completion: u64,
+    handle: *mut u64,
+) -> i32 {
+    if out.is_null() {
+        return wsa::EFAULT as i32;
+    }
+    // The first 16 bytes of ADDRINFOEXW are those of ADDRINFOW.
+    let mut w_hints = [0u8; 48];
+    if hints != 0 {
+        w_hints[..16].copy_from_slice(bytes_mut(hints, 16));
+    }
+    let mut chain = 0u64;
+    let hints_ptr = if hints != 0 { w_hints.as_mut_ptr() as u64 } else { 0 };
+    let r = addrinfo(wstr(name), wstr(service), hints_ptr, &mut chain, true);
+    if r != 0 {
+        set_last_error(r as u32);
+        return r;
+    }
+    let ex = to_ex(chain);
+    free_chain(chain);
+    match ex {
+        Ok(first) => {
+            // SAFETY: checked non-null above.
+            unsafe { out.write_unaligned(first) };
+            if !handle.is_null() {
+                // SAFETY: the program's cancel handle.
+                unsafe { handle.write_unaligned(0) };
+            }
+            if overlapped != 0 {
+                let event = rd64(overlapped, 24);
+                if event != 0 {
+                    super::synch::SetEvent(event);
+                }
+            }
+            0
+        }
+        Err(e) => {
+            set_last_error(e as u32);
+            e
+        }
+    }
+}
+
+/// Lookups end before they could be cancelled.
+extern "win64" fn GetAddrInfoExCancel(_handle: *mut u64) -> i32 {
+    6 // WSA_INVALID_HANDLE
+}
+
+/// Sockets do not move between processes yet.
+extern "win64" fn WSADuplicateSocketW(_s: SOCKET, _pid: u32, _info: u64) -> i32 {
+    fail(wsa::EOPNOTSUPP, SOCKET_ERROR)
+}
+
+const PROTOCOL_INFO_SIZE: usize = 628;
+
+/// The four transports: TCP and UDP over IPv4 and IPv6.
+extern "win64" fn WSAEnumProtocolsW(protocols: *const i32, buf: u64, len: *mut u32) -> i32 {
+    if len.is_null() {
+        return fail(wsa::EFAULT, SOCKET_ERROR);
+    }
+    let all = [
+        (AF_INET, SOCK_STREAM, IPPROTO_TCP, "MSAFD Tcpip [TCP/IP]"),
+        (AF_INET, SOCK_DGRAM, 17, "MSAFD Tcpip [UDP/IP]"),
+        (AF_INET6, SOCK_STREAM, IPPROTO_TCP, "MSAFD Tcpip [TCP/IPv6]"),
+        (AF_INET6, SOCK_DGRAM, 17, "MSAFD Tcpip [UDP/IPv6]"),
+    ];
+    let wanted = |p: i32| {
+        if protocols.is_null() {
+            return true;
+        }
+        let mut i = 0;
+        loop {
+            // SAFETY: the program's zero-terminated array of protocols.
+            let q = unsafe { protocols.add(i).read_unaligned() };
+            if q == 0 {
+                return false;
+            }
+            if q == p {
+                return true;
+            }
+            i += 1;
+        }
+    };
+    let list: Vec<_> = all.iter().filter(|e| wanted(e.2)).collect();
+    let need = (list.len() * PROTOCOL_INFO_SIZE) as u32;
+    // SAFETY: the program's size.
+    let room = unsafe { len.read_unaligned() };
+    if buf == 0 || room < need {
+        // SAFETY: as above.
+        unsafe { len.write_unaligned(need) };
+        return fail(wsa::ENOBUFS, SOCKET_ERROR);
+    }
+    for (i, &&(family, kind, protocol, label)) in list.iter().enumerate() {
+        let p = buf + (i * PROTOCOL_INFO_SIZE) as u64;
+        bytes_mut(p, PROTOCOL_INFO_SIZE).fill(0);
+        wr32(p, 36, 1001 + i as u32); // dwCatalogEntryId
+        wr32(p, 40, 1); // ProtocolChain.ChainLen: a base protocol
+        wr32(p, 72, 2); // iVersion
+        wr32(p, 76, family as u32);
+        wr32(p, 80, if family == AF_INET6 { 28 } else { 16 });
+        wr32(p, 84, if family == AF_INET6 { 28 } else { 16 });
+        wr32(p, 88, kind as u32);
+        wr32(p, 92, protocol as u32);
+        wr32(p, 108, if kind == SOCK_STREAM { 0 } else { 65467 });
+        put_str(p + 116, 256, label, true);
+    }
+    list.len() as i32
+}
+
+const FIONBIO_IOCTL: u32 = 0x8004_667E;
+const SIO_KEEPALIVE_VALS: u32 = 0x9800_0004;
+
+/// FIONBIO, and keep-alive settings (accepted; TCP keep-alive is the
+/// stack's own); other controls are not supported.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn WSAIoctl(
+    s: SOCKET,
+    code: u32,
+    input: u64,
+    in_len: u32,
+    _output: u64,
+    _out_len: u32,
+    returned: *mut u32,
+    _overlapped: u64,
+    _completion: u64,
+) -> i32 {
+    if !returned.is_null() {
+        // SAFETY: the program's count.
+        unsafe { returned.write_unaligned(0) };
+    }
+    match code {
+        FIONBIO_IOCTL if input != 0 && in_len >= 4 => ioctlsocket(s, FIONBIO, input as *mut u32),
+        SIO_KEEPALIVE_VALS if sock(s).is_some() => 0,
+        _ if sock(s).is_none() => fail(wsa::ENOTSOCK, SOCKET_ERROR),
+        _ => fail(wsa::EOPNOTSUPP, SOCKET_ERROR),
+    }
+}
+
+const WSASERVICE_NOT_FOUND: u32 = 10108;
+const WSA_E_NO_MORE: u32 = 10110;
+
+/// No name-service providers (network location awareness): every
+/// lookup finds nothing.
+extern "win64" fn WSALookupServiceBeginW(_query: u64, _flags: u32, _handle: *mut u64) -> i32 {
+    fail(WSASERVICE_NOT_FOUND, SOCKET_ERROR)
+}
+
+extern "win64" fn WSALookupServiceNextW(
+    _handle: u64,
+    _flags: u32,
+    _len: *mut u32,
+    _results: u64,
+) -> i32 {
+    fail(WSA_E_NO_MORE, SOCKET_ERROR)
+}
+
+extern "win64" fn WSALookupServiceEnd(_handle: u64) -> i32 {
+    0
+}
+
+extern "win64" fn WSASetServiceW(_info: u64, _op: u32, _flags: u32) -> i32 {
+    fail(wsa::EOPNOTSUPP, SOCKET_ERROR)
 }

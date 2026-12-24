@@ -297,6 +297,12 @@ WIN_APPS := build/win-apps/lua.exe build/win-apps/example.exe build/win-apps/min
 $(WIN_APPS) &: tools/win-apps.sh
 	tools/win-apps.sh build/win-apps
 	touch $(WIN_APPS)
+# Chromium's content_shell for Windows, a pinned build of the Chromium
+# project (ADR-0133).
+CHROMIUM := build/chromium/content-shell/content_shell.exe
+$(CHROMIUM): tools/chromium.sh
+	tools/chromium.sh build/chromium
+	touch $(CHROMIUM)
 # Lua's own test files that the runner uses (and two modules they load).
 LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
 
@@ -2823,23 +2829,25 @@ test-containers: test-deps
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
 	done
 
-test-winapps: $(WIN_APPS) $(DISK)
+test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	@for fw in bios uefi; do \
-	  img=build/disk-winapps-$$fw.img; cp $(DISK) $$img; \
+	  img=build/disk-winapps-$$fw.img; tools/mkdisk.sh $$img 768M > /dev/null; \
 	  mmd -i $$img ::/winapps ::/winapps/lua ::/winapps/zlib ::/winapps/bzip2; \
+	  mcopy -s -i $$img build/chromium/content-shell ::/winapps/chromium; \
 	  mcopy -i $$img build/win-apps/lua.exe $(addprefix build/win-apps/src/lua/testes/,$(addsuffix .lua,$(LUA_TESTS) bwcoercion tracegc all)) ::/winapps/lua/; \
 	  mcopy -i $$img build/win-apps/example.exe build/win-apps/minigzip.exe ::/winapps/zlib/; \
 	  mcopy -i $$img build/win-apps/bzip2.exe build/win-apps/src/bzip2/sample[123].ref build/win-apps/src/bzip2/sample[123].bz2 ::/winapps/bzip2/; \
 	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
-	  QEMU_IDLE_TIMEOUT=300 QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=4G QEMU_DISK=$$img QEMU_DISK_RW=1 \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
 	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \
 	    "zlib version 1.3.1" "large_inflate(): OK" "inflate with dictionary: hello, hello!" \
 	    "winapps.exe: zlib's example passed and minigzip compressed and restored a file" \
 	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \
+	    "winapps.exe: Chromium's content_shell rendered a page" \
 	    "winapps.exe: All real-program checks passed" "winrun: winapps.exe exited with code 72" || exit 1; \
 	  if grep -a "winapps.exe: FAILED" build/test/winappstest-$$fw.log; then exit 1; fi; \
 	done

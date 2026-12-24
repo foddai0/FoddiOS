@@ -501,10 +501,18 @@ pub(super) extern "win64" fn OpenThreadToken(
         threads::current_id()
     } else {
         match super::synch::object(thread).map(|o| match *o.kind() {
-            Kind::Thread { id, .. } => Some(id),
+            Kind::Thread { id, .. } => Some(Ok(id)),
+            Kind::Process { pid, .. } => Some(Err(pid)),
             _ => None,
         }) {
-            Some(Some(id)) => id,
+            Some(Some(Ok(id))) => id,
+            // A child's main thread: the token this process gave it.
+            Some(Some(Err(pid))) => {
+                return match crate::control::main_token(pid) {
+                    Some(w) => put_handle(out, files::insert(Object::Waitable(w))),
+                    None => fail(ERROR_NO_TOKEN, FALSE),
+                };
+            }
             _ => return fail(error::INVALID_HANDLE, FALSE),
         }
     };
@@ -521,10 +529,31 @@ extern "win64" fn SetThreadToken(thread: *const u64, handle: u64) -> BOOL {
         // SAFETY: the program passes a pointer to a thread handle.
         let h = unsafe { thread.read_unaligned() };
         match super::synch::object(h).map(|o| match *o.kind() {
-            Kind::Thread { id, .. } => Some(id),
+            Kind::Thread { id, .. } => Some(Ok(id)),
+            // The main thread of a child (its thread handle stands for
+            // the process): the child takes the token over its control
+            // channel (ADR-0129), as Chromium's sandbox sets it.
+            Kind::Process { pid, .. } => Some(Err(pid)),
             _ => None,
         }) {
-            Some(Some(id)) => id,
+            Some(Some(Ok(id))) => id,
+            Some(Some(Err(pid))) => {
+                if !super::synch::child_alive(h, pid) {
+                    return fail(error::ACCESS_DENIED, FALSE);
+                }
+                let token = if handle == 0 {
+                    None
+                } else {
+                    match copy_of(handle) {
+                        Some(t) => Some(t),
+                        None => return fail(error::INVALID_HANDLE, FALSE),
+                    }
+                };
+                return match crate::control::thread_token(pid, token) {
+                    Ok(()) => TRUE,
+                    Err(e) => fail(e, FALSE),
+                };
+            }
             _ => return fail(error::INVALID_HANDLE, FALSE),
         }
     };
@@ -534,11 +563,7 @@ extern "win64" fn SetThreadToken(thread: *const u64, handle: u64) -> BOOL {
     }
     let Some(t) = copy_of(handle) else { return fail(error::INVALID_HANDLE, FALSE) };
     // A thread impersonates through a token object of its own.
-    let imp = Token { primary: false, level: t.level.max(2), ..t };
-    sec::set_thread_token(
-        id,
-        Some(Arc::new(Waitable::new(Kind::Token(alloc::boxed::Box::new(imp))))),
-    );
+    sec::set_thread_token(id, Some(sec::impersonation(t)));
     TRUE
 }
 
@@ -736,7 +761,7 @@ impl Answer {
 }
 
 /// A default DACL: all access for the user and for SYSTEM.
-fn default_dacl(t: &Token) -> Vec<u8> {
+pub(super) fn default_dacl(t: &Token) -> Vec<u8> {
     let system = sec::sid(5, &[18]);
     let mut aces = Vec::new();
     for s in [&t.user.0, &system] {

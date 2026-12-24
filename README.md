@@ -352,7 +352,9 @@ Names of storage services (for example Dropbox, Google Drive, OneDrive, MEGA,
 Amazon S3, Backblaze, Wasabi, MinIO, Nextcloud) are trademarks of their owners; FoddiOS is not affiliated with or
 endorsed by them and uses them only to name the services it can connect to.
 Dropbox is a trademark of Dropbox, Inc. Google Drive is a trademark of Google
-LLC. OneDrive is a trademark of the Microsoft group of companies.
+LLC. Google Chrome and Chromium are trademarks of Google LLC;
+Spotify is a trademark of Spotify AB; Microsoft Edge and Visual Studio are
+trademarks of the Microsoft group of companies. OneDrive is a trademark of the Microsoft group of companies.
 Model Context Protocol (MCP) is a project of LF Projects, LLC; FoddiOS
 implements its public specification and is not affiliated with, endorsed or
 certified by it.

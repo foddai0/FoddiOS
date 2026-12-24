@@ -1114,3 +1114,24 @@ pub mod advapi {
         TRUE
     }
 }
+
+/// BCRYPTPRIMITIVES.dll: `ProcessPrng`, the process's random number
+/// generator, which newer programs (Chromium) take from it directly.
+pub mod primitives {
+    use super::*;
+
+    exports! { ProcessPrng }
+
+    /// Fills `len` bytes at `buf` with random bytes. Documented never to
+    /// fail: it always returns TRUE.
+    extern "win64" fn ProcessPrng(buf: *mut u8, len: usize) -> i32 {
+        let mut done = 0;
+        while done < len {
+            let n = (len - done).min(1 << 20);
+            // SAFETY: `buf + done` lies within the program's `len` bytes.
+            syscall::random(output(unsafe { buf.add(done) }, n as u32));
+            done += n;
+        }
+        1
+    }
+}

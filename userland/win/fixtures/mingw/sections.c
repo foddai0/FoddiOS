@@ -180,8 +180,10 @@ int main(int argc, char **argv)
 
     CHECK(ResumeThread(pi.hThread) == 1, "ResumeThread: it was suspended once");
     HANDLE late = NULL;
-    CHECK(!DuplicateHandle(GetCurrentProcess(), shared, pi.hProcess, &late, 0, FALSE, DUPLICATE_SAME_ACCESS),
-          "a running child takes no more handles");
+    /* A running child still takes handles, as on Windows; it may also have
+       ended already, which makes the call fail. */
+    if (DuplicateHandle(GetCurrentProcess(), shared, pi.hProcess, &late, 0, FALSE, DUPLICATE_SAME_ACCESS))
+        CHECK(late != NULL, "a running child takes a handle");
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 0;
     GetExitCodeProcess(pi.hProcess, &code);
