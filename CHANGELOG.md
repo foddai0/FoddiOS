@@ -9,6 +9,20 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- The kernel starts the other processors of the machine (ADR-0141): each
+  gets its own descriptor tables, interrupt stacks and data block. With
+  `smp` on the kernel command line they also run threads, with TLB
+  flushes between processors over NMI; without it they wait, as one
+  processor did everything before. The self-test runs with four
+  processors both ways, and the R710 test machine starts sixteen.
+- The FAT server writes large files and creates many files faster: a
+  write continues the file's cluster chain from where the last request
+  ended instead of walking it from the start (writing a file in order no
+  longer slows down as it grows), and a new long name's short alias is
+  chosen in one pass over the folder instead of one pass for each `~N`
+  already taken. `fs-check` times a 16 MiB write and 200 files with the
+  same long start in one folder in the desktop test, and `make test`
+  checks that it finishes.
 - Windows programs: Chromium's content_shell loads a page in winrun in one process (day 46, ADR-0133): GDI regions, DirectWrite factories 1 to 3 and glyph run analysis, accessibility stubs, named pipes and files passed to children, handle access, process parameters in the PEB.
 
 ## [1.2.1] — 2026-12-24

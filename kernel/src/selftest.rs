@@ -40,6 +40,7 @@ const TESTS: &[Test] = &[
     Test { name: "cpu::identification_and_tsc", run: tests::cpu_identification },
     Test { name: "efi::fault_recovery", run: tests::efi_fault_recovery },
     Test { name: "serial::log_ring", run: tests::log_ring },
+    Test { name: "smp::threads_on_several_processors", run: tests::threads_on_several_processors },
 ];
 
 pub fn run_all() -> ! {
@@ -209,16 +210,20 @@ mod tests {
         let order = Arc::new(AtomicU64::new(0));
         let low_saw = Arc::new(AtomicU64::new(0));
         let me = sched::current();
+        // All three on this processor: with several, an idle one would run
+        // the low-priority thread at once.
+        let here = sched::this_cpu();
+        sched::pin_current(here);
         let low = {
             let (order, low_saw) = (order.clone(), low_saw.clone());
-            sched::spawn("low", Priority::Low, move || {
+            sched::spawn_pinned("low", Priority::Low, here, move || {
                 low_saw.store(order.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
             })
         };
         // A high-priority thread preempts us immediately and runs first.
         let high = {
             let order = order.clone();
-            sched::spawn("high", Priority::High, move || {
+            sched::spawn_pinned("high", Priority::High, here, move || {
                 order.fetch_add(1, Ordering::SeqCst);
             })
         };
@@ -227,6 +232,7 @@ mod tests {
         sched::join(high);
         sched::join(low); // Low only runs while we sleep in `join`.
         assert_eq!(low_saw.load(Ordering::SeqCst), 2);
+        sched::unpin_current();
     }
 
     pub fn many_threads_and_reaping() {
@@ -333,6 +339,7 @@ mod tests {
     /// User requests stop before memory runs out: the last frames stay
     /// with the kernel.
     pub fn user_memory_reserve() {
+        settle_frames();
         use crate::mm::memobj::MemoryObject;
         assert!(frame::user_may_take(1));
         assert!(!frame::user_may_take(frame::free_count()), "no reserve kept");
@@ -438,7 +445,45 @@ mod tests {
         }
     }
 
+    /// With processors that take threads (`smp`), busy threads end up on
+    /// more than one of them (ADR-0141). Without, nothing to check.
+    pub fn threads_on_several_processors() {
+        if crate::smp::scheduling_cpus() < 2 {
+            return;
+        }
+        static SEEN: AtomicU64 = AtomicU64::new(0);
+        let ticks = crate::arch::cpu::tsc_hz() / 5;
+        let ids: Vec<_> = (0..4)
+            .map(|_| {
+                sched::spawn("busy", Priority::Normal, move || {
+                    let end = crate::arch::cpu::rdtsc() + ticks;
+                    while crate::arch::cpu::rdtsc() < end {
+                        let c = crate::arch::context::without_interrupts(|| {
+                            crate::arch::percpu::this().index
+                        });
+                        SEEN.fetch_or(1 << (c % 64), Ordering::Relaxed);
+                        core::hint::spin_loop();
+                    }
+                })
+            })
+            .collect();
+        for id in ids {
+            sched::join(id);
+        }
+        let seen = SEEN.load(Ordering::Relaxed).count_ones();
+        assert!(seen >= 2, "busy threads ran on {seen} processor(s) only");
+    }
+
+    /// Frees what exited threads left before a test counts free frames:
+    /// with several processors, their idle threads would free it during
+    /// the test otherwise (ADR-0141).
+    fn settle_frames() {
+        sched::sleep_ms(20);
+        sched::reap_now();
+    }
+
     pub fn frame_alloc_free() {
+        settle_frames();
         let before = frame::free_count();
         let mut frames = Vec::new();
         for _ in 0..256 {

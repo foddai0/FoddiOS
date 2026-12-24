@@ -485,6 +485,7 @@ iso: kernel initrd limine
 
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest-smp.iso "selftest smp"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
@@ -1303,6 +1304,7 @@ test-boot-desktop: test-deps
 	  $(call classic-bar,build/disk-$$fw.img); \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
+	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/fs-check-speed; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
@@ -1386,7 +1388,7 @@ test-boot-desktop: test-deps
 	      "browser: loaded https://foddios.test:8443/web/app.html (status 200" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
-	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
+	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: speed ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" \
 	      "settings: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "settings: gateway 10.0.2.2 answered in" \
@@ -2334,7 +2336,10 @@ test-boot-vms: test-deps
 	  if grep -q "display: this machine's screens are locked" build/test/servertest-$$fw.log; then echo "FAIL: the server's console gave way to the padlock"; exit 1; fi; \
 	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
-	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started" build/test/selftest-$$fw.log || { echo "FAIL: the other processors did not start"; exit 1; }; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-smp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-smp-$$fw.log || { echo "FAIL: the other processors run no threads"; exit 1; }; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
@@ -3354,7 +3359,7 @@ test-r710: $(DISK)
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-r710.img; \
 	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_SETTLE=5 \
-	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
+	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" "Processors: 16 of 16 started" \
 	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
 	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/big.bin 200000 bytes, content ok" \

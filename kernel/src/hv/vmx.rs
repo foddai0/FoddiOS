@@ -649,7 +649,7 @@ pub fn init(vmcs: u64, root: u64, bitmap: u64) -> Option<Extra> {
             (HOST_CS_SEL, crate::arch::gdt::KERNEL_CODE as u64),
             (HOST_SS_SEL, crate::arch::gdt::KERNEL_DATA as u64),
             (HOST_TR_SEL, crate::arch::gdt::TSS_SELECTOR as u64),
-            (HOST_TR_BASE, crate::arch::gdt::tss_base()),
+            (HOST_TR_BASE, crate::arch::percpu::this().tss_base()),
             (HOST_PAT, rdmsr(PAT)),
             (HOST_EFER, rdmsr(EFER)),
             (HOST_SYSENTER_CS, rdmsr(SYSENTER_CS)),

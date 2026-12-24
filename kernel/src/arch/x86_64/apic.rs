@@ -32,6 +32,8 @@ const REG_TIMER_DIVIDE: u64 = 0x3e0;
 pub const TIMER_VECTOR: u8 = 48;
 /// Vector for spurious APIC interrupts (low 4 bits must be 1 on old CPUs).
 pub const SPURIOUS_VECTOR: u8 = 0xff;
+/// Asks another processor to look for a thread to run (ADR-0141).
+pub const RESCHEDULE_VECTOR: u8 = 0xf0;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
 /// The Local APIC is in x2APIC mode (registers are MSRs).
@@ -179,6 +181,22 @@ pub fn calibration_source() -> &'static str {
 ///
 /// `force_x2apic` switches to x2APIC mode when the processor has it, as
 /// some firmware does before the kernel starts (for tests).
+/// Enables the Local APIC of an application processor (ADR-0141) in the
+/// mode of the bootstrap one, with its timer off. The xAPIC registers sit
+/// at the same address on every CPU, each CPU seeing its own, so the
+/// mapping made by [`init`] serves them all.
+pub fn init_ap() {
+    let mut base = read_msr(IA32_APIC_BASE);
+    if x2apic() && base & APIC_EXTD == 0 {
+        base |= APIC_ENABLE | APIC_EXTD;
+        write_msr(IA32_APIC_BASE, base);
+    }
+    write(REG_TPR, 0);
+    write(REG_SVR, 0x100 | SPURIOUS_VECTOR as u32);
+    write(REG_LVT_TIMER, 1 << 16);
+    write(REG_TIMER_INITIAL, 0);
+}
+
 pub fn init(hz: u32, no_pit: bool, force_x2apic: bool) -> u64 {
     let mut base = read_msr(IA32_APIC_BASE);
     let has_x2apic = super::cpu::cpuid(1, 0).2 & (1 << 21) != 0;
@@ -228,7 +246,58 @@ pub fn init(hz: u32, no_pit: bool, force_x2apic: bool) -> u64 {
     let timer_hz = elapsed as u64 * 100;
 
     // Periodic mode (bit 17), unmasked.
+    let count = (timer_hz / hz as u64).max(1) as u32;
+    TIMER_COUNT.store(count, Ordering::Relaxed);
     write(REG_LVT_TIMER, (1 << 17) | TIMER_VECTOR as u32);
-    write(REG_TIMER_INITIAL, (timer_hz / hz as u64).max(1) as u32);
+    write(REG_TIMER_INITIAL, count);
     timer_hz * 16
+}
+
+const REG_ICR_LOW: u64 = 0x300;
+const REG_ICR_HIGH: u64 = 0x310;
+/// The x2APIC's 64-bit interrupt command register.
+const X2APIC_ICR: u32 = 0x830;
+
+/// Sends a non-maskable interrupt to the processor whose Local APIC id is
+/// `lapic_id` (an NMI reaches it even with interrupts off, ADR-0141).
+pub fn send_nmi(lapic_id: u32) {
+    // Delivery mode NMI (100b), level assert, no shorthand.
+    let low = 0b100 << 8 | 1 << 14;
+    if x2apic() {
+        write_msr(X2APIC_ICR, (lapic_id as u64) << 32 | low);
+        return;
+    }
+    write(REG_ICR_HIGH, lapic_id << 24);
+    write(REG_ICR_LOW, low as u32);
+    // Delivery status (bit 12) clears once the APIC sent it.
+    while read(REG_ICR_LOW) & (1 << 12) != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// Sends the reschedule interrupt to the processor whose Local APIC id is
+/// `lapic_id`.
+pub fn send_reschedule(lapic_id: u32) {
+    // Delivery mode fixed, level assert, no shorthand.
+    let low = RESCHEDULE_VECTOR as u64 | 1 << 14;
+    if x2apic() {
+        write_msr(X2APIC_ICR, (lapic_id as u64) << 32 | low);
+        return;
+    }
+    write(REG_ICR_HIGH, lapic_id << 24);
+    write(REG_ICR_LOW, low as u32);
+    while read(REG_ICR_LOW) & (1 << 12) != 0 {
+        core::hint::spin_loop();
+    }
+}
+
+/// The bootstrap processor's timer count per tick, for the others.
+static TIMER_COUNT: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Starts this application processor's timer at the bootstrap processor's
+/// rate (the processors of a machine share the bus clock).
+pub fn start_ap_timer() {
+    write(REG_TIMER_DIVIDE, 0b0011);
+    write(REG_LVT_TIMER, (1 << 17) | TIMER_VECTOR as u32);
+    write(REG_TIMER_INITIAL, TIMER_COUNT.load(Ordering::Relaxed));
 }

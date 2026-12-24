@@ -9,6 +9,7 @@ pub mod idt;
 pub mod interrupts;
 pub mod ioapic;
 mod isr;
+pub mod percpu;
 pub mod pic;
 pub mod port;
 pub mod sensors;
@@ -26,9 +27,10 @@ pub fn halt_forever() -> ! {
 
 /// Sets up the CPU tables (GDT, TSS, IDT). Interrupts stay disabled.
 pub fn init_cpu() {
-    gdt::init();
+    let tss = gdt::init();
     idt::init();
     syscall::init();
+    percpu::install_bsp(tss);
     fpu::init();
     cpu::enable_protections();
 }

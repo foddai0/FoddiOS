@@ -13,8 +13,13 @@
 //! threads as killed: each one exits the next time it would return to user
 //! mode, so kernel code is never abandoned half-way.
 //!
-//! Single CPU for now: the scheduler state is protected by a spin lock that
-//! is only taken with interrupts disabled.
+//! Several processors (ADR-0141, step 3): one spin lock, only taken with
+//! interrupts disabled, protects the whole state; each processor has its
+//! own running thread, time slice and idle thread. A thread is marked
+//! `on_cpu` from the moment a processor picks it until the switch away
+//! from it has saved its registers, and no other processor picks it in
+//! between. A wake-up that arrives while its thread is still running,
+//! before it could block, is kept and makes that block return at once.
 
 use crate::arch::context::{init_stack, switch_context, without_interrupts};
 use crate::arch::fpu::FpuState;
@@ -105,6 +110,16 @@ struct Thread {
     killed: bool,
     /// What the thread waits for while blocked (diagnostics only).
     wait: Wait,
+    /// A processor runs this thread or is still saving its registers.
+    on_cpu: bool,
+    /// [`wake`] came while the thread was still running: its next block
+    /// returns at once.
+    wake_pending: bool,
+    /// The only processor this thread may run on (its idle thread, a
+    /// thread that runs a virtual machine), or any.
+    pin: Option<usize>,
+    /// One of the idle threads.
+    idle: bool,
 }
 
 /// CPU time of the idle thread and of the other kernel threads, in
@@ -126,18 +141,36 @@ impl Thread {
 struct Scheduler {
     threads: Vec<Box<Thread>>,
     ready: [VecDeque<ThreadId>; LEVELS],
-    current: ThreadId,
+    /// The running thread of each processor.
+    current: [ThreadId; MAX_CPUS],
     next_id: ThreadId,
-    quantum_left: u32,
+    quantum_left: [u32; MAX_CPUS],
     /// Stacks of exited threads, freed later from another thread's context.
     graveyard: Vec<Box<Thread>>,
-    /// The idle thread (0 until it exists).
-    idle: ThreadId,
-    /// Time-stamp counter value when the running thread got the CPU.
-    slice_start: u64,
+    /// Time-stamp counter value when each processor's running thread got it.
+    slice_start: [u64; MAX_CPUS],
+    /// The thread each processor is switching away from: its `on_cpu`
+    /// is cleared once the switch is complete ([`finish_switch`]).
+    prev: [Option<ThreadId>; MAX_CPUS],
+    /// A reschedule interrupt is on its way to the processor.
+    kicked: [bool; MAX_CPUS],
+}
+
+/// The most processors the scheduler uses.
+pub const MAX_CPUS: usize = 64;
+
+/// Index of the processor this code runs on. Callers hold the scheduler
+/// lock or have interrupts off, so they cannot move meanwhile.
+fn cpu() -> usize {
+    crate::arch::percpu::this().index as usize
 }
 
 impl Scheduler {
+    /// The thread running on this processor.
+    fn cur(&self) -> ThreadId {
+        self.current[cpu()]
+    }
+
     fn thread_mut(&mut self, id: ThreadId) -> &mut Thread {
         self.threads.iter_mut().find(|t| t.id == id).expect("unknown thread")
     }
@@ -146,33 +179,81 @@ impl Scheduler {
         let t = self.thread_mut(id);
         t.state = State::Ready;
         t.deadline = None;
-        let level = t.priority as usize;
+        let (level, pin, idle) = (t.priority as usize, t.pin, t.idle);
         // Capacity was reserved at spawn time: this never allocates, which
         // matters because it can run inside the timer interrupt.
         self.ready[level].push_back(id);
+        if !idle {
+            self.kick_idle(pin);
+        }
+    }
+
+    /// Wakes one other processor that runs its idle thread and may take a
+    /// thread pinned to `pin`, so it does not wait for its next tick.
+    fn kick_idle(&mut self, pin: Option<usize>) {
+        let n = crate::smp::scheduling_cpus() as usize;
+        if n < 2 {
+            return;
+        }
+        let me = cpu();
+        let found = (0..n.min(MAX_CPUS)).find(|&c| {
+            c != me
+                && pin.is_none_or(|p| p == c)
+                && !self.kicked[c]
+                && self.threads.iter().any(|t| t.id == self.current[c] && t.idle)
+        });
+        if let Some(c) = found {
+            self.kicked[c] = true;
+            crate::smp::kick(c);
+        }
     }
 
     /// Charges the CPU time since the last switch to the running thread.
     fn account(&mut self) {
         let now = crate::arch::cpu::rdtsc();
-        let used = now.wrapping_sub(self.slice_start);
-        self.slice_start = now;
-        let (current, idle) = (self.current, self.idle);
-        match &self.thread_mut(current).process {
+        let c = cpu();
+        let used = now.wrapping_sub(self.slice_start[c]);
+        self.slice_start[c] = now;
+        let current = self.current[c];
+        let t = self.thread_mut(current);
+        match &t.process {
             Some(p) => p.cpu_tsc.fetch_add(used, Ordering::Relaxed),
-            None if current == idle => IDLE_TSC.fetch_add(used, Ordering::Relaxed),
+            None if t.idle => IDLE_TSC.fetch_add(used, Ordering::Relaxed),
             None => KERNEL_TSC.fetch_add(used, Ordering::Relaxed),
         };
     }
 
-    fn pick_next(&mut self) -> Option<ThreadId> {
-        self.ready.iter_mut().rev().find_map(|q| q.pop_front())
+    /// True if processor `c` may take thread `id` now.
+    fn runnable_here(&self, id: ThreadId, c: usize) -> bool {
+        self.threads
+            .iter()
+            .find(|t| t.id == id)
+            .is_some_and(|t| !t.on_cpu && t.pin.is_none_or(|p| p == c))
     }
 
+    /// Takes the first ready thread of the highest level that this
+    /// processor may run.
+    fn pick_next(&mut self) -> Option<ThreadId> {
+        let c = cpu();
+        for level in (0..LEVELS).rev() {
+            let at =
+                (0..self.ready[level].len()).find(|&i| self.runnable_here(self.ready[level][i], c));
+            if let Some(i) = at {
+                return self.ready[level].remove(i);
+            }
+        }
+        None
+    }
+
+    /// The highest priority among the ready threads this processor may run.
     fn highest_ready(&self) -> Option<Priority> {
         const P: [Priority; LEVELS] =
             [Priority::Idle, Priority::Low, Priority::Normal, Priority::High];
-        (0..LEVELS).rev().find(|&l| !self.ready[l].is_empty()).map(|l| P[l])
+        let c = cpu();
+        (0..LEVELS)
+            .rev()
+            .find(|&l| self.ready[l].iter().any(|&id| self.runnable_here(id, c)))
+            .map(|l| P[l])
     }
 
     fn reserve_queues(&mut self) {
@@ -186,7 +267,14 @@ impl Scheduler {
 }
 
 static SCHED: SpinLock<Option<Scheduler>> = SpinLock::new(None);
-static NEED_RESCHEDULE: AtomicBool = AtomicBool::new(false);
+/// Set when a processor should switch threads at the end of the current
+/// interrupt (or at the next [`preempt_if_needed`]).
+static NEED_RESCHEDULE: [AtomicBool; MAX_CPUS] = [const { AtomicBool::new(false) }; MAX_CPUS];
+
+/// Asks this processor to reschedule.
+fn request_reschedule() {
+    NEED_RESCHEDULE[cpu()].store(true, Ordering::Relaxed);
+}
 
 /// Turns the current (boot) context into thread 0.
 pub fn init() {
@@ -205,6 +293,10 @@ pub fn init() {
         deadline: None,
         killed: false,
         wait: Wait::Unknown,
+        on_cpu: true,
+        wake_pending: false,
+        pin: None,
+        idle: false,
     });
     without_interrupts(|| {
         let mut threads = Vec::with_capacity(16);
@@ -212,27 +304,131 @@ pub fn init() {
         let mut sched = Scheduler {
             threads,
             ready: Default::default(),
-            current: 0,
+            current: [0; MAX_CPUS],
             next_id: 1,
-            quantum_left: QUANTUM_TICKS,
+            quantum_left: [QUANTUM_TICKS; MAX_CPUS],
             graveyard: Vec::new(),
-            idle: 0,
-            slice_start: crate::arch::cpu::rdtsc(),
+            slice_start: [crate::arch::cpu::rdtsc(); MAX_CPUS],
+            prev: [None; MAX_CPUS],
+            kicked: [false; MAX_CPUS],
         };
         sched.reserve_queues();
         *SCHED.lock() = Some(sched);
     });
     // The idle thread runs only when nothing else can, and halts the CPU
     // until the next interrupt.
-    let idle = spawn("idle", Priority::Idle, || {
-        loop {
-            // Free what exited threads and processes held, so their
-            // memory comes back as soon as the processor has a free moment.
-            reap();
-            interrupts::wait();
-        }
+    let idle = spawn("idle", Priority::Idle, idle_loop);
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let t = guard.as_mut().unwrap().thread_mut(idle);
+        t.idle = true;
+        t.pin = Some(0);
     });
-    without_interrupts(|| SCHED.lock().as_mut().unwrap().idle = idle);
+}
+
+/// What an idle thread does.
+fn idle_loop() {
+    loop {
+        // Free what exited threads and processes held, so their
+        // memory comes back as soon as the processor has a free moment.
+        reap();
+        interrupts::wait();
+    }
+}
+
+/// Turns the boot context of an application processor into its idle
+/// thread and lets this processor take threads (ADR-0141, step 3). Called
+/// on that processor with interrupts off; never returns.
+pub fn run_application_processor() -> ! {
+    let c = cpu();
+    assert!(c < MAX_CPUS, "too many processors for the scheduler");
+    let fpu = FpuState::new();
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut().expect("scheduler not initialized");
+        let id = sched.next_id;
+        sched.next_id += 1;
+        sched.threads.push(Box::new(Thread {
+            id,
+            name: "idle",
+            priority: Priority::Idle,
+            state: State::Running,
+            rsp: 0,
+            stack: None,
+            process: None,
+            fpu,
+            gs_base: 0,
+            fs_base: 0,
+            fault_handler: 0,
+            deadline: None,
+            killed: false,
+            wait: Wait::Unknown,
+            on_cpu: true,
+            wake_pending: false,
+            pin: Some(c),
+            idle: true,
+        }));
+        sched.reserve_queues();
+        sched.current[c] = id;
+        sched.slice_start[c] = crate::arch::cpu::rdtsc();
+    });
+    interrupts::enable();
+    idle_loop();
+    unreachable!("the idle loop returned");
+}
+
+/// Keeps the running thread on processor `c` from now on, moving it there
+/// first. For threads that use per-processor state, such as a virtual
+/// machine's (VT-x and AMD-V keep it in the processor).
+pub fn pin_current(c: usize) {
+    let moved = without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let Some(sched) = guard.as_mut() else { return true };
+        let current = sched.cur();
+        sched.thread_mut(current).pin = Some(c);
+        cpu() == c
+    });
+    if !moved {
+        // `schedule` lets go of a thread pinned elsewhere; the processor it
+        // is pinned to picks it up.
+        while this_cpu() != c {
+            schedule();
+        }
+    }
+}
+
+/// Lets the running thread move between processors again.
+pub fn unpin_current() {
+    without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        if let Some(sched) = guard.as_mut() {
+            let current = sched.cur();
+            sched.thread_mut(current).pin = None;
+        }
+    })
+}
+
+/// Called by a thread right after a processor switched to it: the thread
+/// it replaced has its registers saved now, so other processors may take
+/// it.
+fn finish_switch() {
+    let mut guard = SCHED.lock();
+    let Some(sched) = guard.as_mut() else { return };
+    let c = cpu();
+    let Some(prev) = sched.prev[c].take() else { return };
+    let mut waiting = None;
+    if let Some(t) =
+        sched.threads.iter_mut().chain(sched.graveyard.iter_mut()).find(|t| t.id == prev)
+    {
+        t.on_cpu = false;
+        if t.state == State::Ready && !t.idle {
+            waiting = Some(t.pin);
+        }
+    }
+    // It was preempted while still ready: an idle processor may take it now.
+    if let Some(pin) = waiting {
+        sched.kick_idle(pin);
+    }
 }
 
 /// Creates a new kernel thread running `f`.
@@ -240,7 +436,7 @@ pub fn spawn<F>(name: &'static str, priority: Priority, f: F) -> ThreadId
 where
     F: FnOnce() + Send + 'static,
 {
-    spawn_in(name, priority, None, 0, f).expect("out of memory for a kernel thread")
+    spawn_in(name, priority, None, 0, None, f).expect("out of memory for a kernel thread")
 }
 
 /// Creates a thread of a user process. It starts in the kernel and drops to
@@ -253,11 +449,24 @@ pub fn spawn_user(
     priority: Priority,
     fault_handler: u64,
 ) -> Option<ThreadId> {
-    spawn_in("user", priority, Some(process), fault_handler, move || {
+    spawn_in("user", priority, Some(process), fault_handler, None, move || {
         // SAFETY: the scheduler loaded this process's address space and
         // registered our kernel stack before switching to this thread.
         unsafe { crate::arch::syscall::enter_user(entry, user_rsp, args) }
     })
+}
+
+/// Creates a kernel thread running `f` that only processor `c` runs.
+pub fn spawn_pinned<F>(name: &'static str, priority: Priority, c: usize, f: F) -> ThreadId
+where
+    F: FnOnce() + Send + 'static,
+{
+    spawn_in(name, priority, None, 0, Some(c), f).expect("out of memory for a kernel thread")
+}
+
+/// The index of the processor the caller runs on.
+pub fn this_cpu() -> usize {
+    without_interrupts(cpu)
 }
 
 fn spawn_in<F>(
@@ -265,6 +474,7 @@ fn spawn_in<F>(
     priority: Priority,
     process: Option<Arc<Process>>,
     fault_handler: u64,
+    pin: Option<usize>,
     f: F,
 ) -> Option<ThreadId>
 where
@@ -301,11 +511,16 @@ where
             deadline: None,
             killed,
             wait: Wait::Unknown,
+            on_cpu: false,
+            wake_pending: false,
+            pin,
+            idle: false,
         }));
         sched.reserve_queues();
         sched.make_ready(id);
-        if priority > sched.thread_mut(sched.current).priority {
-            NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+        let current = sched.cur();
+        if priority > sched.thread_mut(current).priority {
+            request_reschedule();
         }
         id
     });
@@ -316,6 +531,7 @@ where
 /// Entry point of every new thread, called by the context-switch trampoline.
 pub extern "C" fn thread_start(entry: u64, arg: u64) -> ! {
     // A new thread starts right after a context switch with interrupts off.
+    finish_switch();
     interrupts::enable();
     // SAFETY: `entry` is the address of a function with this signature, set by `spawn`.
     let entry: extern "C" fn(u64) = unsafe { core::mem::transmute(entry as usize) };
@@ -335,11 +551,16 @@ pub fn exit() -> ! {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut().unwrap();
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).state = State::Dead;
     });
     schedule();
     unreachable!("a dead thread was scheduled again");
+}
+
+/// Frees the stacks of threads that have exited, now.
+pub fn reap_now() {
+    reap();
 }
 
 /// Frees the stacks of threads that have exited.
@@ -349,7 +570,12 @@ fn reap() {
         let Some(sched) = guard.as_mut() else {
             return Vec::new();
         };
-        core::mem::take(&mut sched.graveyard)
+        // A thread that just exited may still be on its stack, on the
+        // processor that is switching away from it.
+        let (done, busy) =
+            core::mem::take(&mut sched.graveyard).into_iter().partition(|t| !t.on_cpu);
+        sched.graveyard = busy;
+        done
     });
     drop(dead); // Unmaps the stacks, outside the scheduler lock.
 }
@@ -366,7 +592,7 @@ pub fn sleep_ms(ms: u64) {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut().unwrap();
-        let current = sched.current;
+        let current = sched.cur();
         let t = sched.thread_mut(current);
         // A process asked to end does not go to sleep any more.
         if !t.killed {
@@ -405,7 +631,7 @@ pub fn note_wait(wait: Wait) {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return };
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).wait = wait;
     })
 }
@@ -420,8 +646,11 @@ pub fn note_wait(wait: Wait) {
 pub fn prepare_block() {
     let mut guard = SCHED.lock();
     let sched = guard.as_mut().unwrap();
-    let current = sched.current;
+    let current = sched.cur();
     let t = sched.thread_mut(current);
+    if core::mem::take(&mut t.wake_pending) {
+        return;
+    }
     if !t.killed {
         t.state = State::Blocked;
     }
@@ -473,9 +702,9 @@ pub fn set_process_priority(pid: Pid, priority: Priority) -> bool {
                 sched.ready[priority as usize].push_back(id);
             }
         }
-        let current = sched.current;
+        let current = sched.cur();
         if sched.highest_ready().is_some_and(|p| p > sched.thread_mut(current).priority) {
-            NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+            request_reschedule();
         }
         found
     })
@@ -495,14 +724,18 @@ pub fn process_states() -> Vec<(Pid, State, Priority)> {
     })
 }
 
-/// CPU time accounting so far, in time-stamp counter ticks: (idle thread,
-/// other kernel threads, ticks the running thread used since it got the CPU).
+/// CPU time accounting so far, in time-stamp counter ticks: (idle
+/// threads, other kernel threads, ticks the running thread used since it
+/// got the CPU). With several processors taking threads, the first two are
+/// averages over them, so that they still compare with the time since boot.
 pub fn cpu_times() -> (u64, u64, u64) {
+    let n = crate::smp::scheduling_cpus().max(1) as u64;
     without_interrupts(|| {
         let guard = SCHED.lock();
-        let running =
-            guard.as_ref().map_or(0, |s| crate::arch::cpu::rdtsc().wrapping_sub(s.slice_start));
-        (IDLE_TSC.load(Ordering::Relaxed), KERNEL_TSC.load(Ordering::Relaxed), running)
+        let running = guard
+            .as_ref()
+            .map_or(0, |s| crate::arch::cpu::rdtsc().wrapping_sub(s.slice_start[cpu()]));
+        (IDLE_TSC.load(Ordering::Relaxed) / n, KERNEL_TSC.load(Ordering::Relaxed) / n, running)
     })
 }
 
@@ -516,9 +749,13 @@ pub fn thread_count() -> usize {
 pub fn prepare_block_until(deadline: Option<u64>) {
     let mut guard = SCHED.lock();
     let sched = guard.as_mut().unwrap();
-    let current = sched.current;
+    let current = sched.cur();
     let t = sched.thread_mut(current);
-    // A thread of an ending process does not block any more.
+    // A thread of an ending process does not block any more, nor one that
+    // was woken while it was still on its way here.
+    if core::mem::take(&mut t.wake_pending) {
+        return;
+    }
     if !t.killed {
         t.state = State::Blocked;
         t.deadline = deadline;
@@ -531,7 +768,7 @@ pub fn kill_process_threads() {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return };
-        let current = sched.current;
+        let current = sched.cur();
         let Some(process) = sched.thread_mut(current).process.clone() else { return };
         let mut wake = Vec::new();
         for t in sched.threads.iter_mut() {
@@ -555,7 +792,7 @@ pub fn kill_process_threads() {
 pub fn current_killed() -> bool {
     without_interrupts(|| {
         let guard = SCHED.lock();
-        guard.as_ref().is_some_and(|s| s.threads.iter().any(|t| t.id == s.current && t.killed))
+        guard.as_ref().is_some_and(|s| s.threads.iter().any(|t| t.id == s.cur() && t.killed))
     })
 }
 
@@ -564,7 +801,7 @@ pub fn process_thread_count() -> usize {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return 0 };
-        let current = sched.current;
+        let current = sched.cur();
         let Some(process) = sched.thread_mut(current).process.clone() else { return 0 };
         sched
             .threads
@@ -582,17 +819,23 @@ pub fn wake(id: ThreadId) {
     {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return };
-        let Some(t) = sched.threads.iter().find(|t| t.id == id) else {
+        let Some(t) = sched.threads.iter_mut().find(|t| t.id == id) else {
             return;
         };
+        if t.state == State::Running {
+            // On another processor, between registering as a waiter and
+            // blocking: the block will return at once.
+            t.wake_pending = true;
+            return;
+        }
         if t.state != State::Blocked {
             return;
         }
         sched.make_ready(id);
-        let current = sched.current;
+        let current = sched.cur();
         let woken_priority = sched.thread_mut(id).priority;
         if woken_priority > sched.thread_mut(current).priority {
-            NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+            request_reschedule();
         }
     }
 }
@@ -607,7 +850,7 @@ pub fn is_alive(id: ThreadId) -> bool {
 pub fn current_process() -> Option<Arc<Process>> {
     let mut guard = SCHED.lock();
     let sched = guard.as_mut()?;
-    let current = sched.current;
+    let current = sched.cur();
     sched.thread_mut(current).process.clone()
 }
 
@@ -616,7 +859,7 @@ pub fn set_current_gs_base(base: u64) {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return };
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).gs_base = base;
         crate::arch::syscall::set_user_gs_base(base);
     })
@@ -627,7 +870,7 @@ pub fn set_current_fs_base(base: u64) {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return };
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).fs_base = base;
         crate::arch::syscall::set_user_fs_base(base);
     })
@@ -638,7 +881,7 @@ pub fn set_current_fault_handler(handler: u64) {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let Some(sched) = guard.as_mut() else { return };
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).fault_handler = handler;
     })
 }
@@ -648,7 +891,7 @@ pub fn current_fault_handler() -> u64 {
     without_interrupts(|| {
         let guard = SCHED.lock();
         guard.as_ref().map_or(0, |s| {
-            s.threads.iter().find(|t| t.id == s.current).map_or(0, |t| t.fault_handler)
+            s.threads.iter().find(|t| t.id == s.cur()).map_or(0, |t| t.fault_handler)
         })
     })
 }
@@ -658,7 +901,7 @@ pub fn current_pid() -> Option<Pid> {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut()?;
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).process.as_ref().map(|p| p.pid)
     })
 }
@@ -668,7 +911,7 @@ pub fn current_root() -> u64 {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut().unwrap();
-        let current = sched.current;
+        let current = sched.cur();
         sched.thread_mut(current).root()
     })
 }
@@ -678,7 +921,7 @@ pub fn current_name() -> alloc::string::String {
     without_interrupts(|| {
         let mut guard = SCHED.lock();
         let sched = guard.as_mut().unwrap();
-        let current = sched.current;
+        let current = sched.cur();
         let t = sched.thread_mut(current);
         t.process.as_ref().map_or_else(|| alloc::string::String::from(t.name), |p| p.name.clone())
     })
@@ -686,44 +929,63 @@ pub fn current_name() -> alloc::string::String {
 
 /// Id of the running thread.
 pub fn current() -> ThreadId {
-    without_interrupts(|| SCHED.lock().as_ref().map_or(0, |s| s.current))
+    without_interrupts(|| SCHED.lock().as_ref().map_or(0, |s| s.cur()))
 }
 
-/// Called from the timer interrupt on every tick.
-pub fn tick(now: u64) {
+/// Called from the timer interrupt on every tick of every processor;
+/// `bsp` on the bootstrap processor's, which also wakes the sleepers.
+pub fn tick(now: u64, bsp: bool) {
     let mut guard = SCHED.lock();
     let Some(sched) = guard.as_mut() else { return };
 
-    // Wake sleepers whose time has come.
-    let mut woken = [0; 64];
-    let mut count = 0;
-    for t in sched.threads.iter() {
-        let due = match t.state {
-            State::Sleeping { until_tick } => until_tick <= now,
-            State::Blocked => t.deadline.is_some_and(|d| d <= now),
-            _ => false,
-        };
-        if due && count < woken.len() {
-            woken[count] = t.id;
-            count += 1;
+    if bsp {
+        // Wake sleepers whose time has come.
+        let mut woken = [0; 64];
+        let mut count = 0;
+        for t in sched.threads.iter() {
+            let due = match t.state {
+                State::Sleeping { until_tick } => until_tick <= now,
+                State::Blocked => t.deadline.is_some_and(|d| d <= now),
+                _ => false,
+            };
+            if due && count < woken.len() {
+                woken[count] = t.id;
+                count += 1;
+            }
+        }
+        for &id in &woken[..count] {
+            sched.make_ready(id);
         }
     }
-    for &id in &woken[..count] {
-        sched.make_ready(id);
-    }
 
-    let current_priority = sched.thread_mut(sched.current).priority;
-    sched.quantum_left = sched.quantum_left.saturating_sub(1);
-    let higher_ready = sched.highest_ready().is_some_and(|p| p > current_priority);
-    let peer_ready = sched.highest_ready().is_some_and(|p| p == current_priority);
-    if higher_ready || (sched.quantum_left == 0 && peer_ready) {
-        NEED_RESCHEDULE.store(true, Ordering::Relaxed);
+    // Charge the running thread at every tick too: one that has its
+    // processor to itself is never switched away from.
+    sched.account();
+    let c = cpu();
+    let current = sched.current[c];
+    let current_priority = sched.thread_mut(current).priority;
+    sched.quantum_left[c] = sched.quantum_left[c].saturating_sub(1);
+    let highest = sched.highest_ready();
+    let higher_ready = highest.is_some_and(|p| p > current_priority);
+    let peer_ready = highest.is_some_and(|p| p == current_priority);
+    if higher_ready || (sched.quantum_left[c] == 0 && peer_ready) {
+        request_reschedule();
     }
+}
+
+/// The reschedule interrupt arrived: look for a thread at the end of it.
+pub fn reschedule_here() {
+    let mut guard = SCHED.lock();
+    if let Some(sched) = guard.as_mut() {
+        sched.kicked[cpu()] = false;
+    }
+    request_reschedule();
 }
 
 /// Called at the end of an interrupt: switches threads if the timer asked for it.
 pub fn preempt_if_needed() {
-    if NEED_RESCHEDULE.swap(false, Ordering::Relaxed) {
+    let asked = without_interrupts(|| NEED_RESCHEDULE[cpu()].swap(false, Ordering::Relaxed));
+    if asked {
         schedule();
     }
 }
@@ -735,21 +997,33 @@ pub fn schedule() {
         let switch = {
             let mut guard = SCHED.lock();
             let Some(sched) = guard.as_mut() else { return };
-            let current = sched.current;
-            let cur_state = sched.thread_mut(current).state;
+            let c = cpu();
+            let current = sched.current[c];
+            let mut cur_state = sched.thread_mut(current).state;
+            if cur_state == State::Ready {
+                // Woken by another processor after it marked itself blocked
+                // and before it got here: it simply goes on running.
+                let level = sched.thread_mut(current).priority as usize;
+                sched.ready[level].retain(|&q| q != current);
+                sched.thread_mut(current).state = State::Running;
+                cur_state = State::Running;
+            }
             let cur_priority = sched.thread_mut(current).priority;
+            let pinned_away = sched.thread_mut(current).pin.is_some_and(|p| p != c);
 
             // A running thread keeps the CPU if nothing of equal or higher
             // priority is ready.
             if cur_state == State::Running
+                && !pinned_away
                 && !sched.highest_ready().is_some_and(|p| p >= cur_priority)
             {
-                sched.quantum_left = QUANTUM_TICKS;
+                sched.quantum_left[c] = QUANTUM_TICKS;
                 return;
             }
             let Some(next) = sched.pick_next() else {
-                // Nothing else to run (only possible if the current thread is
-                // still runnable, which is handled above, or during shutdown).
+                // Nothing else to run: only possible while the current
+                // thread is still runnable (this processor's idle thread is
+                // always there otherwise), or during shutdown.
                 assert!(
                     cur_state == State::Running,
                     "no runnable thread: the idle thread is missing"
@@ -767,9 +1041,15 @@ pub fn schedule() {
                 sched.graveyard.push(dead);
             }
 
-            sched.thread_mut(next).state = State::Running;
-            sched.current = next;
-            sched.quantum_left = QUANTUM_TICKS;
+            {
+                let t = sched.thread_mut(next);
+                t.state = State::Running;
+                t.on_cpu = true;
+            }
+            sched.current[c] = next;
+            sched.quantum_left[c] = QUANTUM_TICKS;
+            // `current` stays `on_cpu` until the switch below has saved it.
+            sched.prev[c] = Some(current);
 
             let old_rsp: *mut u64 = match sched.threads.iter_mut().find(|t| t.id == current) {
                 Some(t) => {
@@ -792,9 +1072,13 @@ pub fn schedule() {
             (old_rsp, new_rsp)
         };
         // SAFETY: `old_rsp` points into a boxed `Thread` that outlives the
-        // switch (dead threads stay in the graveyard until reaped by another
-        // thread); `new_rsp` was saved by a previous switch or `init_stack`.
+        // switch (dead threads stay in the graveyard until reaped, and are
+        // reaped only once `finish_switch` cleared their `on_cpu`); no other
+        // processor picks the old thread before that either. `new_rsp` was
+        // saved by a previous switch or `init_stack`.
         unsafe { switch_context(switch.0, switch.1) };
+        // Back in this thread, on whichever processor resumed it.
+        finish_switch();
     });
 }
 
