@@ -35,6 +35,14 @@ release moves it under its version when `develop` is merged into `main`.
   checks that it finishes.
 
 ### Fixed
+- An NMI that reaches a processor during the first instructions of a
+  system call (between the two `swapgs`) finds that processor's data
+  again (ADR-0141): there the two GS bases are swapped, and the handler
+  read a user address as the processor's block, so a TLB flush could go
+  unanswered and stop the processor that asked for it.
+- `llm-check` no longer reports the wide registers of two threads as not
+  kept when it could not start its second thread: with memory short it
+  waits and tries again, and otherwise says that the check did not run.
 - The Task Manager shows a chart for each processor that runs threads and
   counts them under "Cores in use / found"; Windows programs are told the same
   number of processors and get each one's times. Both said one before.
@@ -551,14 +559,6 @@ Experimental: try it in a virtual machine.
 - The account boot tests press a key at the lock screen only after the
   shell says it is locked: on a busy machine the key could come first and
   go to the desktop, so the sign-in screen never opened.
-- An NMI that reaches a processor during the first instructions of a
-  system call (between the two `swapgs`) finds that processor's data
-  again (ADR-0141): there the two GS bases are swapped, and the handler
-  read a user address as the processor's block, so a TLB flush could go
-  unanswered and stop the processor that asked for it.
-- `llm-check` no longer reports the wide registers of two threads as not
-  kept when it could not start its second thread: with memory short it
-  waits and tries again, and otherwise says that the check did not run.
 - The network boot test gets 640 MiB, like the desktop one: with every
   Windows test program running at once, UEFI's 407 usable MiB ran out.
 - Boot tests no longer click beside their target on a busy machine: after
