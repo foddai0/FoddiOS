@@ -259,7 +259,9 @@ static int wait_for_log(const char *path, HANDLE process, const char *needle, DW
                         char *found, size_t size)
 {
     static char text[4 << 20];
-    for (DWORD waited = 0; waited < seconds * 1000; waited += 500) {
+    /* By the clock: reading the log takes a while on a busy machine. */
+    ULONGLONG start = GetTickCount64(), said = start;
+    while (GetTickCount64() - start < (ULONGLONG)seconds * 1000) {
         read_log(path, text, sizeof text);
         if (log_line(text, needle, found, size))
             return 1;
@@ -270,8 +272,10 @@ static int wait_for_log(const char *path, HANDLE process, const char *needle, DW
         }
         /* A line now and then, so that the test sees the run is alive
          * during a long wait (its idle limit is a few minutes). */
-        if (waited && waited % 60000 == 0)
-            printf("still waiting for \"%s\" (%lu s)\n", needle, waited / 1000);
+        if (GetTickCount64() - said >= 30000) {
+            said = GetTickCount64();
+            printf("still waiting for \"%s\" (%lu s)\n", needle, (unsigned long)((said - start) / 1000));
+        }
         Sleep(500);
     }
     return 0;
@@ -310,7 +314,9 @@ static int chromium_alone(void)
     }
     CloseHandle(log);
     char found[512];
-    int ready = wait_for_log(out, pi.hProcess, "FoddiOS page ready", 300, found, sizeof found);
+    /* The multi-process page draws within a minute or not at all
+     * (ADR-0133), so the wait is short. */
+    int ready = wait_for_log(out, pi.hProcess, "FoddiOS page ready", 180, found, sizeof found);
     DWORD code = 0;
     if (ready) {
         printf("content_shell drew the test page without a window\n");
