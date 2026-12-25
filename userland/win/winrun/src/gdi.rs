@@ -166,18 +166,20 @@ macro_rules! ffnt {
     };
 }
 
-/// The bundled faces: (data, weight, fixed pitch).
-static FACES: &[(&[u8], u32, bool)] = &[
-    (ffnt!("geist-regular-14"), 400, false),
-    (ffnt!("geist-regular-16"), 400, false),
-    (ffnt!("geist-medium-14"), 500, false),
-    (ffnt!("geist-medium-16"), 500, false),
-    (ffnt!("geist-medium-20"), 500, false),
-    (ffnt!("geist-medium-28"), 500, false),
-    (ffnt!("geist-medium-44"), 500, false),
-    (ffnt!("geist-semibold-16"), 600, false),
-    (ffnt!("geist-semibold-18"), 600, false),
-    (ffnt!("geist-mono-regular-14"), 400, true),
+/// The bundled faces: (data, weight, fixed pitch, file name). The boot
+/// image carries the same files (`Z:\boot\<name>.ffnt`), so that
+/// DirectWrite can name a file for each font.
+static FACES: &[(&[u8], u32, bool, &str)] = &[
+    (ffnt!("geist-regular-14"), 400, false, "geist-regular-14"),
+    (ffnt!("geist-regular-16"), 400, false, "geist-regular-16"),
+    (ffnt!("geist-medium-14"), 500, false, "geist-medium-14"),
+    (ffnt!("geist-medium-16"), 500, false, "geist-medium-16"),
+    (ffnt!("geist-medium-20"), 500, false, "geist-medium-20"),
+    (ffnt!("geist-medium-28"), 500, false, "geist-medium-28"),
+    (ffnt!("geist-medium-44"), 500, false, "geist-medium-44"),
+    (ffnt!("geist-semibold-16"), 600, false, "geist-semibold-16"),
+    (ffnt!("geist-semibold-18"), 600, false, "geist-semibold-18"),
+    (ffnt!("geist-mono-regular-14"), 400, true, "geist-mono-regular-14"),
 ];
 
 /// The face a program gets by default (`SYSTEM_FONT`, `DEFAULT_GUI_FONT`).
@@ -222,6 +224,11 @@ pub fn match_face(height: i32, weight: u32, fixed: bool) -> usize {
 /// The FFNT data of bundled face `i` (for DirectWrite's font files).
 pub fn face_data(i: usize) -> &'static [u8] {
     FACES[i.min(FACES.len() - 1)].0
+}
+
+/// The file name of bundled face `i`, without `.ffnt`.
+pub fn face_name(i: usize) -> &'static str {
+    FACES[i.min(FACES.len() - 1)].3
 }
 
 /// The weight and pitch of bundled face `i`, and how many there are.

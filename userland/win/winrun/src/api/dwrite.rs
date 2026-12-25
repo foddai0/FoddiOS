@@ -27,6 +27,7 @@ use super::com::{
     guarded, read_guid, wide_arg,
 };
 use super::d2d1::{float_args, float_results};
+use super::dwface::ff_outline;
 use super::dxgi::{self, Com, data, make, missing, put, query, release};
 use super::exports;
 use crate::files;
@@ -85,7 +86,7 @@ const IID_TEXT_FORMAT: Guid =
 
 const FACE_TYPE_BITMAP: u32 = 5;
 const FILE_TYPE_BITMAP: u32 = 7;
-const SIMULATION_OBLIQUE: u32 = 2;
+pub(super) const SIMULATION_OBLIQUE: u32 = 2;
 
 // ---- Memory of the program -------------------------------------------------------
 
@@ -96,7 +97,7 @@ pub(super) fn put_u32(out: *mut u32, v: u32) {
     }
 }
 
-fn wr16(p: u64, off: u64, v: u16) {
+pub(super) fn wr16(p: u64, off: u64, v: u16) {
     // SAFETY: the program passed a structure that holds this field.
     unsafe { ((p + off) as *mut u16).write_unaligned(v) };
 }
@@ -137,6 +138,7 @@ float_args! {
     winrun_dw_recommended_mode => ff_recommended_mode, 6;
     winrun_dw_gdi_metrics => ff_gdi_metrics, 6;
     winrun_dw_gdi_glyph_metrics => ff_gdi_glyph_metrics, 6;
+    winrun_dw_glyph_run_outline => ff_outline, 2;
 }
 
 float_results! {
@@ -159,10 +161,47 @@ pub(super) struct FontInfo {
 
 pub(super) const FAMILY_NAMES: [&str; 2] = ["Geist", "Geist Mono"];
 
+/// Windows fonts that programs ask for by name, and the bundled family
+/// that stands in for each, the way the `FontSubstitutes` registry key
+/// maps one family name to another on Windows. Browsers need one of
+/// them as their last resort (Chromium tries Arial, Microsoft Sans Serif
+/// and Segoe UI). Monospaced families get Geist Mono.
+const SUBSTITUTES: [(&str, usize); 20] = [
+    ("Arial", 0),
+    ("Segoe UI", 0),
+    ("Segoe UI Variable", 0),
+    ("Microsoft Sans Serif", 0),
+    ("MS Shell Dlg", 0),
+    ("MS Shell Dlg 2", 0),
+    ("Tahoma", 0),
+    ("Verdana", 0),
+    ("Calibri", 0),
+    ("Helvetica", 0),
+    ("Times New Roman", 0),
+    ("Georgia", 0),
+    ("Cambria", 0),
+    ("MS UI Gothic", 0),
+    ("Courier New", 1),
+    ("Courier", 1),
+    ("Consolas", 1),
+    ("Cascadia Mono", 1),
+    ("Cascadia Code", 1),
+    ("Lucida Console", 1),
+];
+
+/// The system collection's family for `name`: a bundled family by its own
+/// name, else the one that stands in for a Windows font of that name.
+pub(super) fn family_index(name: &str) -> Option<usize> {
+    FAMILY_NAMES
+        .iter()
+        .position(|f| f.eq_ignore_ascii_case(name))
+        .or_else(|| SUBSTITUTES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, f)| *f))
+}
+
 /// The first line of the bundled fonts' licence file.
 const COPYRIGHT: &str = "Copyright (c) 2023 Vercel, in collaboration with basement.studio";
 
-fn style_name(weight: u32) -> &'static str {
+pub(super) fn style_name(weight: u32) -> &'static str {
     match weight {
         w if w >= 600 => "SemiBold",
         w if w >= 500 => "Medium",
@@ -203,7 +242,7 @@ fn family_fonts(family: usize) -> Vec<usize> {
     fonts().iter().enumerate().filter(|(_, f)| f.family == family).map(|(i, _)| i).collect()
 }
 
-fn ffnt(font: usize) -> &'static Ffnt {
+pub(super) fn ffnt(font: usize) -> &'static Ffnt {
     gdi::face(font_info(font).face)
 }
 
@@ -213,7 +252,7 @@ pub(super) fn em(f: &Ffnt) -> u32 {
 }
 
 /// `DWRITE_FONT_METRICS` of a font, in its design units.
-fn metrics(f: &Ffnt, out: u64) {
+pub(super) fn metrics(f: &Ffnt, out: u64) {
     let em = em(f);
     let top = |c: char| f.glyph_index(c).and_then(|i| f.glyph_at(i)).map_or(0, |g| g.top);
     let cap = top('H') * 64;
@@ -232,7 +271,7 @@ fn metrics(f: &Ffnt, out: u64) {
 }
 
 /// `DWRITE_GLYPH_METRICS` of glyph `g` (0 is the missing glyph).
-fn glyph_metrics(f: &Ffnt, g: u16) -> [i32; 7] {
+pub(super) fn glyph_metrics(f: &Ffnt, g: u16) -> [i32; 7] {
     let (asc, desc) = (f.ascent * 64, f.descent * 64);
     let glyph = if g == 0 { None } else { f.glyph_at(g as usize - 1) };
     let Some(gl) = glyph else {
@@ -288,11 +327,13 @@ pub(super) fn oblique(style: u32) -> u32 {
 pub struct Factory {
     /// Font file loaders the program registered (references).
     loaders: Vec<u64>,
+    /// Font collection loaders the program registered (references).
+    collection_loaders: Vec<u64>,
 }
 
 impl Drop for Factory {
     fn drop(&mut self) {
-        for l in self.loaders.drain(..) {
+        for l in self.loaders.drain(..).chain(self.collection_loaders.drain(..)) {
             com::release(l);
         }
     }
@@ -325,7 +366,7 @@ extern "win64" fn DWriteCreateFactory(kind: u32, iid: *const Guid, out: *mut u64
     if g != IID_FACTORY && g != IID_IUNKNOWN && !super::dwrite3::is_later_factory(&g) {
         return E_NOINTERFACE;
     }
-    let f = make(Factory { loaders: Vec::new() });
+    let f = make(Factory { loaders: Vec::new(), collection_loaders: Vec::new() });
     let hr = query::<Factory, 0>(f, iid, out);
     release::<Factory, 0>(f);
     hr
@@ -336,9 +377,9 @@ static FACTORY_VTABLE: VTable<40> = VTable([
     dxgi::add_ref::<Factory, 0> as *const (),
     release::<Factory, 0> as *const (),
     f_system_collection as *const (),
-    missing!("IDWriteFactory::CreateCustomFontCollection"),
-    missing!("IDWriteFactory::RegisterFontCollectionLoader"),
-    missing!("IDWriteFactory::UnregisterFontCollectionLoader"),
+    f_custom_collection as *const (),
+    f_register_collection_loader as *const (),
+    f_unregister_collection_loader as *const (),
     f_file_reference as *const (),
     f_custom_file_reference as *const (),
     f_font_face as *const (),
@@ -384,7 +425,7 @@ static COLLECTION: AtomicU64 = AtomicU64::new(0);
 pub(super) fn system_collection() -> u64 {
     let mut c = COLLECTION.load(Ordering::Relaxed);
     if c == 0 {
-        c = make(Collection);
+        c = make(Collection { families: None });
         COLLECTION.store(c, Ordering::Relaxed);
     }
     c
@@ -508,12 +549,19 @@ pub(super) extern "win64" fn f_font_face(
                 S_OK
             }
             Source::Bundled(_) => E_INVALIDARG,
-            _ => {
-                println!(
-                    "winrun: DirectWrite cannot draw outline fonts yet; the font file is not used"
-                );
-                DWRITE_E_FILEFORMAT
-            }
+            _ => match file_bytes(f).and_then(|b| bundled_font_of(&b)) {
+                Some(n) if index == 0 => {
+                    put(out, make(Face { font: n, sims: sims & 3 }));
+                    S_OK
+                }
+                Some(_) => E_INVALIDARG,
+                None => {
+                    println!(
+                        "winrun: DirectWrite cannot draw outline fonts yet; the font file is not used"
+                    );
+                    DWRITE_E_FILEFORMAT
+                }
+            },
         }
     })
 }
@@ -581,6 +629,117 @@ extern "win64" fn f_unregister_loader(this: u64, loader: u64) -> HRESULT {
         let Some(i) = f.loaders.iter().position(|l| *l == loader) else { return E_INVALIDARG };
         f.loaders.remove(i);
         com::release(loader);
+        S_OK
+    })
+}
+
+extern "win64" fn f_register_collection_loader(this: u64, loader: u64) -> HRESULT {
+    if loader == 0 {
+        return E_INVALIDARG;
+    }
+    guarded(|| {
+        let f = data::<Factory, 0>(this);
+        if f.collection_loaders.contains(&loader) {
+            return DWRITE_E_ALREADYREGISTERED;
+        }
+        com::add_ref(loader);
+        f.collection_loaders.push(loader);
+        S_OK
+    })
+}
+
+extern "win64" fn f_unregister_collection_loader(this: u64, loader: u64) -> HRESULT {
+    guarded(|| {
+        let f = data::<Factory, 0>(this);
+        let Some(i) = f.collection_loaders.iter().position(|l| *l == loader) else {
+            return E_INVALIDARG;
+        };
+        f.collection_loaders.remove(i);
+        com::release(loader);
+        S_OK
+    })
+}
+
+/// `CreateCustomFontCollection(loader, key, size, out)`: the files the
+/// loader's enumerator gives (`CreateEnumeratorFromKey`, then `MoveNext`
+/// and `GetCurrentFontFile`). The bundled font files are recognised by
+/// their contents, wherever they come from (Chromium's renderers get
+/// them as file handles from the browser); other files are skipped, as
+/// outline fonts cannot be drawn yet.
+extern "win64" fn f_custom_collection(
+    this: u64,
+    loader: u64,
+    key: *const u8,
+    size: u32,
+    out: *mut u64,
+) -> HRESULT {
+    type Create = extern "win64" fn(u64, u64, *const u8, u32, *mut u64) -> HRESULT;
+    type MoveNext = extern "win64" fn(u64, *mut u32) -> HRESULT;
+    type Current = extern "win64" fn(u64, *mut u64) -> HRESULT;
+    if out.is_null() {
+        return E_INVALIDARG;
+    }
+    put(out, 0);
+    if loader == 0 || (key.is_null() && size != 0) {
+        return E_INVALIDARG;
+    }
+    guarded(|| {
+        if !data::<Factory, 0>(this).collection_loaders.contains(&loader) {
+            return E_INVALIDARG;
+        }
+        // SAFETY: method 3 of an IDWriteFontCollectionLoader is
+        // CreateEnumeratorFromKey.
+        let create: Create = unsafe { core::mem::transmute(method(loader, 3)) };
+        let mut e = 0u64;
+        let hr = call_out(|| create(loader, this, key, size, &mut e));
+        if hr < 0 {
+            return hr;
+        }
+        if e == 0 {
+            return E_FAIL;
+        }
+        // SAFETY: methods 3 and 4 of an IDWriteFontFileEnumerator.
+        let (next, current): (MoveNext, Current) = unsafe {
+            (
+                core::mem::transmute::<u64, MoveNext>(method(e, 3)),
+                core::mem::transmute::<u64, Current>(method(e, 4)),
+            )
+        };
+        let mut families: Vec<(usize, Vec<usize>)> = Vec::new();
+        let mut skipped = 0;
+        loop {
+            let mut has = 0u32;
+            if call_out(|| next(e, &mut has)) < 0 || has == 0 {
+                break;
+            }
+            let mut f = 0u64;
+            if call_out(|| current(e, &mut f)) < 0 || f == 0 {
+                break;
+            }
+            match file_of(f).and_then(file_bytes).and_then(|b| bundled_font_of(&b)) {
+                Some(n) => {
+                    let family = font_info(n).family;
+                    match families.iter_mut().find(|(fam, _)| *fam == family) {
+                        Some((_, fonts)) if !fonts.contains(&n) => fonts.push(n),
+                        Some(_) => {}
+                        None => families.push((family, vec![n])),
+                    }
+                }
+                None => skipped += 1,
+            }
+            com::release(f);
+        }
+        com::release(e);
+        if skipped > 0 {
+            println!(
+                "winrun: DirectWrite cannot draw outline fonts yet; {} font file(s) not used",
+                skipped
+            );
+        }
+        for (_, fonts) in families.iter_mut() {
+            fonts.sort_unstable();
+        }
+        put(out, make(Collection { families: Some(families) }));
         S_OK
     })
 }
@@ -674,7 +833,7 @@ static STRINGS_VTABLE: VTable<9> = VTable([
 ]);
 
 /// One string in US English, as the names of the bundled fonts are.
-fn english(s: &str, out: *mut u64) -> HRESULT {
+pub(super) fn english(s: &str, out: *mut u64) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
@@ -739,7 +898,15 @@ extern "win64" fn ls_string(this: u64, i: u32, out: *mut u16, size: u32) -> HRES
 
 // ---- The collection, families and font lists -------------------------------------
 
-pub struct Collection;
+/// The system collection (`families` is `None`: every bundled family),
+/// or a custom one: the bundled families and fonts its files hold.
+pub struct Collection {
+    families: Option<Vec<(usize, Vec<usize>)>>,
+}
+
+fn collection(this: u64) -> &'static Collection {
+    data::<Collection, 0>(this)
+}
 
 impl Com for Collection {
     const VTABLES: [*const (); 4] = [
@@ -766,35 +933,51 @@ static COLLECTION_VTABLE: VTable<9> = VTable([
     c_family as *const (),
 ]);
 
-extern "win64" fn c_family_count(_this: u64) -> u32 {
-    FAMILY_NAMES.len() as u32
+extern "win64" fn c_family_count(this: u64) -> u32 {
+    guarded(|| match &collection(this).families {
+        None => FAMILY_NAMES.len() as u32,
+        Some(f) => f.len() as u32,
+    })
 }
 
-pub(super) extern "win64" fn c_family(_this: u64, i: u32, out: *mut u64) -> HRESULT {
+/// Family `i` of a collection: (bundled family, its fonts).
+fn collection_family(this: u64, i: u32) -> Option<(usize, Vec<usize>)> {
+    match &collection(this).families {
+        None => (i < FAMILY_NAMES.len() as u32).then(|| (i as usize, family_fonts(i as usize))),
+        Some(f) => f.get(i as usize).cloned(),
+    }
+}
+
+pub(super) extern "win64" fn c_family(this: u64, i: u32, out: *mut u64) -> HRESULT {
     if out.is_null() {
         return E_INVALIDARG;
     }
-    if i as usize >= FAMILY_NAMES.len() {
-        put(out, 0);
-        return E_INVALIDARG;
-    }
-    guarded(|| {
-        put(
-            out,
-            make(FontList { family: Some(i as usize), fonts: family_fonts(i as usize), sims: 0 }),
-        )
-    });
-    S_OK
+    guarded(|| match collection_family(this, i) {
+        Some((family, fonts)) => {
+            put(out, make(FontList { family: Some(family), fonts, sims: 0 }));
+            S_OK
+        }
+        None => {
+            put(out, 0);
+            E_INVALIDARG
+        }
+    })
 }
 
 extern "win64" fn c_find(
-    _this: u64,
+    this: u64,
     name: *const u16,
     index: *mut u32,
     exists: *mut u32,
 ) -> HRESULT {
     let Some(n) = wide_arg(name) else { return E_INVALIDARG };
-    let at = FAMILY_NAMES.iter().position(|f| f.eq_ignore_ascii_case(&n));
+    let at = guarded(|| {
+        let family = family_index(&n)?;
+        match &collection(this).families {
+            None => Some(family),
+            Some(f) => f.iter().position(|(fam, _)| *fam == family),
+        }
+    });
     put_u32(index, at.map_or(u32::MAX, |i| i as u32));
     put_u32(exists, at.is_some() as u32);
     S_OK
@@ -975,7 +1158,7 @@ fn font(this: u64) -> &'static FontObj {
 
 extern "win64" fn fo_family(this: u64, out: *mut u64) -> HRESULT {
     let family = guarded(|| font_info(font(this).font).family);
-    c_family(0, family as u32, out)
+    c_family(guarded(system_collection), family as u32, out)
 }
 
 extern "win64" fn fo_weight(this: u64) -> u32 {
@@ -1007,9 +1190,24 @@ extern "win64" fn fo_info(this: u64, id: u32, out: *mut u64, exists: *mut u32) -
         return E_INVALIDARG;
     }
     guarded(|| {
-        let f = font_info(font(this).font);
+        let text = info_string(font(this).font, id);
+        put_u32(exists, text.is_some() as u32);
+        match text {
+            Some(t) => english(&t, out),
+            None => {
+                put(out, 0);
+                S_OK
+            }
+        }
+    })
+}
+
+/// Informational string `id` of bundled font `n`, if it has one.
+pub(super) fn info_string(n: usize, id: u32) -> Option<String> {
+    {
+        let f = font_info(n);
         let (family, style) = (FAMILY_NAMES[f.family], style_name(f.weight));
-        let text = match id {
+        match id {
             11 | 13 => Some(String::from(family)),
             12 | 14 => Some(String::from(style)),
             16 => Some(alloc::format!("{family} {style}")),
@@ -1020,16 +1218,8 @@ extern "win64" fn fo_info(this: u64, id: u32, out: *mut u64, exists: *mut u32) -
             9 => Some(String::from("SIL Open Font License, Version 1.1")),
             10 => Some(String::from("https://openfontlicense.org")),
             _ => None,
-        };
-        put_u32(exists, text.is_some() as u32);
-        match text {
-            Some(t) => english(&t, out),
-            None => {
-                put(out, 0);
-                S_OK
-            }
         }
-    })
+    }
 }
 
 extern "win64" fn fo_sims(this: u64) -> u32 {
@@ -1073,17 +1263,18 @@ pub struct Face {
 
 impl Com for Face {
     const VTABLES: [*const (); 4] = [
-        &FACE_VTABLE as *const VTable<18> as *const (),
+        &FACE_VTABLE as *const VTable<49> as *const (),
         core::ptr::null(),
         core::ptr::null(),
         core::ptr::null(),
     ];
     fn interface(iid: &Guid) -> Option<usize> {
-        (*iid == IID_FACE).then_some(0)
+        (*iid == IID_FACE || super::dwface::is_later_face(iid)).then_some(0)
     }
 }
 
-static FACE_VTABLE: VTable<18> = VTable([
+/// `IDWriteFontFace`, and `IDWriteFontFace1` to `3` after it (`dwface`).
+static FACE_VTABLE: VTable<49> = VTable([
     query::<Face, 0> as *const (),
     dxgi::add_ref::<Face, 0> as *const (),
     release::<Face, 0> as *const (),
@@ -1098,10 +1289,44 @@ static FACE_VTABLE: VTable<18> = VTable([
     ff_indices as *const (),
     ff_table as *const (),
     ff_release_table as *const (),
-    missing!("IDWriteFontFace::GetGlyphRunOutline"),
+    winrun_dw_glyph_run_outline as *const (),
     winrun_dw_recommended_mode as *const (),
     winrun_dw_gdi_metrics as *const (),
     winrun_dw_gdi_glyph_metrics as *const (),
+    // IDWriteFontFace1
+    super::dwface::f1_metrics as *const (),
+    super::dwface::f1_gdi_metrics as *const (),
+    super::dwface::f1_caret as *const (),
+    super::dwface::f1_ranges as *const (),
+    super::dwface::f1_monospaced as *const (),
+    super::dwface::f1_advances as *const (),
+    super::dwface::f1_gdi_advances as *const (),
+    super::dwface::f1_kerning as *const (),
+    super::dwface::no as *const (),
+    super::dwface::f1_mode as *const (),
+    super::dwface::f1_vertical as *const (),
+    super::dwface::no as *const (),
+    // IDWriteFontFace2
+    super::dwface::no as *const (),
+    super::dwface::no as *const (),
+    super::dwface::no as *const (),
+    super::dwface::f2_palette as *const (),
+    super::dwface::f2_mode as *const (),
+    // IDWriteFontFace3
+    super::dwface::f3_reference as *const (),
+    super::dwface::f3_panose as *const (),
+    super::dwface::f3_weight as *const (),
+    fo_stretch as *const (),
+    super::dwface::f3_style as *const (),
+    super::dwface::f3_family_names as *const (),
+    super::dwface::f3_face_names as *const (),
+    super::dwface::f3_info as *const (),
+    super::dwface::f3_has as *const (),
+    super::dwface::f2_mode as *const (),
+    super::dwface::yes as *const (),
+    super::dwface::yes as *const (),
+    super::dwface::f3_all_local as *const (),
+    super::dwface::f3_all_local as *const (),
 ]);
 
 /// Our font face behind `p`, if it is one.
@@ -1111,7 +1336,7 @@ pub(super) fn face_of(p: u64) -> Option<&'static Face> {
         .then(|| &*data::<Face, 0>(p))
 }
 
-fn face(this: u64) -> &'static Face {
+pub(super) fn face(this: u64) -> &'static Face {
     data::<Face, 0>(this)
 }
 
@@ -1166,7 +1391,7 @@ extern "win64" fn ff_glyph_count(this: u64) -> u16 {
     guarded(|| (ffnt(face(this).font).glyph_count() + 1) as u16)
 }
 
-fn glyph_list(p: *const u16, n: u32) -> &'static [u16] {
+pub(super) fn glyph_list(p: *const u16, n: u32) -> &'static [u16] {
     // SAFETY: the program passed `n` glyph indices.
     unsafe { core::slice::from_raw_parts(p, n as usize) }
 }
@@ -1216,11 +1441,12 @@ extern "win64" fn ff_indices(this: u64, cps: *const u32, n: u32, out: *mut u16) 
     })
 }
 
-/// `TryGetFontTable(tag, data, size, context, exists)`: bitmap faces have
-/// no OpenType tables.
+/// `TryGetFontTable(tag, data, size, context, exists)`: the tables made
+/// for the bitmap faces (`dwtables`); the context is the table's memory,
+/// which `ReleaseFontTable` frees.
 extern "win64" fn ff_table(
-    _this: u64,
-    _tag: u32,
+    this: u64,
+    tag: u32,
     table: *mut u64,
     size: *mut u32,
     context: *mut u64,
@@ -1229,14 +1455,29 @@ extern "win64" fn ff_table(
     if table.is_null() || size.is_null() || context.is_null() || exists.is_null() {
         return E_INVALIDARG;
     }
-    put(table, 0);
-    put_u32(size, 0);
-    put(context, 0);
-    put_u32(exists, 0);
+    match guarded(|| super::dwtables::table(face(this).font, tag).map(alloc::boxed::Box::new)) {
+        Some(t) => {
+            put(table, t.as_ptr() as u64);
+            put_u32(size, t.len() as u32);
+            put(context, alloc::boxed::Box::into_raw(t) as u64);
+            put_u32(exists, 1);
+        }
+        None => {
+            put(table, 0);
+            put_u32(size, 0);
+            put(context, 0);
+            put_u32(exists, 0);
+        }
+    }
     S_OK
 }
 
-extern "win64" fn ff_release_table(_this: u64, _context: u64) {}
+extern "win64" fn ff_release_table(_this: u64, context: u64) {
+    if context != 0 {
+        // SAFETY: the context `ff_table` gave: a table it boxed.
+        guarded(|| drop(unsafe { alloc::boxed::Box::from_raw(context as *mut Vec<u8>) }));
+    }
+}
 
 /// `GetRecommendedRenderingMode(emSize, pixelsPerDip, measuring, params,
 /// out)`: the program's choice if it gave one, else symmetric natural
@@ -1422,6 +1663,8 @@ fn analyze_bytes(b: &[u8]) -> (bool, u32, u32, u32) {
         0x4f54_544f => (true, 1, 0, 1),
         // 'ttcf': a collection.
         0x7474_6366 => (true, 3, 2, u32::from_be_bytes([b[8], b[9], b[10], b[11]])),
+        // 'FFNT': a bundled bitmap face.
+        0x4646_4e54 => (true, FILE_TYPE_BITMAP, FACE_TYPE_BITMAP, 1),
         _ => (false, 0, 6, 0),
     }
 }
@@ -1429,6 +1672,30 @@ fn analyze_bytes(b: &[u8]) -> (bool, u32, u32, u32) {
 /// The first bytes of a program's font file, through its loader and
 /// stream (`CreateStreamFromKey`, `GetFileSize`, `ReadFileFragment`).
 fn custom_head(loader: u64, key: &[u8]) -> Option<Vec<u8>> {
+    custom_bytes(loader, key, 12)
+}
+
+/// The bundled font whose file holds exactly `b`.
+fn bundled_font_of(b: &[u8]) -> Option<usize> {
+    if !b.starts_with(b"FFNT") {
+        return None;
+    }
+    (0..font_count()).find(|&n| gdi::face_data(font_info(n).face) == b)
+}
+
+/// The whole contents of a font file that is not a bundled one (at most
+/// 1 MiB: the bundled faces are far smaller).
+fn file_bytes(f: &FontFile) -> Option<Vec<u8>> {
+    match &f.source {
+        Source::Bundled(n) => Some(gdi::face_data(font_info(*n).face).to_vec()),
+        Source::Path(p) => files::read_all(p).ok().filter(|b| b.len() <= 1 << 20),
+        Source::Custom(l) => custom_bytes(*l, &f.key, 1 << 20),
+    }
+}
+
+/// The first `max` bytes of a program's font file, through its loader
+/// and stream.
+fn custom_bytes(loader: u64, key: &[u8], max: u64) -> Option<Vec<u8>> {
     type Create = extern "win64" fn(u64, *const u8, u32, *mut u64) -> HRESULT;
     type Read = extern "win64" fn(u64, *mut u64, u64, u64, *mut u64) -> HRESULT;
     type ReleaseFragment = extern "win64" fn(u64, u64);
@@ -1450,7 +1717,7 @@ fn custom_head(loader: u64, key: &[u8]) -> Option<Vec<u8>> {
     let mut total = 0u64;
     let mut out = None;
     if call_out(|| size(stream, &mut total)) >= 0 {
-        let n = total.min(12);
+        let n = total.min(max);
         let (mut start, mut context) = (0u64, 0u64);
         if call_out(|| read(stream, &mut start, 0, n, &mut context)) >= 0 && start != 0 {
             // SAFETY: the stream gave `n` readable bytes at `start`.
@@ -1578,13 +1845,25 @@ extern "win64" fn ld_stream(this: u64, key: *const u8, size: u32, out: *mut u64)
     })
 }
 
+/// The path of a key: the local loader's keys are paths; the bundled
+/// loader's are font numbers, whose files the boot image carries.
+fn loader_path(this: u64, key: *const u8, size: u32) -> Option<String> {
+    if data::<Loader, 0>(this).local {
+        return Some(key_path(key, size));
+    }
+    let k = key_bytes(key, size);
+    let n = u32::from_le_bytes(k.try_into().ok()?) as usize;
+    (n < font_count())
+        .then(|| alloc::format!("Z:\\boot\\{}.ffnt", gdi::face_name(font_info(n).face)))
+}
+
 extern "win64" fn ld_path_len(this: u64, key: *const u8, size: u32, out: *mut u32) -> HRESULT {
-    guarded(|| {
-        if !data::<Loader, 0>(this).local {
-            return E_INVALIDARG;
+    guarded(|| match loader_path(this, key, size) {
+        Some(p) => {
+            put_u32(out, wide_len(&p));
+            S_OK
         }
-        put_u32(out, wide_len(&key_path(key, size)));
-        S_OK
+        None => E_INVALIDARG,
     })
 }
 
@@ -1595,11 +1874,9 @@ extern "win64" fn ld_path(
     out: *mut u16,
     len: u32,
 ) -> HRESULT {
-    guarded(|| {
-        if !data::<Loader, 0>(this).local {
-            return E_INVALIDARG;
-        }
-        put_wide(&key_path(key, size), out, len)
+    guarded(|| match loader_path(this, key, size) {
+        Some(p) => put_wide(&p, out, len),
+        None => E_INVALIDARG,
     })
 }
 
@@ -1691,7 +1968,7 @@ pub struct RenderingParams {
     contrast: f32,
     cleartype: f32,
     geometry: u32,
-    mode: u32,
+    pub(super) mode: u32,
 }
 
 impl Com for RenderingParams {
@@ -1717,7 +1994,7 @@ static PARAMS_VTABLE: VTable<8> = VTable([
     rp_mode as *const (),
 ]);
 
-fn params_of(p: u64) -> Option<RenderingParams> {
+pub(super) fn params_of(p: u64) -> Option<RenderingParams> {
     // SAFETY: an interface pointer: its first word is its vtable.
     (p != 0 && unsafe { *(p as *const *const ()) } == RenderingParams::VTABLES[0])
         .then(|| *data::<RenderingParams, 0>(p))

@@ -14,7 +14,7 @@
 //! one asked for.
 
 use super::com::{self, E_INVALIDARG, E_POINTER, Guid, HRESULT, S_OK, VTable, guarded, wide_arg};
-use super::dwrite::{self, FAMILY_NAMES, FontObj, Source};
+use super::dwrite::{self, FontObj, Source};
 use super::dxgi::{self, Com, data, make, missing, put, query, release};
 use alloc::vec::Vec;
 
@@ -78,6 +78,11 @@ impl Clone for FaceRef {
 }
 
 impl FaceRef {
+    /// A reference to bundled font `n` with simulations `sims`.
+    pub(super) fn bundled_font(n: usize, sims: u32) -> FaceRef {
+        FaceRef { file: dwrite::bundled_file(n), index: 0, sims: sims & 3 }
+    }
+
     fn same(&self, o: &FaceRef) -> bool {
         let key = |f: u64| dwrite::file_of(f).map(|x| x.key.clone());
         self.index == o.index && self.sims == o.sims && key(self.file) == key(o.file)
@@ -526,12 +531,10 @@ extern "win64" fn fb_map(
     }
     let name = if family.is_null() { None } else { wide_arg(family) };
     let fam = match name {
-        Some(n) => {
-            FAMILY_NAMES.iter().position(|f| f.eq_ignore_ascii_case(&n)).unwrap_or_else(|| {
-                let l = n.to_ascii_lowercase();
-                (l.contains("mono") || l.contains("courier") || l.contains("consol")) as usize
-            })
-        }
+        Some(n) => dwrite::family_index(&n).unwrap_or_else(|| {
+            let l = n.to_ascii_lowercase();
+            (l.contains("mono") || l.contains("courier") || l.contains("consol")) as usize
+        }),
         None => 0,
     };
     guarded(|| {

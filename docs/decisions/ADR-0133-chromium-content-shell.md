@@ -265,3 +265,47 @@ first, headless run keeps the multi-process mode.
 
 Still open: why viz leaves out the surface of a renderer in another
 process (BACKLOG), and text (day 48c).
+
+## Day 48c: text
+
+A line of text in the test page (`font: 40px Arial`) first stopped the
+renderer: Blink needs a last-resort font (it tries "Sans", "Arial",
+"Microsoft Sans Serif", "Segoe UI" and others) and DirectWrite's system
+collection only had the bundled families Geist and Geist Mono. Five
+pieces were missing, each found by the next failure:
+
+1. **Family names.** The system collection now answers the common
+   Windows family names with the bundled family that stands in for each,
+   as the `FontSubstitutes` registry key maps names on Windows: Arial,
+   Segoe UI, Tahoma, Times New Roman and others are Geist; Courier New,
+   Consolas, Cascadia and Lucida Console are Geist Mono. Font fallback
+   uses the same table.
+2. **Font files across processes.** Chromium's renderer does not read
+   the system collection itself: it asks the browser for a family's
+   files (the browser takes each font's path through
+   `IDWriteLocalFontFileLoader` and opens it), receives them as file
+   handles, and builds a collection from them with
+   `CreateCustomFontCollection`. The bundled faces are compiled into
+   winrun, so the boot image now also carries them as files
+   (`Z:\boot\<face>.ffnt`); the bundled loader names those paths, and
+   DirectWrite recognises a bundled face by its contents wherever the
+   file comes from. `CreateCustomFontCollection` and the collection
+   loader registration are new.
+3. **Later font face interfaces.** Skia's typeface asks a face for its
+   weight, width and style through `IDWriteFontFace3` when it has no
+   `IDWriteFont`; the faces now have `IDWriteFontFace1` to `3`
+   (`api/dwface.rs`).
+4. **Outlines.** `GetGlyphRunOutline` gives the bitmap glyphs as
+   rectangles, one for each run of covered pixels in a row.
+5. **OpenType tables.** Blink shapes text with HarfBuzz, which maps
+   characters to glyphs through the font's `cmap` table, not through
+   DirectWrite's methods; without it every character became the missing
+   glyph (the line was measured, nothing was drawn). `TryGetFontTable`
+   now makes `cmap` (formats 4 and 12), `maxp`, `head`, `hhea` and
+   `hmtx` from the FFNT data (`api/dwtables.rs`).
+
+The page now shows "FoddiOS text" in Geist at 40 pixels, drawn from the
+glyph run analysis' alpha textures; the test checks three of its pixels
+on the screenshot. The renderer in its own process still draws blank
+(BACKLOG), so the headless run checks only that the page runs.
+

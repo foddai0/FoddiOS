@@ -107,7 +107,10 @@ userland: $(TEST_KEYS) $(NVGPU_TEST)
 # What the installer and the updater copy to a disk, besides the initrd
 # itself: the kernel (without debug information), the Limine files and
 # the version.
-SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt bundled-apps.txt
+SYSTEM_FILES := foddios-kernel limine-bios.sys BOOTX64.EFI limine-mbr.bin limine-stage2.bin version update-server notices.txt bundled-apps.txt $(notdir $(BOOT_FONTS))
+# The bitmap faces winrun bundles, also as files (Z:\boot\*.ffnt), so
+# that DirectWrite can hand a file for each font to programs that ask.
+BOOT_FONTS := $(filter-out %-digits.ffnt,$(wildcard assets/fonts/*.ffnt))
 
 # Bundled apps (ADR-0052): each apps/<id>/app.txt names the app and its
 # version; /boot/bundled-apps.txt lists them for updated ("<id> <version>").
@@ -122,7 +125,7 @@ UPDATE_URL ?= https://github.com/foddai0/foddios/releases/latest/download
 initrd: userland kernel limine $(WIN_FIXTURES)
 	rm -rf build/initrd
 	mkdir -p build/initrd
-	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) build/initrd/
+	cp $(addprefix $(USER_BIN)/,$(USER_PROGRAMS)) $(WIN_FIXTURES) $(BOOT_FONTS) build/initrd/
 	llvm-objcopy --strip-debug $(KERNEL) build/initrd/foddios-kernel
 	cp $(LIMINE)/share/limine/limine-bios.sys $(LIMINE)/share/limine/BOOTX64.EFI build/initrd/
 	tools/mkbootcode.sh build/initrd >/dev/null
@@ -2859,7 +2862,8 @@ test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	    "winapps.exe: All real-program checks passed" "winrun: winapps.exe exited with code 72" || exit 1; \
 	  if grep -a "winapps.exe: FAILED" build/test/winappstest-$$fw.log; then exit 1; fi; \
 	  python3 tools/check-screen.py build/screen-chromium-$$fw.ppm \
-	    100,180=ff0000 300,180=0000ff 500,180=00c000 700,180=ffffff || exit 1; \
+	    100,180=ff0000 300,180=0000ff 500,180=00c000 700,180=ffffff \
+	    9,340=000000 15,325=000000 40,340=ffffff || exit 1; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's
