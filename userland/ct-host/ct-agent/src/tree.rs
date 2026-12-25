@@ -35,7 +35,8 @@ impl Tree {
         Ok(Tree { root, devices_skipped: 0 })
     }
 
-    fn meta(&self, path: &str, meta: Meta, symlink: bool) -> core::result::Result<(), Error> {
+    pub fn meta(&self, path: &str, meta: Meta, symlink: bool) -> core::result::Result<(), Error> {
+        let path = at(path);
         // Owners beyond 32 bits cannot exist on Linux: such entries stay
         // root's.
         if let (Ok(uid), Ok(gid)) = (u32::try_from(meta.uid), u32::try_from(meta.gid)) {
@@ -86,7 +87,9 @@ impl Target for Tree {
         match node {
             New::Dir => {
                 match mkdirat(self.root, path, 0o700) {
-                    Ok(()) | Err(EEXIST) => {}
+                    Ok(()) => {}
+                    // Only an existing folder, never a link to one.
+                    Err(EEXIST) if lmode(self.root, path).is_ok_and(|m| m & S_IFMT == S_IFDIR) => {}
                     Err(_) => return Err(Error::Write),
                 }
                 self.meta(path, meta, false)

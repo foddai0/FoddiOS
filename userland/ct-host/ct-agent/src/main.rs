@@ -25,10 +25,12 @@ extern crate alloc;
 
 mod run;
 mod tree;
+mod volume;
 
 use alloc::vec;
 use alloc::vec::Vec;
 use foddi_ctjob::{Compression, Header, Outcome, Spec};
+use foddi_oci::digest::{Algorithm, Digest};
 use foddi_oci::layer::{self, Limits};
 use foddi_oci::manifest;
 use linux_rt::sys::*;
@@ -81,6 +83,7 @@ fn read_at(fd: i32, at: u64, len: u64) -> Result<Vec<u8>> {
 struct Job {
     spec: Spec,
     layers: usize,
+    volumes: Vec<volume::Volume>,
 }
 
 /// Records how the job ended on the disk, then stops the guest.
@@ -118,9 +121,27 @@ fn unpack(fd: i32) -> core::result::Result<Job, &'static str> {
         .map_err(|_| "cannot read the job disk")?;
     let spec = Spec::parse(&spec).map_err(|_| "the run spec is malformed")?;
 
+    // The records after the image's layers are the volumes' archives.
+    let paths = volume::paths(&spec)?;
+    let Some(n_layers) = header.layers.len().checked_sub(paths.len()) else {
+        return Err("the job disk is malformed");
+    };
+    let mut volumes = Vec::new();
+    for (i, (path, l)) in paths.into_iter().zip(&header.layers[n_layers..]).enumerate() {
+        if l.length > MAX_BLOB || l.compression != Compression::None {
+            return Err("a volume is too large");
+        }
+        let archive = read_at(fd, l.offset, l.length).map_err(|_| "cannot read a volume")?;
+        let new = volume::unpack(i, &archive)?;
+        volumes.push(volume::Volume { path, new });
+    }
+    if !volumes.is_empty() {
+        println!("ct-agent: {} volumes ready", volumes.len());
+    }
+
     let mut root = tree::Tree::open(run::ROOT).map_err(|_| "cannot open the root folder")?;
     let limits = Limits { max_entries: 500_000, max_bytes: MAX_UNPACKED as u64 };
-    for (i, l) in header.layers.iter().enumerate() {
+    for (i, l) in header.layers[..n_layers].iter().enumerate() {
         if l.length > MAX_BLOB {
             return Err("a layer is too large");
         }
@@ -153,7 +174,72 @@ fn unpack(fd: i32) -> core::result::Result<Job, &'static str> {
     if root.devices_skipped > 0 {
         println!("ct-agent: {} device nodes in the image were left out", root.devices_skipped);
     }
-    Ok(Job { spec, layers: header.layers.len() })
+    Ok(Job { spec, layers: n_layers, volumes })
+}
+
+/// Writes the volumes' archives to the job disk's volume region (every
+/// process of the container has ended).
+fn save_volumes(disk: i32, job: &Job) {
+    if job.volumes.is_empty() {
+        return;
+    }
+    let out = job.spec.volume_out;
+    let Ok(at) = seek_end(disk).map(|size| foddi_ctjob::volume_offset(size, out)) else { return };
+    let room = (out as usize).saturating_sub(foddi_ctjob::VOLUME_HEAD);
+    let each = foddi_ctjob::MAX_VOLUME_ARCHIVE as usize;
+    let head = match volume::pack_all(&job.volumes, each, room) {
+        Ok(archives) => {
+            let mut pos = at + foddi_ctjob::VOLUME_HEAD as u64;
+            let mut sums = Vec::new();
+            for a in &archives {
+                if pwrite_all(disk, a, pos).is_err() {
+                    println!("ct-agent: cannot write the volumes to the job disk");
+                    return;
+                }
+                pos += a.len() as u64;
+                let d = Digest::of(Algorithm::Sha256, a);
+                let mut sum = [0u8; 32];
+                sum.copy_from_slice(d.bytes());
+                sums.push((a.len() as u64, sum));
+            }
+            // The archives are on the disk before the header that names
+            // them.
+            if fsync(disk).is_err() {
+                println!("ct-agent: cannot write the volumes to the job disk");
+                return;
+            }
+            println!("ct-agent: {} volumes saved ({} bytes)", archives.len(), pos - at);
+            foddi_ctjob::volume_head(&sums, false)
+        }
+        Err(volume::NotPacked::TooLarge) => {
+            println!("ct-agent: the volumes grew too large and were not saved");
+            foddi_ctjob::volume_head(&[], true)
+        }
+        Err(volume::NotPacked::Unreadable(n)) => {
+            println!(
+                "ct-agent: {n} entries in the volumes could not be read; the volumes were not saved"
+            );
+            foddi_ctjob::volume_head(&[], true)
+        }
+    };
+    if pwrite_all(disk, &head, at).is_err() || fsync(disk).is_err() {
+        println!("ct-agent: cannot write the volumes to the job disk");
+    }
+}
+
+fn pwrite_all(fd: i32, mut data: &[u8], mut at: u64) -> Result<()> {
+    while !data.is_empty() {
+        match pwrite(fd, data, at) {
+            Ok(0) => return Err(5),
+            Ok(n) => {
+                data = &data[n..];
+                at += n as u64;
+            }
+            Err(EINTR) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(())
 }
 
 /// The exit code a shell would report for a wait status.
@@ -201,7 +287,7 @@ fn main(_start: Start) -> i32 {
                 exit(127);
             }
             close(out_w);
-            let run::Failed(what, e) = run::start(&job.spec);
+            let run::Failed(what, e) = run::start(&job.spec, &job.volumes);
             println!("ct-agent: cannot {what} (error {e})");
             let _ = write(report_w, &e.to_le_bytes());
             exit(127);
@@ -272,6 +358,7 @@ fn main(_start: Start) -> i32 {
             Err(_) => break,
         }
     }
+    save_volumes(disk, &job);
     match start_error {
         Some(e) => finish_with(Some(disk), Outcome::NotStarted(e), &output),
         None => {

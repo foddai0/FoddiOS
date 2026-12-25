@@ -10,7 +10,8 @@
 //! Paths start at `/`, whose entries are the mounted file systems
 //! (`/disk`, `/boot`, `/vol1`...). Commands: `help`, `ls`, `cd`, `pwd`,
 //! `cat`, `echo`, `clear`, `ps`, `kill`, `ping`, `uptime`, `exit`,
-//! `containers` (`images`, `pull`, `run [-d]`, `ps`, `logs`, `rmi`, `stop`: ADR-0056; what a
+//! `containers` (`images`, `pull`, `run [-d] [-p] [-v]`, `ps`, `logs`, `rmi`, `stop`,
+//! `volumes`, `rmvol`: ADR-0056; what a
 //! container prints is logged only as a count), and
 //! `ask <question>`: anything else that reads like a sentence (two words
 //! or more) goes to Claude as well, which answers in the terminal and may
@@ -944,7 +945,7 @@ impl<'a> Term<'a> {
             ("images" | "ls", _) => self.ct_images(),
             ("pull", Some(image)) => self.ct_pull(d, win, image),
             ("run", Some(first)) => {
-                // run [-d] [-p outer:inner]... <image> [args]
+                // run [-d] [-p outer:inner]... [-v name:/path]... <image> [args]
                 let mut all = [""; 33];
                 all[0] = first;
                 all[1..=n_rest].copy_from_slice(&rest[..n_rest]);
@@ -953,6 +954,8 @@ impl<'a> Term<'a> {
                 let mut background = false;
                 let mut ports = [""; 8];
                 let mut n_ports = 0;
+                let mut vols = [""; 4];
+                let mut n_vols = 0;
                 while i < all.len() {
                     match all[i] {
                         "-d" => background = true,
@@ -961,19 +964,27 @@ impl<'a> Term<'a> {
                             ports[n_ports] = all[i];
                             n_ports += 1;
                         }
+                        "-v" if i + 1 < all.len() && n_vols < 4 => {
+                            i += 1;
+                            vols[n_vols] = all[i];
+                            n_vols += 1;
+                        }
                         _ => break,
                     }
                     i += 1;
                 }
                 match all[i..].split_first() {
                     Some((image, args)) => {
-                        self.ct_run(d, win, image, args, &ports[..n_ports], background)
+                        let (ports, vols) = (&ports[..n_ports], &vols[..n_vols]);
+                        self.ct_run(d, win, image, args, ports, vols, background)
                     }
                     None => self.print(tr(lang, "term.ct.usage")),
                 }
             }
             ("ps", _) => self.ct_ps(),
             ("logs", _) => self.ct_logs(),
+            ("volumes", _) => self.ct_volumes(),
+            ("rmvol", Some(name)) => self.ct_rmvol(d, win, name),
             ("rmi", Some(image)) => {
                 let r = self.containers.as_mut().map(|c| c.remove(image));
                 let mut t = Text::<240>::new();
@@ -1014,6 +1025,57 @@ impl<'a> Term<'a> {
                     let (name, digest) = l.split_once('\t').unwrap_or((l, ""));
                     let short = digest.get(..19).unwrap_or(digest);
                     let _ = writeln!(text, "{name}  {short}");
+                }
+                let shown = text.as_str().trim_end_matches('\n');
+                let mut copy = Text::<4096>::new();
+                let _ = copy.write_str(shown);
+                self.print(copy.as_str());
+            }
+            Err(e) => self.print(ct_error(lang, e)),
+        }
+    }
+
+    /// `containers rmvol`: asks, then deletes a volume and its files.
+    fn ct_rmvol(&mut self, d: &mut Display, win: &mut Surface, name: &str) {
+        let lang = self.lang;
+        let mut q = Text::<240>::new();
+        let ask = tr(lang, "term.ct.rmvol_ask");
+        let (before, after) = ask.split_once("{}").unwrap_or((ask, ""));
+        let _ = write!(q, "{before}{name}{after} {}", tr(lang, "term.yes_no"));
+        self.print(q.as_str());
+        self.present(d, win);
+        let yes = wait_yes_no(d, lang);
+        println!(
+            "terminal: the user {} the deletion of a volume",
+            if yes { "confirmed" } else { "declined" }
+        );
+        if !yes {
+            return self.print(tr(lang, "term.ct.rmvol_kept"));
+        }
+        let r = self.containers.as_mut().map(|c| c.remove_volume(name));
+        let mut t = Text::<240>::new();
+        let _ = match r {
+            Some(Ok(())) => write!(t, "{} {name}", tr(lang, "term.ct.volume_removed")),
+            Some(Err(syscall::ENOENT)) => {
+                write!(t, "{name}: {}", tr(lang, "term.ct.no_such_volume"))
+            }
+            Some(Err(e)) => write!(t, "{name}: {}", ct_error(lang, e)),
+            None => Ok(()),
+        };
+        self.print(t.as_str());
+    }
+
+    /// `containers volumes`: the named volumes and their size.
+    fn ct_volumes(&mut self) {
+        let lang = self.lang;
+        let Some(c) = self.containers.as_mut() else { return };
+        match c.volumes() {
+            Ok((0, _)) => self.print(tr(lang, "term.ct.no_volumes")),
+            Ok((_, list)) => {
+                let mut text = Text::<4096>::new();
+                for l in list.lines() {
+                    let (name, bytes) = l.split_once('\t').unwrap_or((l, "0"));
+                    let _ = writeln!(text, "{name}  {bytes} {}", tr(lang, "term.ct.bytes"));
                 }
                 let shown = text.as_str().trim_end_matches('\n');
                 let mut copy = Text::<4096>::new();
@@ -1081,6 +1143,7 @@ impl<'a> Term<'a> {
         self.print(t.as_str());
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn ct_run(
         &mut self,
         d: &mut Display,
@@ -1088,6 +1151,7 @@ impl<'a> Term<'a> {
         image: &str,
         args: &[&str],
         ports: &[&str],
+        volumes: &[&str],
         background: bool,
     ) {
         let lang = self.lang;
@@ -1104,8 +1168,26 @@ impl<'a> Term<'a> {
                 return self.print(t.as_str());
             }
         }
+        for v in volumes {
+            let ok = v.split_once(':').is_some_and(|(name, path)| {
+                let b = name.as_bytes();
+                !b.is_empty()
+                    && b.len() <= 64
+                    && b[0].is_ascii_alphanumeric()
+                    && b.iter()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"._-".contains(c))
+                    && path.len() > 1
+                    && path.starts_with('/')
+                    && !path.split('/').any(|p| p == "..")
+            });
+            if !ok {
+                let mut t = Text::<240>::new();
+                let _ = write!(t, "{v}: {}", tr(lang, "term.ct.bad_volume"));
+                return self.print(t.as_str());
+            }
+        }
         let Some(c) = self.containers.as_mut() else { return };
-        if let Err(e) = c.run_published(image, args, ports) {
+        if let Err(e) = c.run_with(image, args, ports, volumes) {
             let mut t = Text::<240>::new();
             let _ = write!(t, "{image}: {}", ct_error(lang, e));
             return self.print(t.as_str());
@@ -1115,6 +1197,14 @@ impl<'a> Term<'a> {
             let _ = write!(t, "{}", tr(lang, "term.ct.published"));
             for p in ports {
                 let _ = write!(t, " {p}");
+            }
+            self.print(t.as_str());
+        }
+        if !volumes.is_empty() {
+            let mut t = Text::<400>::new();
+            let _ = write!(t, "{}", tr(lang, "term.ct.volumes_used"));
+            for v in volumes {
+                let _ = write!(t, " {v}");
             }
             self.print(t.as_str());
         }
@@ -1215,13 +1305,16 @@ impl<'a> Term<'a> {
     fn ct_ending(&mut self, job: &ct::Job) {
         let lang = self.lang;
         let mut t = Text::<200>::new();
-        let _ = match job.ran {
+        let _ = match job.ran & ct::RAN_MASK {
             ct::RAN_EXITED => write!(t, "{} {}", tr(lang, "term.ct.exited"), job.code),
             ct::RAN_NOT_STARTED => write!(t, "{} ({})", tr(lang, "term.ct.not_started"), job.code),
             ct::RAN_NOT_PREPARED => write!(t, "{}", tr(lang, "term.ct.not_prepared")),
             _ => write!(t, "{}", tr(lang, "term.ct.stopped")),
         };
         self.print(t.as_str());
+        if job.ran & ct::RAN_VOLUMES_UNSAVED != 0 {
+            self.print(tr(lang, "term.ct.volumes_unsaved"));
+        }
     }
 
     /// `containers ps`: what runs now, or how the last job ended.

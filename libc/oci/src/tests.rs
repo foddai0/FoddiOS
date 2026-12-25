@@ -664,3 +664,31 @@ fn gzip_layers_and_diff_ids() {
     );
     assert_eq!(layer::decompress(b"abc", Compression::None, 2), Err(Error::TooLarge));
 }
+
+#[test]
+fn writer_round_trip() {
+    let long = "deep/".repeat(30) + "file.txt";
+    let big = vec![7u8; 1500];
+    let mut w = tar::Writer::new();
+    w.add("dir/", Kind::Directory, 0o755, 1000, 1000, 1_700_000_000, "", b"");
+    w.add("dir/a.txt", Kind::File, 0o644, 1000, 100, 5, "", b"hello");
+    w.add("dir/link", Kind::SymLink, 0o777, 0, 0, 5, "a.txt", b"");
+    w.add(&long, Kind::File, 0o600, 3_000_000, 2, 9, "", &big);
+    w.add("dir/far", Kind::SymLink, 0o777, 0, 0, 5, &"x/".repeat(70), b"");
+    let data = w.finish();
+    assert_eq!(data.len() % 512, 0);
+    let e = tar::entries(&data).unwrap();
+    assert_eq!(e.len(), 5);
+    assert_eq!(
+        (e[0].path.as_str(), e[0].kind, e[0].mode, e[0].mtime),
+        ("dir/", Kind::Directory, 0o755, 1_700_000_000)
+    );
+    assert_eq!((e[1].data, e[1].uid, e[1].gid), (&b"hello"[..], 1000, 100));
+    assert_eq!((e[2].kind, e[2].link.as_str()), (Kind::SymLink, "a.txt"));
+    assert_eq!((e[3].path.as_str(), e[3].uid, e[3].data.len()), (long.as_str(), 3_000_000, 1500));
+    assert_eq!(e[4].link, "x/".repeat(70));
+    // An empty archive is two zero blocks and reads as no entries.
+    let empty = tar::Writer::new().finish();
+    assert_eq!(empty.len(), 1024);
+    assert!(tar::entries(&empty).unwrap().is_empty());
+}

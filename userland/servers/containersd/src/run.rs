@@ -19,7 +19,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use foddi_ctjob::{Compression, Outcome, Spec};
-use foddi_oci::digest::Verifier;
+use foddi_oci::digest::{Algorithm, Digest, Verifier};
 use foddi_oci::manifest::{self, Compression as Layer};
 use libfoddi::fs::Mount;
 use libfoddi::ipc::{self, Handle, rights};
@@ -54,6 +54,8 @@ pub struct Ran {
     pub monitor: i64,
     /// The last of what the container printed.
     pub output: Vec<u8>,
+    /// With volumes: whether the agent saved them (`None` without).
+    pub volumes_saved: Option<bool>,
 }
 
 /// The running container host's monitor, for [`stop`] (0: none).
@@ -100,11 +102,18 @@ fn spec(image: &pull::Image, args: &[String]) -> Spec {
         workdir: run.working_dir.clone(),
         args: command,
         env: run.env.clone(),
+        volumes: Vec::new(),
+        volume_out: 0,
     }
 }
 
 /// Writes the job disk; returns its size.
-fn write_job(disk: &mut Mount, image: &pull::Image, spec: &Spec) -> Result<u64, Failed> {
+fn write_job(
+    disk: &mut Mount,
+    image: &pull::Image,
+    spec: &Spec,
+    archives: &[Vec<u8>],
+) -> Result<u64, Failed> {
     let mut layers = Vec::new();
     for l in &image.manifest.layers {
         let c = match manifest::layer_compression(&l.media_type) {
@@ -116,6 +125,10 @@ fn write_job(disk: &mut Mount, image: &pull::Image, spec: &Spec) -> Result<u64, 
             None => return Err(fail(EINVAL, "a layer has an unknown media type")),
         };
         layers.push((l.size, c));
+    }
+    // The volumes' archives follow the layers.
+    for a in archives {
+        layers.push((a.len() as u64, Compression::None));
     }
     let head = foddi_ctjob::layout(spec, &layers)
         .map_err(|_| fail(EINVAL, "the image's command or settings cannot be passed on"))?;
@@ -160,9 +173,16 @@ fn write_job(disk: &mut Mount, image: &pull::Image, spec: &Spec) -> Result<u64, 
             }
             at += l.size;
         }
-        // Padding, the log region and the result sector, zeroed.
-        let zeros = [0u8; 4096];
-        let pad = foddi_ctjob::padding(at) as u64;
+        for a in archives {
+            disk.write_all(&mut file, at, a).map_err(|e| fail(e, "cannot write the job disk"))?;
+            at += a.len() as u64;
+        }
+        // Padding, the volume region, the log region and the result
+        // sector, zeroed.
+        // In large pieces: the region is rewritten for every run.
+        buf.fill(0);
+        let zeros = &buf[..];
+        let pad = foddi_ctjob::padding_with_volumes(at, spec.volume_out) as u64;
         let mut z = 0;
         while z < pad {
             let n = (pad - z).min(zeros.len() as u64) as usize;
@@ -241,6 +261,75 @@ pub fn live_log(disk: &mut Mount, from: usize, buf: &mut [u8]) -> Option<(usize,
     Some((done, total))
 }
 
+/// Takes back the volumes the agent saved; returns whether it saved them.
+fn save_volumes(disk: &mut Mount, size: u64, out: u64, names: &[&str]) -> bool {
+    let Ok(file) = disk.open(&format!("{HOST}/disk.img")) else { return false };
+    let at = foddi_ctjob::volume_offset(size, out);
+    let mut head = [0u8; foddi_ctjob::VOLUME_HEAD];
+    let n = disk.read(&file, at, &mut head).unwrap_or(0);
+    let archives = match foddi_ctjob::volume_header(&head[..n], out) {
+        Ok(l) if l.len() == names.len() => l,
+        Ok(_) | Err(false) => {
+            disk.close(file);
+            println!(
+                "containersd: the container host did not save the volumes; they are unchanged"
+            );
+            return false;
+        }
+        Err(true) => {
+            disk.close(file);
+            println!("containersd: the volumes grew too large to be saved; they are unchanged");
+            return false;
+        }
+    };
+    // Each archive must be whole, match its digest and read as tar;
+    // checked for all before any is kept, one at a time to bound memory.
+    let read = |disk: &mut Mount, pos: u64, len: u64| -> Option<Vec<u8>> {
+        let mut a = alloc::vec![0u8; len as usize];
+        let mut done = 0;
+        while done < a.len() {
+            match disk.read(&file, pos + done as u64, &mut a[done..]) {
+                Ok(0) | Err(_) => return None,
+                Ok(k) => done += k,
+            }
+        }
+        Some(a)
+    };
+    let start = at + foddi_ctjob::VOLUME_HEAD as u64;
+    let mut pos = start;
+    for (&name, &(len, sum)) in names.iter().zip(&archives) {
+        let good = len <= crate::volumes::MAX_VOLUME
+            && read(disk, pos, len).is_some_and(|a| {
+                Digest::of(Algorithm::Sha256, &a).bytes() == sum
+                    && foddi_oci::tar::Archive::new(&a).all(|e| e.is_ok())
+            });
+        if !good {
+            disk.close(file);
+            println!("containersd: volume {name} came back damaged; the volumes are unchanged");
+            return false;
+        }
+        pos += len;
+    }
+    let mut ok = true;
+    pos = start;
+    for (&name, &(len, _)) in names.iter().zip(&archives) {
+        let r = read(disk, pos, len).ok_or(EIO).and_then(|a| {
+            crate::volumes::write(disk, name, &a)?;
+            Ok(a.len())
+        });
+        match r {
+            Ok(len) => println!("containersd: volume {name} saved ({len} bytes)"),
+            Err(e) => {
+                println!("containersd: cannot save volume {name} ({e})");
+                ok = false;
+            }
+        }
+        pos += len;
+    }
+    disk.close(file);
+    ok
+}
+
 fn read_outcome(disk: &mut Mount, size: u64) -> (Option<Outcome>, Vec<u8>) {
     let Ok(file) = disk.open(&format!("{HOST}/disk.img")) else { return (None, Vec::new()) };
     let mut sector = [0u8; foddi_ctjob::SECTOR];
@@ -271,6 +360,7 @@ pub fn run(
     name: &str,
     args: &[String],
     ports: &[(u16, u16)],
+    volumes: &[(String, String)],
 ) -> Result<Ran, Failed> {
     if !host_installed(disk) {
         return Err(fail(
@@ -282,11 +372,23 @@ pub fn run(
         ENOENT => fail(e, "the image has not been pulled"),
         _ => fail(e, "the image in the store cannot be read"),
     })?;
-    let spec = spec(&image, args);
+    let mut spec = spec(&image, args);
     if spec.args.is_empty() {
         return Err(fail(EINVAL, "the image has no command and none was given"));
     }
-    let size = write_job(disk, &image, &spec)?;
+    let mut archives = Vec::new();
+    for (name, at) in volumes {
+        let a = crate::volumes::read(disk, name)
+            .map_err(|e| fail(e, format!("volume {name} cannot be read")))?;
+        spec.volumes.push(at.clone());
+        archives.push(a);
+    }
+    if !volumes.is_empty() {
+        let sizes: Vec<u64> = archives.iter().map(|a| a.len() as u64).collect();
+        spec.volume_out = crate::volumes::region(&sizes);
+    }
+    let size = write_job(disk, &image, &spec, &archives)?;
+    drop(archives);
     println!(
         "containersd: running {name} in the container host ({} layers, {} bytes, vm{VM_NUMBER})",
         image.manifest.layers.len(),
@@ -311,8 +413,14 @@ pub fn run(
     LIVE.store(0, Ordering::Release);
     crate::http::unpublish_all();
     let (outcome, output) = read_outcome(disk, size);
+    // The agent saves the volumes before it writes the result: without a
+    // result they were not saved.
+    let volumes_saved = (!volumes.is_empty()).then(|| {
+        let names: Vec<&str> = volumes.iter().map(|(n, _)| n.as_str()).collect();
+        outcome.is_some() && save_volumes(disk, size, spec.volume_out, &names)
+    });
     let _ = disk.remove(&format!("{HOST}/disk.img"));
     // The monitor saves the guest's screen; the host has none.
     let _ = disk.remove(&format!("{HOST}/screen.ppm"));
-    Ok(Ran { outcome, monitor: monitor?, output })
+    Ok(Ran { outcome, monitor: monitor?, output, volumes_saved })
 }

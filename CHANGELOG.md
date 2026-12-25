@@ -17,6 +17,9 @@ release moves it under its version when `develop` is merged into `main`.
   checks that SSE registers follow threads between processors and logs
   the speed-up of parallel work (about 3x with four under QEMU); every test machine
   now has two processors, and the R710 test machine starts sixteen.
+- Containers (V7, ADR-0056, step 5c): named volumes keep a container's
+  folder from one run to the next (`containers run -v data:/data`,
+  `containers volumes`, `containers rmvol`).
 
 ### Changed
 - The FAT server writes large files and creates many files faster: a
