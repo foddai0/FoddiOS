@@ -268,6 +268,10 @@ static int wait_for_log(const char *path, HANDLE process, const char *needle, DW
             read_log(path, text, sizeof text);
             return log_line(text, needle, found, size);
         }
+        /* A line now and then, so that the test sees the run is alive
+         * during a long wait (its idle limit is a few minutes). */
+        if (waited && waited % 60000 == 0)
+            printf("still waiting for \"%s\" (%lu s)\n", needle, waited / 1000);
         Sleep(500);
     }
     return 0;
