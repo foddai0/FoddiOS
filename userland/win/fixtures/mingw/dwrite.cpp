@@ -103,8 +103,14 @@ static void collection_checks(void)
     BOOL exists = FALSE;
     OK(fonts->FindFamilyName(L"geist mono", &index, &exists));
     CHECK(exists && index == 1, "FindFamilyName ignores case");
+    OK(fonts->FindFamilyName(L"No Such Family", &index, &exists));
+    CHECK(!exists && index == UINT_MAX, "an unknown family is not found");
+    /* Windows family names answer with the bundled family standing in
+     * for them (ADR-0133, day 48c). */
     OK(fonts->FindFamilyName(L"Arial", &index, &exists));
-    CHECK(!exists && index == UINT_MAX, "Arial is not bundled");
+    CHECK(exists && index == 0, "Arial is answered with Geist");
+    OK(fonts->FindFamilyName(L"Courier New", &index, &exists));
+    CHECK(exists && index == 1, "Courier New is answered with Geist Mono");
 
     IDWriteFontFamily *geist = NULL;
     OK(fonts->GetFontFamily(0, &geist));
