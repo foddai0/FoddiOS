@@ -40,6 +40,8 @@ release moves it under its version when `develop` is merged into `main`.
   stored in the repository or shipped (ADR-0140). The Chrome 160 and Spotify
   installer sums are pinned, with their Google LLC and Spotify AB signatures
   checked.
+- A virtual machine that stops with a triple fault leaves the guest's
+  registers in the kernel log (AMD-V), for the bug report.
 - `docs/REQUIREMENTS.md` says what a computer needs to run FoddiOS: a 64-bit
   x86 processor, 256 MiB of memory, 1 GiB of disk to install, BIOS or UEFI
   with Secure Boot off, and no TPM. `make test-lowmem`, the last step of

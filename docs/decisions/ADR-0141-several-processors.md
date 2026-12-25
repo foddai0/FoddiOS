@@ -95,10 +95,25 @@ The work comes in steps, each one tested in QEMU:
    system information says how many processors run threads, which is
    also what `GetSystemInfo` reports to Windows programs.
 
-Open problems: one run of the two-processor test VM (QEMU, emulated
-SVM) stopped once with the host's RIP and CR3 in the guest's VMCB.
-Eleven repeats passed, and a stress of 1000 TLB-flush NMIs a second
-did not bring it back. The cause is not known yet.
+Open problems: guests under QEMU's emulated SVM (TCG) sometimes fail
+when several processors run threads. Measured on 2026-12-25 with the
+Linux guest of `test-boot-vms`:
+- With two processors, about one run in six fails. Either the VMCB holds
+  the host's state after a single VMRUN (RIP right after `vmrun`, the
+  host's CR3; it was correct just before), or the guest finds its own
+  memory changed (a page fault that repeats until the entry stack
+  overflows, or a triple fault).
+- With `nosmp`, or with every user thread pinned to processor 0, no run
+  failed (20 of 20). Pinning only the VM monitor, or freeing only one
+  group of servers (VM monitor and file systems; network and drivers),
+  did not fail either. Freeing both groups together failed again.
+- It is not the TLB-flush NMIs: with no NMI sent to a processor running
+  a guest (it flushed on exit instead), runs still failed.
+- QEMU in single-threaded mode (`-accel tcg,thread=single`) fails more
+  often, so it is not a race between QEMU's own threads.
+The cause is not known yet. The gate on the PC runs under KVM, where
+the guest uses the processor's own virtualization; the failure has not
+been seen there. A guest triple fault now logs the guest's registers.
 
 ## Consequences
 - With `nosmp` the extra processors start and wait: nothing changes
