@@ -8,6 +8,31 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Added
+- The kernel uses every processor of the machine (ADR-0141): each gets
+  its own descriptor tables, interrupt stacks and data block, and runs
+  threads, with TLB flushes between processors over NMI. `nosmp` on the
+  kernel command line keeps the others waiting, as one processor did
+  everything before. The self-test runs with four processors both ways,
+  checks that SSE registers follow threads between processors and logs
+  the speed-up of parallel work (about 3x with four under QEMU); every test machine
+  now has two processors, and the R710 test machine starts sixteen.
+
+### Changed
+- The FAT server writes large files and creates many files faster: a
+  write continues the file's cluster chain from where the last request
+  ended instead of walking it from the start (writing a file in order no
+  longer slows down as it grows), and a new long name's short alias is
+  chosen in one pass over the folder instead of one pass for each `~N`
+  already taken. `fs-check` times a 4 MiB write and 64 files with the
+  same long start in one folder in the desktop test, and `make test`
+  checks that it finishes.
+
+### Fixed
+- The Task Manager shows a chart for each processor that runs threads and
+  counts them under "Cores in use / found"; Windows programs are told the same
+  number of processors and get each one's times. Both said one before.
+
 ## [1.2.1] — 2026-12-24
 
 A small update to 1.2.0: a stricter check in the kernel, and a test tool.

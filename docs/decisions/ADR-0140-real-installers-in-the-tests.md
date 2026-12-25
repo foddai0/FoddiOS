@@ -53,6 +53,27 @@ MB when they install.
 - **First two programs**: Google Chrome (the standalone offline installer
   for Windows x64) and Spotify (`SpotifySetup.exe`). Each new program gets
   a legal review of its download and use terms before it is added.
+- **Further rules from the legal review** (`docs/legal/real-installers.md`,
+  2026-12-24; risk LOW for the downloads and for one manual Spotify
+  sign-in):
+  1. Before the first download on a machine, the person running the tests
+     reads and accepts the makers' terms (Google and Chrome, Spotify) on
+     their official pages and notes the date.
+  2. The test disk image, VM snapshots and installed files stay on that
+     machine: never uploaded, shared, put in a container layer or a CI
+     artifact; the image is deleted when no longer needed.
+  3. Observation happens only at the boundary winrun implements: no
+     debugger stepping, memory patching or code dumps.
+  4. Never fake a TPM, attestation, hardware id or check result to get
+     past a protection (reporting a Windows version for compatibility is
+     fine). If hearing music ever needed a DRM, licence or integrity check
+     to be faked, that step stops.
+  5. Spotify music is never recorded or published; screenshots show no
+     content or account names; automated audio tests use the project's
+     own sounds.
+  6. Credentials, tokens and traces of a signed-in run stay local and are
+     never committed; the VM's user profile is deleted after that run.
+  7. Any commercial use needs a new review and a lawyer first.
 
 ## Consequences
 - The tests can show whether a real installer runs. The harness does not

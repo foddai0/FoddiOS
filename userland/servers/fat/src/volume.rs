@@ -124,6 +124,11 @@ pub struct Volume {
     pub label: [u8; 11],
     /// Opens encrypted files (ADR-0112), once `authd` sent their key.
     pub key: Option<Xts>,
+    /// Where the last walk along a chain ended: (first cluster, index in
+    /// the chain, cluster there), so reading a large file in order does not
+    /// walk its chain from the start for every request. Forgotten at every
+    /// change of the table.
+    chain_cache: Option<(u32, u64, u32)>,
 }
 
 pub fn le16(b: &[u8], at: usize) -> u32 {
@@ -219,6 +224,7 @@ impl Volume {
             free: None,
             label: boot[0x47..0x52].try_into().unwrap(),
             key: None,
+            chain_cache: None,
         })
     }
 
@@ -291,6 +297,7 @@ impl Volume {
     /// caller must call [`Volume::fat_store`] before it touches an entry of
     /// another sector. The top four bits are reserved and kept.
     fn fat_put(&mut self, cluster: u32, value: u32) -> Result<(), i64> {
+        self.chain_cache = None;
         self.clear_fsinfo()?;
         let (_, at) = self.fat_load(cluster)?;
         let (_, data) = self.fat_cache.as_mut().unwrap();
@@ -333,6 +340,30 @@ impl Volume {
         }
         s[488..496].fill(0xff);
         self.disk.write(self.fsinfo as u64, &s)
+    }
+
+    /// Cluster number `index` of the chain that starts at `first` (0 is
+    /// `first` itself), or `None` past its end.
+    pub fn cluster_at(&mut self, first: u32, index: u64) -> Result<Option<u32>, i64> {
+        let (mut at, mut cluster) = match self.chain_cache {
+            Some((f, i, c)) if f == first && i <= index => (i, c),
+            _ => (0, first),
+        };
+        while at < index {
+            match self.next(cluster)? {
+                Some(c) => cluster = c,
+                None => return Ok(None),
+            }
+            at += 1;
+        }
+        self.chain_cache = Some((first, index, cluster));
+        Ok(Some(cluster))
+    }
+
+    /// Records that cluster number `index` of the chain starting at `first`
+    /// is `cluster`, for the next [`Volume::cluster_at`].
+    pub fn remember_chain(&mut self, first: u32, index: u64, cluster: u32) {
+        self.chain_cache = Some((first, index, cluster));
     }
 
     /// The cluster after `cluster` in its chain, or `None` at the end.

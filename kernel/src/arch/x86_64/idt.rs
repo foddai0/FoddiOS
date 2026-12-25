@@ -67,8 +67,16 @@ pub fn init() {
             let dpl = if vector == super::interrupts::BREAKPOINT as usize { 3 } else { 0 };
             (*idt)[vector] = Entry::interrupt_gate(stub, ist, dpl);
         }
-        let ptr =
-            DescriptorPointer { limit: (size_of::<[Entry; 256]>() - 1) as u16, base: idt as u64 };
-        asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags));
     }
+    load();
+}
+
+/// Loads the IDT that [`init`] built on this CPU. The table is shared by
+/// every CPU (ADR-0141): it is never changed after `init`.
+pub fn load() {
+    let idt = &raw const IDT;
+    let ptr = DescriptorPointer { limit: (size_of::<[Entry; 256]>() - 1) as u16, base: idt as u64 };
+    // SAFETY: the table is a static filled in by `init` before any CPU
+    // loads it, and stays valid and unchanged afterwards.
+    unsafe { asm!("lidt [{}]", in(reg) &ptr, options(readonly, nostack, preserves_flags)) };
 }

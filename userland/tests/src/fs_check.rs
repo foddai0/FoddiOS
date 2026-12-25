@@ -1,5 +1,6 @@
 //! Filesystem check: lists `/boot`, then lists `/disk` and reads files from
-//! it through vfs, the fat server and the virtio block driver. Last, if a
+//! it through vfs, the fat server and the virtio block driver, writes and
+//! reads back files and times a large write and many small files. Last, if a
 //! USB disk shows up within 15 seconds, it lists `/usb`, reads `usb.txt`
 //! and writes `FoddiOS.txt` there.
 //!
@@ -129,6 +130,25 @@ fn main() -> i32 {
         Ok((total, free)) => println!("fs-check: space ok, {total} bytes, {free} free"),
         Err((step, e)) => println!("fs-check: space check '{step}' failed: error {e}"),
     }
+    // The speed check fills the disk's top folder for several seconds;
+    // only the desktop test asks for it, so the other tests' clicks on
+    // the Files navigation pane find the folders where they expect them.
+    let speed_asked = match disk.open(SPEED_FLAG) {
+        Ok(f) => {
+            disk.close(f);
+            true
+        }
+        Err(_) => false,
+    };
+    match if speed_asked { speed_check(&mut disk) } else { Ok(None) } {
+        Ok(Some((write, read, create))) => println!(
+            "fs-check: speed ok, {SPEED_MIB} MiB written in {write} ms, read in {read} ms, \
+             {SPEED_FILES} files created and removed in {create} ms"
+        ),
+        Ok(None) if speed_asked => println!("fs-check: speed check skipped, not enough free space"),
+        Ok(None) => {}
+        Err((step, e)) => println!("fs-check: speed check '{step}' failed: error {e}"),
+    }
     println!("fs-check: done");
     usb_checks();
     0
@@ -253,6 +273,97 @@ fn space_check(disk: &mut Mount) -> Result<(u64, u64), (&'static str, i64)> {
         return Err(("free space follows the file", (free - during) as i64));
     }
     Ok((total, free))
+}
+
+/// A file that asks for the speed check (only the desktop test writes it).
+const SPEED_FLAG: &str = "FoddiOS/fs-check-speed";
+/// Size of the speed check's file, in MiB. Small enough that the disk
+/// stays responsive for the rest of the desktop test: with 16 MiB and
+/// 200 files, other programs waited about 20 s for the disk.
+const SPEED_MIB: u64 = 4;
+/// Files the speed check creates in one folder (enough for many `~N`
+/// short aliases with the same start).
+const SPEED_FILES: usize = 64;
+
+/// The speed check's folder: inside FoddiOS/, so the disk's top folder
+/// (and the Files navigation pane other steps click on) does not change.
+const SPEED_DIR: &str = "FoddiOS/fs-check-speed.d";
+
+/// Formats "FoddiOS/fs-check-speed.d/app_resources_NNN.pak": long names with the
+/// same start, as an installer writes them, so every file gets a `~N`
+/// short alias.
+fn speed_name(i: usize, out: &mut [u8; 48]) -> &str {
+    let prefix = b"FoddiOS/fs-check-speed.d/app_resources_";
+    out[..prefix.len()].copy_from_slice(prefix);
+    let at = prefix.len();
+    out[at] = b'0' + (i / 100 % 10) as u8;
+    out[at + 1] = b'0' + (i / 10 % 10) as u8;
+    out[at + 2] = b'0' + (i % 10) as u8;
+    out[at + 3..at + 7].copy_from_slice(b".pak");
+    core::str::from_utf8(&out[..at + 7]).unwrap()
+}
+
+/// Milliseconds for the large write, its read and the many small files.
+type Times = (u64, u64, u64);
+
+/// Writes a large file in order and reads it back, then creates and
+/// removes many files in one folder, and returns how long each part took
+/// (ms). The times are printed so a slow FAT server shows in the log; the
+/// test checks that everything worked. `None` when the disk is too full.
+fn speed_check(disk: &mut Mount) -> Result<Option<Times>, (&'static str, i64)> {
+    use libfoddi::syscall::uptime_ms;
+    const PATH: &str = "FoddiOS/fs-check-speed.bin";
+    let step = |s: &'static str| move |e: i64| (s, e);
+    let mut name = [0u8; 48];
+    // Leftovers of an interrupted earlier run.
+    let _ = disk.remove(PATH);
+    for i in 0..SPEED_FILES {
+        let _ = disk.remove(speed_name(i, &mut name));
+    }
+    let _ = disk.remove(SPEED_DIR);
+    let size = SPEED_MIB << 20;
+    let (_, free) = disk.statfs().map_err(step("statfs"))?;
+    if free < 2 * size {
+        return Ok(None);
+    }
+
+    let start = uptime_ms();
+    let mut file = disk.create(PATH, false).map_err(step("create"))?;
+    let mut piece = [0u8; 16384];
+    let mut offset = 0u64;
+    while offset < size {
+        for (i, b) in piece.iter_mut().enumerate() {
+            *b = pattern(offset + i as u64);
+        }
+        disk.write_all(&mut file, offset, &piece).map_err(step("write"))?;
+        offset += piece.len() as u64;
+    }
+    disk.close(file);
+    let written = uptime_ms();
+    let ok = check_pattern(disk, PATH, size).map_err(step("read"))?;
+    let read = uptime_ms();
+    disk.remove(PATH).map_err(step("remove"))?;
+    if !ok {
+        return Err(("contents", 0));
+    }
+
+    let begin = uptime_ms();
+    let dir = disk.create(SPEED_DIR, true).map_err(step("create folder"))?;
+    disk.close(dir);
+    for i in 0..SPEED_FILES {
+        let mut f = disk.create(speed_name(i, &mut name), false).map_err(step("create many"))?;
+        disk.write_all(&mut f, 0, &piece[..100]).map_err(step("write many"))?;
+        disk.close(f);
+    }
+    if count(disk, SPEED_DIR).map_err(step("list many"))? != SPEED_FILES as u64 {
+        return Err(("folder entry count", 0));
+    }
+    for i in 0..SPEED_FILES {
+        disk.remove(speed_name(i, &mut name)).map_err(step("remove many"))?;
+    }
+    disk.remove(SPEED_DIR).map_err(step("remove folder"))?;
+    let end = uptime_ms();
+    Ok(Some((written - start, read - written, end - begin)))
 }
 
 fn write_checks(disk: &mut Mount) -> Result<(), (&'static str, i64)> {

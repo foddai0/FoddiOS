@@ -15,8 +15,10 @@
 //! `PeerGone` and later calls fail at once instead of blocking forever
 //! (ADR-0028).
 //!
-//! Single CPU: all state changes happen with interrupts disabled (the spin
-//! locks guarantee it), so blocking and waking cannot race.
+//! All state changes happen under spin locks with interrupts disabled. A
+//! thread lists itself as waiting under the lock, then blocks; a wake-up
+//! from another processor that comes in between makes the block return at
+//! once (`sched::wake`), so none is lost (ADR-0141).
 
 use crate::cap::Capability;
 use crate::sched::{self, ThreadId};

@@ -34,6 +34,7 @@ mod rtc;
 mod sched;
 mod selftest;
 mod serial;
+mod smp;
 mod stats;
 mod sync;
 mod syscall;
@@ -132,6 +133,14 @@ extern "C" fn kmain() -> ! {
         sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
     ));
 
+    let scheduling = !has_flag("nosmp");
+    let (online, all) = smp::start(scheduling);
+    if all > 1 && scheduling {
+        log::ok(format_args!("Processors: {online} of {all} started, all of them run threads"));
+    } else if all > 1 {
+        log::ok(format_args!("Processors: {online} of {all} started; the others wait (nosmp)"));
+    }
+
     if has_flag("panicrecord") {
         // The first start panics and halts; the test resets the machine, and
         // the second one must find the record (ADR-0088).
@@ -189,7 +198,7 @@ extern "C" fn kmain() -> ! {
     let brand = arch::cpu::brand();
     let brand_len = brand.iter().position(|&b| b == 0).unwrap_or(brand.len());
     log::ok(format_args!(
-        "Processor: {} ({} detected, 1 in use{})",
+        "Processor: {} ({} detected{})",
         core::str::from_utf8(&brand[..brand_len]).unwrap_or("?"),
         madt.cpus.max(1),
         if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }

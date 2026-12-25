@@ -1,0 +1,109 @@
+# ADR-0141: Several processors (SMP), in steps
+
+- Status: accepted (2026-12-24); steps 1 to 5 done: every processor runs threads by default, `nosmp` turns it off
+
+## Context
+FoddiOS has run on one processor since M0: the scheduler, the `syscall`
+entry path (two global scratch slots), the TSS, the FPU switching and
+the TLB all assume it. Programs already have several threads (M20,
+`thread_create`), but they take turns on that one processor. Real
+Windows programs (M39–M42: Chrome, Spotify, Edge, Visual Studio) start
+dozens of threads and several processes, so one processor makes them
+slow, and the local models (A13) want several threads too. The R710
+test machine has 16 logical processors and uses one.
+
+Sources: the Limine boot protocol (PROTOCOL.md of the limine-protocol
+repository, MP feature, accessed 2026-12-24) and the Intel 64 and IA-32
+Architectures Software Developer's Manual, Vol. 3A (APIC, TSS, TLB
+invalidation). No code from other kernels was read or copied.
+
+## Decision
+Use the bootloader's MP feature to start the application processors
+(APs) instead of our own INIT-SIPI-SIPI trampoline: Limine starts each
+AP in long mode with the kernel's page tables and a 64 KiB stack in
+memory the kernel keeps (bootloader-reclaimable memory is never
+reclaimed today), parks it, and releases it when the kernel writes the
+entry point into its `goto_address`. The request leaves the x2APIC flag
+clear, so the Local APICs keep the mode they have; per the protocol, a
+machine whose firmware enabled x2APIC and cannot turn it off would then
+fail to boot, which we accept until such a machine shows up.
+
+The work comes in steps, each one tested in QEMU:
+
+1. **Processors started and parked (done).** `smp::start` releases every
+   AP. Each loads a GDT and a TSS of its own (a TSS can be busy on only
+   one CPU) with its own interrupt stacks, the shared IDT, the SSE, AVX
+   and SMEP/SMAP/UMIP settings of the bootstrap processor and its Local
+   APIC with the timer off, then halts with interrupts off. The log says
+   `Processors: N of M started`. The kernel self-test runs with four
+   processors, the R710 machine with sixteen.
+2. **Per-CPU data (done).** Each CPU has a block that its
+   `IA32_KERNEL_GS_BASE` points at (`arch::percpu`). The user's GS base
+   stays loaded in kernel mode, as before (Windows programs keep their
+   TEB there): the `syscall` stubs `swapgs` only for the four
+   instructions that save the user stack pointer and load the kernel
+   one, with interrupts off, and Rust code reads the MSR. Done: the
+   `syscall` scratch slot, the kernel stack top and the TSS's ring-0
+   stack are per CPU, and VT-x takes the host TSS from the block.
+3. **Scheduling on every processor (done, behind the `smp` flag).**
+   With `smp` on the kernel command line, each AP turns its boot context
+   into its own idle thread, starts its Local APIC timer at the BSP's
+   rate and takes threads. One lock still protects the whole scheduler;
+   each processor has its own running thread, time slice and reschedule
+   flag. A thread is `on_cpu` from the moment a processor picks it until
+   the switch away from it has saved its registers (`finish_switch`, run
+   by the thread switched to), and no other processor picks it, nor is
+   an exited thread's stack freed, before that. A wake-up that finds its
+   thread still running (it listed itself as a waiter and has not
+   blocked yet) is kept and makes the block return at once; futex waits
+   read the word and list the waiter under the waiters' lock. Only the
+   BSP counts ticks, runs the timers and wakes sleepers. Threads that run
+   virtual machines stay on the BSP, where VT-x and AMD-V are set up.
+   The idle and kernel times are averaged over the processors, and the
+   running thread is charged at every tick (one that has a processor to
+   itself is never switched away from). When a thread becomes ready, an
+   idle processor that may run it gets a reschedule interrupt (vector
+   0xf0) instead of waiting for its next tick. The FPU state is saved and
+   restored at every switch, as before.
+4. **TLB shootdown (done).** After unmapping or narrowing mappings
+   (`mem_unmap`, `mem_protect`, unmapping a memory object, freeing a
+   kernel stack), `smp::flush_others` asks every other processor with an
+   NMI to reload CR3 (the kernel maps nothing global) and waits until all
+   did. An NMI comes in even while the processor spins with interrupts
+   off on a lock the asking one holds, so this cannot deadlock. A panic
+   stops the other processors the same way.
+5. **Tests, then on by default (done).** The kernel self-test runs with
+   four processors that take threads. `smp::parallel_speed` runs the
+   same work on four threads, first pinned to one processor and then
+   spread, and logs the speed-up (about 3x with four under QEMU; only
+   that the work finishes is checked, since emulated timings vary).
+   `smp::vector_registers_follow_threads` checks that each thread's SSE
+   registers survive switches, timer preemption and moves between
+   processors. The whole `make test` passed with two processors and
+   scheduling on, after which it became the default: `nosmp` on the
+   kernel command line keeps the extra processors parked, and
+   `tools/qemu-test.sh` gives every test machine two processors unless
+   `QEMU_SMP` says otherwise. A self-test image with `nosmp` keeps the
+   one-processor path tested. One test assumed a slow single processor:
+   the remote desktop's lossy check measured the first picture, which
+   with two processors comes while the lock screen still opens; it now
+   measures a second picture of the desktop at rest.
+6. **What programs see (done).** The kernel keeps idle and kernel-thread
+   time for each processor. The performance record (`sys_perf`) has one
+   entry per processor that runs threads, so the Task Manager draws a
+   chart per core and Windows programs get per-processor times. The
+   system information says how many processors run threads, which is
+   also what `GetSystemInfo` reports to Windows programs.
+
+Open problems: one run of the two-processor test VM (QEMU, emulated
+SVM) stopped once with the host's RIP and CR3 in the guest's VMCB.
+Eleven repeats passed, and a stress of 1000 TLB-flush NMIs a second
+did not bring it back. The cause is not known yet.
+
+## Consequences
+- With `nosmp` the extra processors start and wait: nothing changes
+  for the threads.
+- With several processors, a multi-threaded process's CPU time can grow faster than
+  the clock. Kernel self-tests that check the order of threads pin them
+  to one processor.
+- The x2APIC limitation above.

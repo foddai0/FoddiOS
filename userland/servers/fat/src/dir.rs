@@ -396,27 +396,66 @@ fn alias(vol: &mut Volume, dir: u32, name: &str) -> Result<[u8; 11], i64> {
     for (i, c) in ext.chars().filter_map(alias_char).take(3).enumerate() {
         raw[8 + i] = c;
     }
-    for n in 1u32..1_000_000 {
-        let mut digits = [0u8; 7];
-        let mut d = 0;
-        let mut v = n;
-        while v > 0 {
-            digits[d] = b'0' + (v % 10) as u8;
-            v /= 10;
-            d += 1;
+    // One pass over the directory notes which of the first numbers are
+    // taken, instead of one pass for each number tried: a directory with
+    // many long names of the same start (an installer's files) would
+    // otherwise cost a pass per earlier file at each creation.
+    const NOTED: u32 = 4096;
+    let mut taken = [0u64; NOTED as usize / 64];
+    scan_dir(vol, dir, |f| {
+        if let Some(n) = alias_number(&f.raw)
+            && n < NOTED
+            && alias_raw(&basis[..blen], &raw, n) == f.raw[..11]
+        {
+            taken[n as usize / 64] |= 1 << (n % 64);
         }
-        let keep = blen.min(8 - 1 - d);
-        raw[..8].fill(b' ');
-        raw[..keep].copy_from_slice(&basis[..keep]);
-        raw[keep] = b'~';
-        for k in 0..d {
-            raw[keep + 1 + k] = digits[d - 1 - k];
-        }
-        if !short_exists(vol, dir, &raw)? {
-            return Ok(raw);
+        false
+    })?;
+    let free = (1..NOTED).find(|&n| taken[n as usize / 64] & (1 << (n % 64)) == 0);
+    for n in free.into_iter().chain(NOTED..1_000_000) {
+        let candidate = alias_raw(&basis[..blen], &raw, n);
+        if !short_exists(vol, dir, &candidate)? {
+            return Ok(candidate);
         }
     }
     Err(EEXIST)
+}
+
+/// The short name `basis~n.ext`, with as much of `basis` as fits; the
+/// extension is taken from `ext[8..11]`.
+fn alias_raw(basis: &[u8], ext: &[u8; 11], n: u32) -> [u8; 11] {
+    let mut digits = [0u8; 7];
+    let mut d = 0;
+    let mut v = n;
+    while v > 0 {
+        digits[d] = b'0' + (v % 10) as u8;
+        v /= 10;
+        d += 1;
+    }
+    let mut raw = *ext;
+    let keep = basis.len().min(8 - 1 - d);
+    raw[..8].fill(b' ');
+    raw[..keep].copy_from_slice(&basis[..keep]);
+    raw[keep] = b'~';
+    for k in 0..d {
+        raw[keep + 1 + k] = digits[d - 1 - k];
+    }
+    raw
+}
+
+/// The number after the `~` of a short name, if it has one.
+fn alias_number(raw: &[u8]) -> Option<u32> {
+    let tilde = raw[..8].iter().position(|&c| c == b'~')?;
+    let mut n = 0u32;
+    let mut any = false;
+    for &c in raw[tilde + 1..8].iter().take_while(|&&c| c != b' ') {
+        if !c.is_ascii_digit() {
+            return None;
+        }
+        n = n * 10 + (c - b'0') as u32;
+        any = true;
+    }
+    any.then_some(n)
 }
 
 /// Finds `count` free consecutive entries in the directory, growing it
@@ -702,13 +741,21 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
     }
     // Clusters needed for the bytes still to write, from a cluster's start.
     let clusters = |bytes: usize| bytes.div_ceil(csize);
-    let mut c = node.cluster;
-    for _ in 0..offset / csize as u64 {
-        c = match vol.next(c)? {
-            Some(n) => n,
-            None => vol.extend(c, clusters(data.len()))?,
-        };
-    }
+    // The cluster where the write starts. Offset is at most the size, so
+    // only the last step can be past the end of the chain; the walk starts
+    // from where the last request ended, so writing a large file in order
+    // does not walk its chain again for every request.
+    let mut index = offset / csize as u64;
+    let mut c = match index {
+        0 => node.cluster,
+        _ => {
+            let before = vol.cluster_at(node.cluster, index - 1)?.ok_or(EIO)?;
+            match vol.next(before)? {
+                Some(n) => n,
+                None => vol.extend(before, clusters(data.len()))?,
+            }
+        }
+    };
     let mut done = 0;
     let mut within = (offset % csize as u64) as usize;
     loop {
@@ -735,6 +782,11 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
             let n = count * csize;
             vol.write_run(c, &data[done..done + n], node.encrypted)?;
             done += n;
+            // `c` moves on to the cluster after the run, if there is more.
+            index += count as u64 - 1;
+            if done == data.len() {
+                c = last;
+            }
         } else {
             let n = (csize - within).min(left);
             let buf = cluster_buf();
@@ -755,6 +807,7 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
         if done == data.len() {
             break;
         }
+        index += 1;
         c = match after {
             Some(next) => next,
             None => match vol.next(c)? {
@@ -763,6 +816,7 @@ pub fn write(vol: &mut Volume, node: &mut Node, offset: u64, data: &[u8]) -> Res
             },
         };
     }
+    vol.remember_chain(node.cluster, index, c);
     node.size = node.size.max((offset + done as u64) as u32);
     let (date, time) = now();
     node.modified = (date as u32) << 16 | time as u32;
@@ -788,10 +842,7 @@ pub fn truncate(vol: &mut Volume, node: &mut Node, size: u64) -> Result<(), i64>
         node.cluster = 0;
     } else {
         let csize = vol.cluster_bytes() as u64;
-        let mut c = node.cluster;
-        for _ in 1..size.div_ceil(csize) {
-            c = vol.next(c)?.ok_or(EIO)?;
-        }
+        let c = vol.cluster_at(node.cluster, size.div_ceil(csize) - 1)?.ok_or(EIO)?;
         vol.cut_after(c)?;
     }
     node.size = size as u32;
@@ -807,10 +858,7 @@ pub fn read(vol: &mut Volume, node: Node, offset: u64, out: &mut [u8]) -> Result
     }
     let want = out.len().min((node.size as u64 - offset) as usize);
     let csize = vol.cluster_bytes() as u64;
-    let mut cluster = Some(node.cluster);
-    for _ in 0..offset / csize {
-        cluster = vol.next(cluster.ok_or(EIO)?)?;
-    }
+    let mut cluster = vol.cluster_at(node.cluster, offset / csize)?;
     let mut done = 0;
     let mut skip = (offset % csize) as usize;
     let csize = csize as usize;

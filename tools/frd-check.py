@@ -653,23 +653,9 @@ def connect_when_free(port, tries=10):
             time.sleep(3)
 
 
-def lossy_tiles(log, port, password):
-    """A client that takes lossy parts: the wallpaper arrives lossy and
-    small, then again without loss, and ends equal to the server's record."""
-    c = connect_when_free(port)
-    c.send(CONTROL, HELLO, hello(features=FEATURES | LOSSY_TILES))
-    features = struct.unpack_from("<HIBB", c.expect(CONTROL, WELCOME))[1]
-    check(features == FEATURES | LOSSY_TILES, f"the server did not agree to lossy parts (features {features})")
-    check(signed_in(c, b"test", password)[0] == 0, "could not sign in for the lossy check")
-    c.send(CONTROL, MONITORS, monitors([(0, 0, 800, 600, True)]))
-    layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
-    s = Session(c, layout_id, screens)
-    x = s.screens[0]
-    s.until(lambda: x.covered == x.tiles() and x.frame is None, "the screen whole, partly lossy", 120)
-    check(x.kinds.get(LOSSY, 0) > 0, "no tile of the wallpaper came lossy")
-    # The desktop may still be arranging itself on the new screen. Once
-    # nothing moves, every lossy tile has followed without loss and no
-    # more parts come.
+def lossy_at_rest(s, x):
+    """Waits until every lossy tile has followed without loss and no
+    more parts come for a desktop at rest."""
     end = time.time() + 90
     while True:
         parts = sum(x.kinds.values())
@@ -677,7 +663,7 @@ def lossy_tiles(log, port, password):
         s.quiet(2)
         late = list(x.recent)
         if not x.lossy and x.frame is None and parts == sum(x.kinds.values()):
-            break
+            return
         if time.time() >= end:
             # Where the last parts were says what on the desktop keeps changing.
             where = "none in the last 2 s"
@@ -686,6 +672,30 @@ def lossy_tiles(log, port, password):
                 right, bottom = max(p[1] + p[3] for p in late), max(p[2] + p[4] for p in late)
                 where = f"{len(late)} parts in the last 2 s inside {left},{top} to {right},{bottom}"
             check(False, f"{len(x.lossy)} tiles stayed lossy, or parts kept coming for a desktop at rest ({where})")
+
+
+def lossy_tiles(log, port, password):
+    """A client that takes lossy parts: the wallpaper arrives lossy and
+    small, then again without loss, and ends equal to the server's record."""
+    c = connect_when_free(port)
+    c.send(CONTROL, HELLO, hello(features=FEATURES | LOSSY_TILES))
+    features = struct.unpack_from("<HIBB", c.expect(CONTROL, WELCOME))[1]
+    check(features == FEATURES | LOSSY_TILES, f"the server did not agree to lossy parts (features {features})")
+    check(signed_in(c, b"test", password)[0] == 0, "could not sign in for the lossy check")
+    # The first picture can come while the desktop still changes for the
+    # session (the lock screen opening, windows finding the new screen):
+    # a tile that changed between its lossy and its exact form says
+    # nothing about the lossy picture. Once the desktop is at rest, the
+    # same layout again brings a whole new picture of a still desktop,
+    # and that one is measured.
+    for attempt in ("first", "measured"):
+        c.send(CONTROL, MONITORS, monitors([(0, 0, 800, 600, True)]))
+        layout_id, screens = parse_screens(c.expect(CONTROL, SCREENS))
+        s = Session(c, layout_id, screens)
+        x = s.screens[0]
+        s.until(lambda: x.covered == x.tiles() and x.frame is None, f"the screen whole, partly lossy ({attempt})", 120)
+        check(x.kinds.get(LOSSY, 0) > 0, f"no tile of the wallpaper came lossy ({attempt})")
+        lossy_at_rest(s, x)
     lossy_parts, exact = x.kinds[LOSSY], len(x.lossy_errors)
     check(exact >= 8, f"only {exact} tiles went from lossy to exact")
     # A tile may have changed between its lossy and its exact form, so

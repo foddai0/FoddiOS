@@ -165,6 +165,7 @@ impl MemoryObject {
         for i in 0..pages.min(self.frames.len()) {
             paging::unmap_in(root, virt + i as u64 * PAGE_SIZE);
         }
+        crate::smp::flush_others();
     }
 
     /// Number of pages of the object.
