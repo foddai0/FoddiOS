@@ -140,7 +140,6 @@ Ground rules that carry over:
 | 48 | **content_shell, part 3**: content_shell on the desktop, opened from the Start menu; the test page (CSS and a picture) draws | The window opens from the Start menu and the page's script runs | done |
 | 48b | **content_shell, part 3b**: the page drawn in the window, input | The test page's pixels and a click are checked | done (with `--single-process`; a renderer in its own process still draws blank) |
 | 48c | **content_shell, part 3c**: text in pages | A line of text is drawn and its pixels checked | done (Windows family names, font files across processes, custom collections, `IDWriteFontFace1`–`3`, outlines, OpenType tables) |
-| 48c | **content_shell, part 3c**: text (OpenType tables for the bundled faces) | A page with text draws | todo |
 | 49 | **content_shell, part 4**: networking (WinHTTP is not used: Chromium's own stack over Winsock), HTTPS to the test server | A page from the test server loads over HTTPS | todo |
 | 50 | **Performance and memory**: start-up time and memory of content_shell measured and improved (ADR-0087's measurements) | Start-up within a recorded budget | todo |
 

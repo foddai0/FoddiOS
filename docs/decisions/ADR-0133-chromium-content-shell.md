@@ -270,15 +270,17 @@ process (BACKLOG), and text (day 48c).
 
 A line of text in the test page (`font: 40px Arial`) first stopped the
 renderer: Blink needs a last-resort font (it tries "Sans", "Arial",
-"Microsoft Sans Serif", "Segoe UI" and others) and DirectWrite's system
+"Microsoft Sans Serif", "Segoe UI" and others, as its BSD-licensed
+source shows) and DirectWrite's system
 collection only had the bundled families Geist and Geist Mono. Five
 pieces were missing, each found by the next failure:
 
 1. **Family names.** The system collection now answers the common
    Windows family names with the bundled family that stands in for each,
    as the `FontSubstitutes` registry key maps names on Windows: Arial,
-   Segoe UI, Tahoma, Times New Roman and others are Geist; Courier New,
-   Consolas, Cascadia and Lucida Console are Geist Mono. Font fallback
+   Segoe UI, Tahoma, Times New Roman and others are answered with Geist;
+   Courier New, Consolas, Cascadia and Lucida Console with Geist Mono
+   (FoddiOS does not include those fonts). Font fallback
    uses the same table.
 2. **Font files across processes.** Chromium's renderer does not read
    the system collection itself: it asks the browser for a family's

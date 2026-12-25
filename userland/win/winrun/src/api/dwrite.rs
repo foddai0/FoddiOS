@@ -164,8 +164,10 @@ pub(super) const FAMILY_NAMES: [&str; 2] = ["Geist", "Geist Mono"];
 /// Windows fonts that programs ask for by name, and the bundled family
 /// that stands in for each, the way the `FontSubstitutes` registry key
 /// maps one family name to another on Windows. Browsers need one of
-/// them as their last resort (Chromium tries Arial, Microsoft Sans Serif
-/// and Segoe UI). Monospaced families get Geist Mono.
+/// them as their last resort (Chromium's Blink tries "Sans", "Arial",
+/// "Microsoft Sans Serif", "Segoe UI" and others, as its BSD-licensed
+/// source shows). FoddiOS does not include those fonts; only their names
+/// are answered. Monospaced families get Geist Mono.
 const SUBSTITUTES: [(&str, usize); 20] = [
     ("Arial", 0),
     ("Segoe UI", 0),
