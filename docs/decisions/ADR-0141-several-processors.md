@@ -111,9 +111,10 @@ Linux guest of `test-boot-vms`:
   a guest (it flushed on exit instead), runs still failed.
 - QEMU in single-threaded mode (`-accel tcg,thread=single`) fails more
   often, so it is not a race between QEMU's own threads.
-The cause is not known yet. The gate on the PC runs under KVM, where
-the guest uses the processor's own virtualization; the failure has not
-been seen there. A guest triple fault now logs the guest's registers.
+The cause is not known yet; until it is found, a failed `test-boot-vms`
+is re-run once. Under KVM the guest would use the processor's own
+virtualization; that has not been tried. A guest triple fault now logs
+the guest's registers.
 
 ## Consequences
 - With `nosmp` the extra processors start and wait: nothing changes
