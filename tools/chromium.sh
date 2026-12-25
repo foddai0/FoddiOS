@@ -26,7 +26,7 @@ if [ "$got" != "$SHA256" ]; then
     exit 1
 fi
 rm -rf "$out/content-shell"
-(cd "$out" && unzip -q "content-shell-$REVISION.zip")
+python3 -c "import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])" "$zip" "$out"
 # Chromium's own BSD-3-Clause licence goes next to the program on the test
 # disk; the notices of the libraries it bundles are in Chromium's credits
 # (about:credits).
