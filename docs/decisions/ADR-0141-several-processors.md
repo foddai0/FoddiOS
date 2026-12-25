@@ -96,6 +96,15 @@ The work comes in steps, each one tested in QEMU:
    until the cause is found and a loop of that check is clean. Test
    machines keep two processors (the second waits), and the self-test
    runs three ways: default, `smp` and `nosmp`.
+   Found the same day: the report came from memory, not from the
+   registers. The check said "NOT kept" whenever it could not create the
+   second thread's stack, and that machine was out of memory. Run 60
+   times per boot in a debug build (two processors, UEFI, TCG), it found
+   no changed register in 2580 checks over 29 boots at 512, 400 and 330
+   MiB; at 330 MiB every failure was the stack allocation. `llm-check`
+   now waits and retries, and says so when the check could not run. The
+   default stays off until memory exhaustion with two processors and the
+   desktop test's lost clicks are understood.
 6. **What programs see (done).** The kernel keeps idle and kernel-thread
    time for each processor. The performance record (`sys_perf`) has one
    entry per processor that runs threads, so the Task Manager draws a
@@ -107,6 +116,12 @@ Open problems: one run of the two-processor test VM (QEMU, emulated
 SVM) stopped once with the host's RIP and CR3 in the guest's VMCB.
 Eleven repeats passed, and a stress of 1000 TLB-flush NMIs a second
 did not bring it back. The cause is not known yet.
+
+Found on the way: an NMI between the two `swapgs` of a `syscall` stub
+saw the bases swapped, and `percpu::this` read the user's GS base as
+the processor's block. It now takes IA32_GS_BASE when IA32_KERNEL_GS_BASE
+holds a lower-half address (every block is in the kernel half, and the
+kernel only lets programs set lower-half GS bases).
 
 ## Consequences
 - With `nosmp` the extra processors start and wait: nothing changes
