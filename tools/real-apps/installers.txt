@@ -9,5 +9,9 @@
 # pinned sum then no longer matches and the fetch stops. Run
 # `tools/fetch-winapp.sh --pin NAME` to see the new sum, check the file's
 # signature (osslsigncode verify), and pin it here.
-chrome   ChromeStandaloneSetup64.exe  unpinned  https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe
-spotify  SpotifySetup.exe             unpinned  https://download.scdn.co/SpotifySetup.exe
+# Pinned 2026-12-25: Chrome 160.0.8193.0 (175455664 bytes, signed by Google
+# LLC); SpotifySetup.exe is a 1037800-byte downloader for Spotify
+# 1.3.14.3042 (signed by Spotify AB). The Spotify stub changes with each
+# Spotify release, so expect to re-pin it often.
+chrome   ChromeStandaloneSetup64.exe  48e4a487b3f4e82d0b8ec5e1dff367f069857431c72bccfad158cdab8dabe437  https://dl.google.com/chrome/install/ChromeStandaloneSetup64.exe
+spotify  SpotifySetup.exe             4064c64614c6b91b1a7c6840d57560e0a7d50a070e9ff150bb20bebff8ef24ed  https://download.scdn.co/SpotifySetup.exe

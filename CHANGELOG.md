@@ -9,6 +9,8 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- A virtual machine that stops with a triple fault leaves the guest's
+  registers in the kernel log (AMD-V), for the bug report.
 - The kernel can use every processor of the machine (ADR-0141): each gets
   its own descriptor tables, interrupt stacks and data block, and with
   `smp` on the kernel command line runs threads, with TLB flushes between
@@ -25,6 +27,10 @@ release moves it under its version when `develop` is merged into `main`.
   `containers volumes`, `containers rmvol`).
 
 ### Changed
+- The Chrome 160 and Spotify installer sums used by `tools/fetch-winapp.sh`
+  are pinned, with their Google LLC and Spotify AB signatures checked.
+  Chrome is a trademark of Google LLC and Spotify of Spotify AB; FoddiOS is
+  not affiliated with or endorsed by either.
 - The FAT server writes large files and creates many files faster: a
   write continues the file's cluster chain from where the last request
   ended instead of walking it from the start (writing a file in order no
