@@ -53,9 +53,13 @@ pub const FS_CLOSE: u64 = 5;
 /// `EEXIST` if the name is taken. Reply as for `FS_OPEN`.
 pub const FS_CREATE: u64 = 6;
 /// FS: write `data[2]` bytes from the buffer to file `data[0]` at offset
-/// `data[1]`, which must not be past the end. Reply: `data[0]` bytes
-/// written, `data[1]` new size.
+/// `data[1]`, which must not be past the end; with [`WRITE_APPEND`] in
+/// `data[3]` at the file's current end instead, so that several clients
+/// appending to one file never overwrite each other. Reply: `data[0]`
+/// bytes written, `data[1]` new size.
 pub const FS_WRITE: u64 = 7;
+/// `FS_WRITE` flag: write at the end of the file, ignoring `data[1]`.
+pub const WRITE_APPEND: u64 = 1;
 /// FS: shorten file `data[0]` to `data[1]` bytes.
 pub const FS_TRUNCATE: u64 = 8;
 /// FS: rename or move. The buffer holds the old path (`data[0]` bytes)
@@ -947,6 +951,27 @@ impl Mount {
         let reply = self.call_plain(msg)?;
         file.size = reply.data[1];
         Ok(reply.data[0] as usize)
+    }
+
+    /// Writes all of `data` at the file's current end, which may have
+    /// moved since `file` was opened (another client wrote to it).
+    pub fn append(&mut self, file: &mut FileInfo, data: &[u8]) -> Result<(), i64> {
+        let mut done = 0;
+        while done < data.len() {
+            let len = (data.len() - done).min(self.buf.len());
+            self.buf[..len].copy_from_slice(&data[done..done + len]);
+            let mut msg = Message::new(FS_WRITE);
+            msg.data[0] = file.id;
+            msg.data[2] = len as u64;
+            msg.data[3] = WRITE_APPEND;
+            let reply = self.call_plain(msg)?;
+            file.size = reply.data[1];
+            if reply.data[0] == 0 {
+                return Err(EIO);
+            }
+            done += reply.data[0] as usize;
+        }
+        Ok(())
     }
 
     /// Writes all of `data` at `offset`, in as many requests as needed.

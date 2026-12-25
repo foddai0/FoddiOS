@@ -37,6 +37,7 @@ mod files;
 mod gdi;
 mod gui32;
 mod icons;
+mod image;
 mod input;
 mod jobs;
 mod layout;
@@ -127,7 +128,7 @@ const MAX_LAUNCH: u64 = 128 << 10;
 /// - `token=T`: the token the program runs with (ADR-0131);
 /// - `stdfile=I|R|W|POS|PATH`: standard handle I (0 input, 1 output,
 ///   2 error) is the file at PATH, opened for reading (R = 1) and/or
-///   writing (W = 1) at position POS.
+///   writing (W = 1, or 2 for appending only) at position POS.
 ///
 /// Without a launch block, winrun runs the demo program.
 struct Launch {
@@ -136,7 +137,7 @@ struct Launch {
     cwd: Option<String>,
     env: Option<Vec<(String, String)>>,
     startup: process::Startup,
-    std_files: Vec<(usize, bool, bool, u64, String)>,
+    std_files: Vec<(usize, bool, u64, u64, String)>,
 }
 
 fn launch_block() -> Launch {
@@ -182,7 +183,7 @@ fn launch_block() -> Launch {
             if let (Some(i @ 0..=2), Some(r), Some(w), Some(pos)) = (num(), num(), num(), num())
                 && let Some(path) = it.next()
             {
-                launch.std_files.push((i as usize, r == 1, w == 1, pos, path.into()));
+                launch.std_files.push((i as usize, r == 1, w, pos, path.into()));
             }
         }
     }
@@ -200,23 +201,6 @@ fn split_path(path: &str) -> Option<(&str, &str)> {
     Some((mount, file))
 }
 
-/// Reads the whole program file through its mount.
-fn read_file(path: &str) -> Result<Vec<u8>, String> {
-    let r = files::resolve(path).map_err(|e| alloc::format!("cannot find the file (error {e})"))?;
-    let (handle, _) = files::open(path, true, false, files::OPEN_EXISTING)
-        .map_err(|e| alloc::format!("cannot open the file (error {e})"))?;
-    let _ = r;
-    let f = files::file(handle).unwrap();
-    if f.info.size > MAX_FILE {
-        return Err("file too large".into());
-    }
-    let mut data = alloc::vec![0u8; f.info.size as usize];
-    let n = f.read(&mut data).map_err(|e| alloc::format!("read error {e}"))?;
-    data.truncate(n);
-    files::close(handle);
-    Ok(data)
-}
-
 fn main() -> i32 {
     // Start-up time (ADR-0087): from here to the program's entry point.
     let t0 = libfoddi::syscall::uptime_ms();
@@ -228,7 +212,14 @@ fn main() -> i32 {
         return 2;
     };
     let name = file.rsplit('/').next().unwrap_or(file);
-    println!("winrun: starting {path}");
+    // A Chromium-style child says what it is (`--type=renderer`).
+    let role = launch
+        .command_line
+        .as_deref()
+        .and_then(|c| c.split_whitespace().find_map(|a| a.strip_prefix("--type=")))
+        .map(|t| alloc::format!(" ({t})"))
+        .unwrap_or_default();
+    println!("winrun: starting {path}{role} as process {}", libfoddi::syscall::getpid());
     let win_path = files::windows_path(mount, file);
     let cwd = win_path.rsplit_once('\\').map_or("C:\\", |(d, _)| d);
     let cwd = if cwd.len() == 2 { alloc::format!("{cwd}\\") } else { cwd.into() };
@@ -270,10 +261,11 @@ fn main() -> i32 {
     process::get().startup = launch.startup;
     env::init(launch.env);
     for (i, read, write, pos, file) in launch.std_files {
-        match files::open(&file, read, write, files::OPEN_EXISTING) {
+        match files::open(&file, read, write != 0, files::OPEN_EXISTING) {
             Ok((h, _)) => {
                 if let Some(f) = files::file(h) {
                     f.pos = pos;
+                    f.append = write == 2;
                 }
                 process::get().std[i] = Some(h);
             }
@@ -283,22 +275,22 @@ fn main() -> i32 {
         }
     }
     let t_setup = libfoddi::syscall::uptime_ms();
-    let data = match read_file(&win_path) {
-        Ok(d) => d,
+    let mut t_read = 0;
+    let read = image::read(&win_path, MAX_FILE, |data| {
+        t_read = libfoddi::syscall::uptime_ms();
+        loader::load(data)
+    });
+    let loaded = match read {
+        Ok(Ok(l)) => l,
+        Ok(Err(e)) => {
+            println!("winrun: {path}: {e}");
+            return 3;
+        }
         Err(e) => {
             println!("winrun: {path}: {e}");
             return 2;
         }
     };
-    let t_read = libfoddi::syscall::uptime_ms();
-    let loaded = match loader::load(&data) {
-        Ok(l) => l,
-        Err(e) => {
-            println!("winrun: {path}: {e}");
-            return 3;
-        }
-    };
-    drop(data);
     let t_loaded = libfoddi::syscall::uptime_ms();
     // A 32-bit program's stack must be below 4 GiB.
     let top = if loaded.pe32 { win32::STACK_TOP } else { STACK_TOP };
@@ -342,6 +334,8 @@ fn main() -> i32 {
 extern "win64" fn start() -> ! {
     let p = process::get();
     let (base, callbacks, entry) = (p.image_base, p.tls_callbacks.clone(), p.entry);
+    // The parent may still set this process up while it runs.
+    control::keep_serving();
     // The DLLs it imports first (`DllMain`), as the Windows loader does.
     if !modules::attach_new() {
         process::exit(0xc000_0142) // STATUS_DLL_INIT_FAILED

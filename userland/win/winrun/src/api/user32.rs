@@ -925,6 +925,24 @@ pub(crate) fn def_window_proc(h: u64, msg: u32, wparam: u64, lparam: u64, unicod
             }
             1
         }
+        wm::NCCALCSIZE => {
+            // The standard frame: borders and scroll bars, from the window
+            // rectangle given (the first RECT in both forms).
+            user::NC_DEFAULT.store(true, core::sync::atomic::Ordering::Relaxed);
+            if lparam != 0
+                && let Some(w) = user::window(h)
+            {
+                let (l, t, r, b) = w.insets();
+                // SAFETY: the sender passed a RECT (or NCCALCSIZE_PARAMS,
+                // which starts with one).
+                let rect = unsafe { &mut *(lparam as *mut [i32; 4]) };
+                rect[0] += l;
+                rect[1] += t;
+                rect[2] -= r;
+                rect[3] -= b;
+            }
+            0
+        }
         wm::CLOSE => {
             user::destroy(h);
             0
@@ -1363,7 +1381,7 @@ extern "win64" fn FillRect(dc: u64, r: u64, brush: u64) -> i32 {
     1
 }
 
-extern "win64" fn FrameRect(dc: u64, r: u64, brush: u64) -> i32 {
+pub(super) extern "win64" fn FrameRect(dc: u64, r: u64, brush: u64) -> i32 {
     let (Some(d), Some(colour)) = (gdi::dc(dc), brush_colour(brush)) else { return 0 };
     let (l, t, rr, b) = ltrb(r);
     if rr <= l || b <= t {
@@ -1673,7 +1691,7 @@ fn sys_brush_index(h: u64) -> Option<u32> {
     sys_brushes().iter().position(|&b| b == h && b != 0).map(|i| i as u32)
 }
 
-extern "win64" fn GetSysColorBrush(i: i32) -> u64 {
+pub(super) extern "win64" fn GetSysColorBrush(i: i32) -> u64 {
     let Some(slot) = sys_brushes().get_mut(i as usize) else { return 0 };
     if *slot == 0 {
         *slot = gdi::add(Object::Brush(Some(gdi::pixel(sys_colour(i as u32)))));

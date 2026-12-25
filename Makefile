@@ -292,11 +292,17 @@ build/win/gdiplus.exe: userland/win/fixtures/mingw/gdiplus/gdiplus.c userland/wi
 # tools/win-apps.sh. They go only onto the test disk, never into the image.
 build/win/winapps.exe: userland/win/fixtures/mingw/winapps/runner.c
 	mkdir -p build/win
-	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
+	x86_64-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lshell32 -lole32 -luuid
 WIN_APPS := build/win-apps/lua.exe build/win-apps/example.exe build/win-apps/minigzip.exe build/win-apps/bzip2.exe
 $(WIN_APPS) &: tools/win-apps.sh
 	tools/win-apps.sh build/win-apps
 	touch $(WIN_APPS)
+# Chromium's content_shell for Windows, a pinned build of the Chromium
+# project (ADR-0133).
+CHROMIUM := build/chromium/content-shell/content_shell.exe
+$(CHROMIUM): tools/chromium.sh
+	tools/chromium.sh build/chromium
+	touch $(CHROMIUM)
 # Lua's own test files that the runner uses (and two modules they load).
 LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
 
@@ -2849,25 +2855,37 @@ test-containers: test-deps
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
 	done
 
-test-winapps: $(WIN_APPS) $(DISK)
+test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	@for fw in bios uefi; do \
-	  img=build/disk-winapps-$$fw.img; cp $(DISK) $$img; \
+	  img=build/disk-winapps-$$fw.img; tools/mkdisk.sh $$img 768M > /dev/null; \
 	  mmd -i $$img ::/winapps ::/winapps/lua ::/winapps/zlib ::/winapps/bzip2; \
+	  mcopy -s -i $$img build/chromium/content-shell ::/winapps/chromium; \
 	  mcopy -i $$img build/win-apps/lua.exe $(addprefix build/win-apps/src/lua/testes/,$(addsuffix .lua,$(LUA_TESTS) bwcoercion tracegc all)) ::/winapps/lua/; \
 	  mcopy -i $$img build/win-apps/example.exe build/win-apps/minigzip.exe ::/winapps/zlib/; \
 	  mcopy -i $$img build/win-apps/bzip2.exe build/win-apps/src/bzip2/sample[123].ref build/win-apps/src/bzip2/sample[123].bz2 ::/winapps/bzip2/; \
 	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
-	  QEMU_IDLE_TIMEOUT=300 QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=8G QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready until900:is_in_the_Start_menu_as_Chromium app:chromium until900:runs_from_the_Start_menu until300:shows_the_test_page_on_the_desktop wait:3 dump:build/screen-chromium-$$fw.ppm move:-2000,-2000 move:100,180 press release until:got_a_click_on_the_red_square" \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
 	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \
 	    "zlib version 1.3.1" "large_inflate(): OK" "inflate with dictionary: hello, hello!" \
 	    "winapps.exe: zlib's example passed and minigzip compressed and restored a file" \
 	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \
+	    "winapps.exe: Chromium's content_shell ran the test page" \
+	    "winrun: starting /disk/winapps/chromium/content_shell.exe (renderer) as process " \
+	    "winrun: starting /disk/winapps/chromium/content_shell.exe (utility) as process " \
+	    "winapps.exe: content_shell is in the Start menu as Chromium" \
+	    "shell: opening the Windows program 'Chromium' (/disk/winapps/chromium/content_shell.exe)" \
+	    "winapps.exe: content_shell runs from the Start menu" \
+	    "winapps.exe: content_shell shows the test page on the desktop" \
+	    "winapps.exe: content_shell got a click on the red square" \
 	    "winapps.exe: All real-program checks passed" "winrun: winapps.exe exited with code 72" || exit 1; \
 	  if grep -a "winapps.exe: FAILED" build/test/winappstest-$$fw.log; then exit 1; fi; \
+	  python3 tools/check-screen.py build/screen-chromium-$$fw.ppm \
+	    100,180=ff0000 300,180=0000ff 500,180=00c000 700,180=ffffff || exit 1; \
 	done
 
 # Intel network cards (the e1000 driver): the network test over QEMU's

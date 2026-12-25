@@ -135,33 +135,44 @@ Ground rules that carry over:
 
 | Day | Task | Done when | State |
 |-----|------|-----------|-------|
-| 46 | **Chromium's content_shell, part 1**: fetched as a released binary at a pinned version; the browser process starts and prints its version | `content_shell --version` runs in winrun | todo |
-| 47 | **content_shell, part 2**: the GPU and renderer processes start under the sandbox (or with `--no-sandbox` first), a blank page shows | The window shows about:blank | todo |
-| 48 | **content_shell, part 3**: a local test page with text, CSS and a picture draws; input works | The test page's pixels and a click are checked | todo |
+| 46 | **Chromium's content_shell, part 1**: fetched as a released binary at a pinned version; the browser loads a page | content_shell runs a local page's script in winrun (one process) | done |
+| 47 | **content_shell, part 2**: the GPU, network and renderer processes start (with `--no-sandbox` first; the sandbox later) | A renderer and a utility process start and the page's script runs | done |
+| 48 | **content_shell, part 3**: content_shell on the desktop, opened from the Start menu; the test page (CSS and a picture) draws | The window opens from the Start menu and the page's script runs | done |
+| 48b | **content_shell, part 3b**: the page drawn in the window, input | The test page's pixels and a click are checked | done (with `--single-process`; a renderer in its own process still draws blank) |
+| 48c | **content_shell, part 3c**: text (OpenType tables for the bundled faces) | A page with text draws | todo |
 | 49 | **content_shell, part 4**: networking (WinHTTP is not used: Chromium's own stack over Winsock), HTTPS to the test server | A page from the test server loads over HTTPS | todo |
 | 50 | **Performance and memory**: start-up time and memory of content_shell measured and improved (ADR-0087's measurements) | Start-up within a recorded budget | todo |
 
 Later goal of M25 (Valerio, 2026-12-22), after content_shell: **Google Chrome**, downloaded by the user from Google and installed unmodified, runs on FoddiOS. Chrome is not shipped inside FoddiOS (that would need Google's permission), and before any "Get Chrome" shortcut is added the legal reviewer checks Google's terms.
 
-### Week 11 — Electron
+### Real programs first (re-planned 2026-12-24, Valerio)
+
+Valerio made compatibility with real downloaded Windows programs one of
+the project's most important goals, measured by acceptance tests in a
+FoddiOS VM: download the real Google Chrome for Windows and start it,
+then the same for Spotify with music audibly playing; then Microsoft
+Edge and Visual Studio, and in the end every Windows program, as Wine
+aims to. The days after content_shell are re-ordered around those tests
+(the Electron and Claude Desktop days move after them). Progress per
+program is tracked in `docs/WINDOWS-APPS.md`.
 
 | Day | Task | Done when | State |
 |-----|------|-----------|-------|
-| 51 | **Electron's sample app** (released binary at a pinned version): the main process (Node.js) starts | The sample prints from its main process | todo |
-| 52 | **Electron, part 2**: a BrowserWindow shows the sample's page | The window and its text are checked | todo |
-| 53 | **Electron, part 3**: IPC between main and renderer, menus, dialogs, the tray, notifications | Each is checked by the sample | todo |
-| 54 | **Electron, part 4**: auto-update and Squirrel-style installers (installing per user into `AppData`) | A sample installer installs and starts the app | todo |
-| 55 | **Code signing and reputation/signature warnings**: `WinVerifyTrust` for Authenticode signatures, shown in the installer flow | A signed and an unsigned sample are told apart | todo |
+| 51 | **Installers**: Chrome's offline installer unpacks (its 7-Zip/LZMA archive is read by the installer itself), writes the registry, `Program Files`, shortcuts; the FAT server writes hundreds of MB fast (roadmap track) | Chrome's files and Start menu entry exist | todo |
+| 52 | **Chrome, first launch**: the browser, GPU and renderer processes start (sandbox on), the new tab page draws in software | Chrome's window shows its new tab page | todo |
+| 53 | **Chrome, browsing**: a test page over HTTPS, then a real site; typing in the address bar | A page loads and a link is followed | todo |
+| 54 | **Spotify, install and launch**: its web installer fetches the app, the CEF window starts | Spotify's sign-in window appears | todo |
+| 55 | **Spotify, sound**: WASAPI shared-mode output through FoddiOS's audio service, Media Foundation where Spotify asks for it | A test tone from a CEF page plays; then Valerio signs in by hand and music plays | todo |
+| 56 | **Windows Installer (MSI)**: `msiexec` and the MSI database format, enough for Edge's installer | Edge's MSI installs | todo |
+| 57 | **Edge, first launch** | Edge's window shows a page | todo |
+| 58 | **Services**: the service control manager (`CreateService`, `StartService`), for updaters and installers | A test service starts and stops | todo |
+| 59 | **.NET, part 1**: plan of the .NET track (the open-source .NET runtime first, then what .NET Framework 4.8 and WPF need for Visual Studio) | ADR and plan in the repository | todo |
+| 60 | **Wrap-up**: compatibility list, ADRs, the plan after day 60 (Electron, Claude Desktop, Visual Studio) | The list and the next plan are in the repository | todo |
 
-### Week 12 — Claude Desktop
-
-| Day | Task | Done when | State |
-|-----|------|-----------|-------|
-| 56 | **Claude Desktop, part 1**: the user downloads Anthropic's installer on FoddiOS; the installer runs and installs the app unmodified | The app's files are installed and its Start menu entry appears | todo |
-| 57 | **Claude Desktop, part 2**: the app starts and shows its window | The window appears | todo |
-| 58 | **Claude Desktop, part 3**: sign-in in the app's own normal flow through the system browser (`ShellExecute` of its URL, its URL protocol handler) | A test account signs in, by hand, with Valerio | todo |
-| 59 | **Claude Desktop, part 4**: what breaks in daily use, fixed (clipboard, drag and drop, file pickers, notifications) | A short daily-use checklist passes | todo |
-| 60 | **Wrap-up**: compatibility list updated (`docs/WINDOWS-APPS.md`), ADRs and docs, the plan after day 60 | The list and the next plan are in the repository | todo |
+Realism: Chrome starting with its window by about day 52 is possible if
+the remaining pieces are small; Spotify playing music is more likely
+just after. Visual Studio is a track of months, not days: it needs .NET
+Framework and WPF.
 
 ## Log
 
@@ -212,3 +223,7 @@ Each day adds one line: date, day, PR, what changed.
 - 2026-12-23, day 43 (branch `win/d43-jobs`): job objects and I/O completion ports (ADR-0130). Jobs enforce the active process limit, kill on job close, `TerminateJobObject`, and (in the member) a committed memory limit and clipboard restrictions handed over through the set-up gate; they post their events to a completion port. `CreateIoCompletionPort`, `GetQueuedCompletionStatus(Ex)` and `PostQueuedCompletionStatus` are new. `jobs.exe` checks them at each boot.
 - 2026-12-23, day 44 (branch `win/d44-tokens`): tokens, integrity levels, window stations and desktops (ADR-0131). SIDs and their string form, well-known SIDs, the process token of the one Windows user, restricted tokens, integrity levels, impersonation, `CreateProcessAsUserW` and tokens inherited by children; below medium integrity a program writes only under `AppData\LocalLow`. `WinSta0` and its desktops, new desktops, `GetUserObjectInformation`, `lpDesktop`. `sandbox.exe` checks them at each boot.
 - 2026-12-23, day 45 (branch `win/d45-pipes`): named pipes between processes, overlapped I/O and completion ports (ADR-0132). `CreateNamedPipe`, `ConnectNamedPipe`, `DisconnectNamedPipe`, `WaitNamedPipe`, `GetNamedPipeInfo`, clients through `CreateFile`; instances found through `winobj`, two rings each; pending reads, writes and connects finished from the waits, with `GetOverlappedResult(Ex)`, `CancelIo(Ex)`, `SetFileCompletionNotificationModes` and packets posted to the associated port. New fixture `npipe.exe`. Next: day 46 (content_shell, part 1).
+- 2026-12-24, day 46 (branch `win/d46-content-shell`): Chromium's content_shell, fetched from the Chromium project's snapshots at r1781464 and checked by SHA-256, loads a local page in winrun: its script logs a line and closes the window, and content_shell ends with code 0 (ADR-0133). About 400 functions across KERNEL32, ADVAPI32 (security descriptors, SDDL), USER32, GDI32 (regions), DirectWrite (factories 1 to 3, font sets, fallback, glyph run analysis) and small DLLs; sparse reservations; a FAT chain cache; children that stay reachable for handles, views and tokens; named pipe ends passed to children; handle access kept. Runs with `--single-process`: the multi-process mode is next.
+- 2026-12-24, day 47 (branch `win/d47-multiprocess`): content_shell runs in its multi-process mode (`--no-sandbox`): the network and storage services and the renderer start and stay connected to the browser (the GPU process falls back to software drawing), and the page's script runs (ADR-0133, "Day 47"). The missing piece was duplicating handles a child made itself out of it (Mojo's shared memory): the child now describes its own handles to the parent (`OP_EXPORT`). Events and other kinds still cannot cross processes.
+- 2026-12-24, day 48 (branch `win/d48-page-pixels`): content_shell opens on the FoddiOS desktop from a Start menu shortcut, as an installed program, and the test page's script runs; its window stays blank because the GPU process draws into the browser's window, which needs drawing into another process's window (day 48b). On the way: 512 open files in the file servers, appending from several processes, pipes across a wait, `VirtualAlloc` refusing to reserve inside a reservation, children loading the browser's image from its memory (5 s to 20 ms), DIB sections over a section, `WM_NCCALCSIZE`, shortcut arguments (ADR-0133, "Day 48").
+- 2026-12-25, day 48b (branch `win/d48b-window-pixels`): content_shell draws the test page in its window on the FoddiOS desktop when it runs in one process (`--single-process`); the test checks the three squares' pixels on a screenshot and clicks the red one, and the page logs the click (ADR-0133, "Day 48b"). The day-48 explanation was wrong: the browser copies its composited frame into its own window; with the renderer in another process its tiles reach the browser but its surface is left out of the composition (BACKLOG).

@@ -282,3 +282,20 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - Gate before speech weights are in the Models catalog (legal review 2026-12-24): the voice switch in Settings (off until the user turns it on) or a one-time notice the first time Ctrl+Shift+Space is pressed, in `locale/en.txt` and `locale/it.txt`: what is said after the assistant starts listening is turned into text on this computer and sent to the AI service like typed text, other voices in the room may be included, the sound never leaves the computer. The panel's `listen()` does nothing until it is accepted.
 - Show the transcript for about 1.5 s before it is sent, cancellable with Escape, or record in ADR-0109 that it is sent at once.
 - Question for a lawyer before release with real weights: is ADR-0109's bystander notice, with the household exemption (GDPR art. 2(2)(c)), enough for visitors' voices captured and sent as text to a US provider?
+
+## Chromium content_shell (day 46, ADR-0133)
+- The GPU process cannot make a GL context (no ANGLE or SwiftShader in the snapshot) and is started once more before the browser draws in software.
+- A named pipe end duplicated out of a child has no name in the parent (`GetNamedPipeInfo` and friends see an empty one).
+- Chromium's sandbox: writing into a child's memory and the interceptions it sets are not done; the test runs with `--no-sandbox`.
+- Children of the same program get the parent's copy of the image file (day 48), but each still relocates its own 250 MB copy: pages of one image are not shared between processes, so `make test-winapps` needs 8 GiB.
+- content_shell with the renderer in a process of its own draws a blank page area (day 48b): the renderer's tiles reach the browser through shared memory with the right pixels, but viz leaves the renderer's whole surface out of the composition (no layer borders either with `--show-composited-layer-borders`). The desktop test runs with `--single-process` until this is found. Window handles are per process and may still collide between processes.
+- Now and then the browser refuses a Mojo message from the GPU process (`VALIDATION_ERROR_ILLEGAL_MEMORY_RANGE`, once `VALIDATION_ERROR_MESSAGE_HEADER_UNKNOWN_METHOD`) and draws nothing; the pipes' message framing is intact. The winapps test avoids it with `--in-process-gpu`.
+- A process that is ended (`TerminateProcess`) leaves its pipe ends counted, so its children never see the pipe break and keep running (content_shell's children after the browser is killed).
+- The GPU process asks for shared images in memory (`ZeroCopyRasterBufferProviderSoftware`) that it cannot make, and has crashed on it once.
+- Log and leveldb files fail to rename on FAT ("Could not rename file").
+- Font files cannot become faces yet (no outline rasterizer); everything draws with the bundled family.
+- Function tables added at run time (RtlAddFunctionTable, growable tables) are recorded but not used by the unwinder.
+- Events, mutexes and other kinds of handles neither pass to children by inheritance nor duplicate into or out of them.
+
+## Later Windows programs (legal review of day 46)
+- LAWYER: before days 50-57, check the EULAs of Google Chrome, Spotify and Microsoft Edge for automated download and testing (limits on automated use, Spotify's terms against circumvention, Widevine).

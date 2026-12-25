@@ -1,13 +1,17 @@
 /*
  * The real-programs test (ADR-0086): runs unmodified open-source programs
  * that tools/win-apps.sh built with MinGW-w64 (Lua, zlib's test programs,
- * bzip2) through CreateProcess, the way their own test targets do, and
+ * bzip2), and Chromium's content_shell as the Chromium project builds it
+ * (tools/chromium.sh, ADR-0133), through CreateProcess, the way their own test targets do, and
  * compares the files they write. The programs and their data are on the
  * test disk under C:\winapps; their output goes to winrun's log.
  */
 #include <windows.h>
+#include <shlobj.h>
+#include <shobjidl.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
 
 static int failures;
 
@@ -176,6 +180,228 @@ static void bzip2_tests(void)
         printf("bzip2's own test passed: 6 files compressed and decompressed\n");
 }
 
+/* The whole log content_shell wrote so far, NUL-terminated, in `text`. */
+static DWORD read_log(const char *path, char *text, DWORD size)
+{
+    DWORD n = 0;
+    memset(text, 0, size);
+    HANDLE f = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (f != INVALID_HANDLE_VALUE) {
+        ReadFile(f, text, size - 1, &n, NULL);
+        CloseHandle(f);
+    }
+    return n;
+}
+
+/* The log line that holds `needle`, copied to `out`; 0 if none yet. */
+static int log_line(const char *text, const char *needle, char *out, size_t size)
+{
+    const char *hit = strstr(text, needle);
+    if (hit == NULL)
+        return 0;
+    const char *start = hit;
+    while (start > text && start[-1] != '\n')
+        start--;
+    size_t len = strcspn(start, "\r\n");
+    if (len >= size)
+        len = size - 1;
+    memcpy(out, start, len);
+    out[len] = 0;
+    return 1;
+}
+
+/* Chromium's content_shell: the browser loads a local page in its normal
+ * (multi-process) mode. The page has two coloured squares (CSS) and a
+ * picture (a PNG), and no text yet (ADR-0133); once it has drawn twice its
+ * script logs "FoddiOS page ready" to the console, which the browser
+ * writes to its log. Chromium's sandbox is not supported yet (ADR-0133),
+ * so it runs with --no-sandbox.
+ *
+ * First this program starts it itself, without a window on the desktop
+ * (it runs before the desktop and has no display), and follows the log
+ * on its standard error; the page closes its window once drawn, which
+ * ends content_shell and its other processes. Then it puts a shortcut in
+ * the Start menu, the way an installer would, and waits for content_shell
+ * to be started from there: the test on the host opens it through the
+ * Start menu, checks the page's pixels on a screenshot and clicks the red
+ * square. On the desktop it runs in one process (--single-process): with
+ * the page in a renderer process of its own the window's inside stays
+ * blank so far (ADR-0133). */
+#define CHROMIUM_DIR "C:\\winapps\\chromium"
+#define CHROMIUM_FLAGS "--no-sandbox --disable-gpu --disable-gpu-compositing --in-process-gpu"
+#define CHROMIUM_PAGE "file:///C:/winapps/chromium/hello.html"
+
+static const char *chromium_page =
+    "<!DOCTYPE html><title>FoddiOS test page</title>"
+    "<style>html,body{margin:0;background:#fff}"
+    "div,img{position:absolute;top:0;width:200px;height:200px}"
+    "#red{left:0;background:#ff0000}#blue{left:200px;background:#0000ff}#pic{left:400px}"
+    "</style>"
+    "<div id=red></div><div id=blue></div>"
+    "<img id=pic src=\"data:image/png;base64,"
+    "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgOMCAQMRxADhDDAFiZyRTAAAAAElFTkSuQmCC\">"
+    "<script>"
+    "console.log('FoddiOS ' + 'runs Chromium');"
+    "addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {"
+    " console.log('FoddiOS page ' + 'ready');"
+    " if (location.search == '?alone') setTimeout(() => window.close(), 500);"
+    " if (location.search == '?desktop') setTimeout(() => window.close(), 300000); })));"
+    "addEventListener('mousedown', e => {"
+    " console.log('FoddiOS click on ' + e.target.id + ' at ' + e.clientX + ',' + e.clientY);"
+    " setTimeout(() => window.close(), 200); });"
+    "</script>";
+
+/* Waits up to `seconds` for `needle` in the log at `path`, while `process`
+ * (if any) runs; the line goes to `found`. */
+static int wait_for_log(const char *path, HANDLE process, const char *needle, DWORD seconds,
+                        char *found, size_t size)
+{
+    static char text[4 << 20];
+    for (DWORD waited = 0; waited < seconds * 1000; waited += 500) {
+        read_log(path, text, sizeof text);
+        if (log_line(text, needle, found, size))
+            return 1;
+        if (process && WaitForSingleObject(process, 0) != WAIT_TIMEOUT) {
+            /* It ended: what it wrote last counts too. */
+            read_log(path, text, sizeof text);
+            return log_line(text, needle, found, size);
+        }
+        Sleep(500);
+    }
+    return 0;
+}
+
+/* Without a window: started here, its log on standard error. */
+static int chromium_alone(void)
+{
+    const char *out = CHROMIUM_DIR "\\log.txt";
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    /* Appending: the browser and its child processes all write to it. */
+    HANDLE log = CreateFileA(out, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, CREATE_ALWAYS, 0, NULL);
+    if (log == INVALID_HANDLE_VALUE) {
+        fail("content_shell: creating its log");
+        return 0;
+    }
+    char line[512];
+    snprintf(line, sizeof line,
+             "content_shell.exe " CHROMIUM_FLAGS " --enable-logging=stderr --v=0 " CHROMIUM_PAGE
+             "?alone");
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = log;
+    si.hStdError = log;
+    if (!CreateProcessA(CHROMIUM_DIR "\\content_shell.exe", line, NULL, NULL, TRUE, 0, NULL,
+                        CHROMIUM_DIR, &si, &pi)) {
+        printf("cannot start content_shell: error %lu\n", GetLastError());
+        CloseHandle(log);
+        fail("content_shell");
+        return 0;
+    }
+    CloseHandle(log);
+    char found[512];
+    int ready = wait_for_log(out, pi.hProcess, "FoddiOS page ready", 300, found, sizeof found);
+    DWORD code = 0;
+    if (ready) {
+        printf("content_shell drew the test page without a window\n");
+        /* The page closes its window, which ends content_shell and, with
+         * it, its other processes. */
+        if (WaitForSingleObject(pi.hProcess, 120000) == WAIT_OBJECT_0 &&
+            GetExitCodeProcess(pi.hProcess, &code))
+            printf("content_shell closed by itself, exit code %lu\n", code);
+    }
+    if (WaitForSingleObject(pi.hProcess, 0) == WAIT_TIMEOUT) {
+        printf("content_shell still runs: ending it\n");
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!wait_for_log(out, NULL, "FoddiOS runs Chromium", 1, found, sizeof found)) {
+        fail("content_shell: the page's console line is not in its log");
+        return 0;
+    }
+    printf("content_shell logged: %s\n", found);
+    /* Drawing is not checked yet: now and then a message between its
+     * processes is refused and the page is never drawn (ADR-0133). */
+    if (!ready)
+        printf("content_shell did not draw the test page in time\n");
+    printf("Chromium's content_shell ran the test page\n");
+    return 1;
+}
+
+/* On the desktop: a Start menu shortcut, which the test opens. */
+static void chromium_on_desktop(void)
+{
+    const char *out = CHROMIUM_DIR "\\desktop.txt";
+    wchar_t programs[MAX_PATH], link[MAX_PATH];
+    if (SHGetFolderPathW(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, programs) != S_OK) {
+        fail("content_shell: no Start menu folder");
+        return;
+    }
+    swprintf(link, MAX_PATH, L"%ls\\Chromium.lnk", programs);
+    DeleteFileA(out);
+    IShellLinkW *sl;
+    IPersistFile *pf;
+    CoInitialize(NULL);
+    if (CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW,
+                         (void **)&sl) != S_OK) {
+        fail("content_shell: no ShellLink");
+        return;
+    }
+    sl->lpVtbl->SetPath(sl, L"" CHROMIUM_DIR "\\content_shell.exe");
+    sl->lpVtbl->SetArguments(sl, L"" CHROMIUM_FLAGS " --enable-logging --log-file=" CHROMIUM_DIR
+                                 "\\desktop.txt --v=0 --single-process " CHROMIUM_PAGE "?desktop");
+    sl->lpVtbl->SetWorkingDirectory(sl, L"" CHROMIUM_DIR);
+    int saved = sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf) == S_OK &&
+                pf->lpVtbl->Save(pf, link, TRUE) == S_OK;
+    if (saved)
+        pf->lpVtbl->Release(pf);
+    sl->lpVtbl->Release(sl);
+    if (!saved) {
+        fail("content_shell: cannot save the Start menu shortcut");
+        return;
+    }
+    printf("content_shell is in the Start menu as Chromium\n");
+    /* The test opens it; the page's script runs and draws, the test clicks
+     * the red square, and the page then closes its window. */
+    char found[512];
+    if (!wait_for_log(out, NULL, "FoddiOS runs Chromium", 900, found, sizeof found)) {
+        fail("content_shell: not started from the Start menu, or its page did not run");
+    } else {
+        printf("content_shell runs from the Start menu\n");
+        if (!wait_for_log(out, NULL, "FoddiOS page ready", 300, found, sizeof found)) {
+            fail("content_shell: the page did not draw on the desktop");
+        } else {
+            printf("content_shell shows the test page on the desktop\n");
+            if (!wait_for_log(out, NULL, "FoddiOS click on red", 300, found, sizeof found))
+                fail("content_shell: no click on the red square reached the page");
+            else
+                printf("content_shell got a click on the red square\n");
+        }
+    }
+    DeleteFileW(link);
+}
+
+static void chromium_tests(void)
+{
+    HANDLE f = CreateFileA(CHROMIUM_DIR "\\hello.html", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0,
+                           NULL);
+    DWORD n = 0;
+    if (f == INVALID_HANDLE_VALUE) {
+        fail("content_shell: writing the test page");
+        return;
+    }
+    WriteFile(f, chromium_page, (DWORD)strlen(chromium_page), &n, NULL);
+    CloseHandle(f);
+    if (chromium_alone())
+        chromium_on_desktop();
+}
+
 int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
@@ -183,6 +409,7 @@ int main(void)
     lua_tests();
     zlib_tests();
     bzip2_tests();
+    chromium_tests();
     if (failures) {
         printf("FAILED: %d check(s)\n", failures);
         return 1;

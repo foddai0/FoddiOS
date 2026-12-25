@@ -200,6 +200,10 @@ pub fn set(h: u64, bar: u32, mask: u32, v: Values, redraw: bool) -> i32 {
 /// window, its pixels below the title bar): vertical, horizontal.
 pub fn rects(h: u64) -> (Option<Rect>, Option<Rect>) {
     let Some(w) = user::window(h) else { return (None, None) };
+    // A window that drew its own frame (`WM_NCCALCSIZE`) has no bars.
+    if w.frame.is_some() {
+        return (None, None);
+    }
     let (bl, bt, br, bb) = if w.parent == 0 { (0, w.menu_height(), 0, 0) } else { w.border() };
     let (ww, wh) = if w.parent == 0 { w.buffer_size() } else { (w.rect.w, w.rect.h) };
     let v = w.style & WS_VSCROLL != 0;

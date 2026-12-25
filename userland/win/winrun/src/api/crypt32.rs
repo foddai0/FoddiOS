@@ -42,7 +42,8 @@ exports! {
     CertGetNameStringA, CertGetNameStringW, CertOpenStore, CertOpenSystemStoreA,
     CertOpenSystemStoreW, CertVerifyCertificateChainPolicy, CryptBinaryToStringA,
     CryptBinaryToStringW, CryptProtectData, CryptProtectMemory, CryptStringToBinaryA,
-    CryptStringToBinaryW, CryptUnprotectData, CryptUnprotectMemory,
+    CryptStringToBinaryW, CryptUnprotectData, CryptUnprotectMemory, CertAddStoreToCollection,
+    CertControlStore, CertFindCertificateInStore, CertGetEnhancedKeyUsage,
 }
 
 type BOOL = i32;
@@ -1393,4 +1394,47 @@ extern "win64" fn CryptProtectMemory(data: *mut u8, len: u32, _flags: u32) -> BO
 
 extern "win64" fn CryptUnprotectMemory(data: *mut u8, len: u32, _flags: u32) -> BOOL {
     protect_memory(data, len, false)
+}
+
+// ---- Collections, store control, searching ------------------------------------
+
+const ERROR_NOT_SUPPORTED_CRYPT: u32 = 50;
+
+/// Collection stores are not provided: a program then opens the stores
+/// one by one.
+extern "win64" fn CertAddStoreToCollection(
+    _collection: u64,
+    _sibling: u64,
+    _flags: u32,
+    _priority: u32,
+) -> BOOL {
+    super::kernel32::fail(ERROR_NOT_SUPPORTED_CRYPT, 0)
+}
+
+/// Store change notifications and resynchronising are not provided.
+extern "win64" fn CertControlStore(_store: u64, _flags: u32, _control: u32, _param: u64) -> BOOL {
+    super::kernel32::fail(ERROR_NOT_SUPPORTED_CRYPT, 0)
+}
+
+/// Searching by criteria is not provided yet: nothing is found (programs
+/// enumerate the store with CertEnumCertificatesInStore instead).
+extern "win64" fn CertFindCertificateInStore(
+    _store: u64,
+    _encoding: u32,
+    _flags: u32,
+    _find_type: u32,
+    _para: u64,
+    _previous: u64,
+) -> u64 {
+    super::kernel32::fail(CRYPT_E_NOT_FOUND, 0)
+}
+
+/// No certificate carries enhanced key usage properties here.
+extern "win64" fn CertGetEnhancedKeyUsage(
+    _cert: u64,
+    _flags: u32,
+    _usage: u64,
+    _size: *mut u32,
+) -> BOOL {
+    super::kernel32::fail(CRYPT_E_NOT_FOUND, 0)
 }

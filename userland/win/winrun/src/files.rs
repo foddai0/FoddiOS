@@ -303,8 +303,23 @@ pub fn take(handle: u64) -> Option<Object> {
     let o = process::get().handles.get_mut(i)?.take();
     if o.is_some() {
         process::get().inheritable.retain(|&h| h != handle);
+        process::get().access.retain(|&(h, _)| h != handle);
     }
     o
+}
+
+/// Records the access mask a handle was given (`DuplicateHandle`).
+pub fn set_access(handle: u64, mask: u32) {
+    let list = &mut process::get().access;
+    list.retain(|&(h, _)| h != handle);
+    if get(handle).is_some() {
+        list.push((handle, mask));
+    }
+}
+
+/// The access mask recorded for a handle, if one was.
+pub fn access(handle: u64) -> Option<u32> {
+    process::get().access.iter().find(|&&(h, _)| h == handle).map(|&(_, m)| m)
 }
 
 /// Marks a handle as inherited by child processes, or not.
@@ -351,6 +366,7 @@ pub fn close(handle: u64) -> bool {
     let taken = slot.take();
     if taken.is_some() {
         process::get().inheritable.retain(|&h| h != handle);
+        process::get().access.retain(|&(h, _)| h != handle);
     }
     match taken {
         Some(Object::File(f)) => {
@@ -503,7 +519,11 @@ impl OpenFile {
         }
         let m = mount(self.mount)?;
         if self.append {
+            // Another process may have grown the file since: the server
+            // writes at the end it knows.
+            m.append(&mut self.info, data).map_err(win_error)?;
             self.pos = self.info.size;
+            return Ok(data.len());
         }
         // Writing past the end fills the gap with zeros first.
         while self.info.size < self.pos {

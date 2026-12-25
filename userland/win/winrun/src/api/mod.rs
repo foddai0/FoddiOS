@@ -4,6 +4,7 @@
 
 use foddi_pe::ImportName;
 
+pub mod advacl;
 pub mod advapi32;
 pub mod advsec;
 pub mod bcrypt;
@@ -25,9 +26,11 @@ pub mod d3d11draw;
 pub mod d3d11res;
 pub mod d3d11state;
 pub mod d3d11tex;
+pub mod dwglyphs;
 pub mod dwlayout;
 pub mod dwm;
 pub mod dwrite;
+pub mod dwrite3;
 pub mod dxbc;
 pub mod dxgi;
 pub mod envapi;
@@ -38,12 +41,14 @@ pub mod filemap;
 pub mod folders;
 pub mod fonts;
 pub mod gdi32;
+pub mod gdiextra;
 pub mod gdiplus;
 pub mod iconapi;
 pub mod imm32;
 pub mod inet;
 pub mod iphlpapi;
 pub mod jobapi;
+pub mod k32extra;
 pub mod kernel32;
 pub mod keyboard;
 pub mod mmdevapi;
@@ -60,6 +65,7 @@ pub mod seh;
 pub mod shell32;
 pub mod shellapi;
 pub mod shelllink;
+pub mod smalldlls;
 pub mod synch;
 pub mod sysinfo;
 pub mod thunk32;
@@ -67,8 +73,10 @@ pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;
 pub mod user32;
+pub mod user32extra;
 pub mod usp10;
 pub mod version;
+pub mod waits;
 pub mod winhttp;
 pub mod wininet;
 pub mod winmm;
@@ -113,22 +121,29 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "gdi32.dll", lookup: gdi32_lookup },
     Dll { name: "comctl32.dll", lookup: comctl32::lookup },
     Dll { name: "comdlg32.dll", lookup: comdlg32_lookup },
-    Dll { name: "shell32.dll", lookup: shell32_lookup },
-    Dll { name: "ole32.dll", lookup: ole32_lookup },
+    Dll { name: "shell32.dll", lookup: smalldlls::shell32 },
+    Dll { name: "ole32.dll", lookup: smalldlls::ole32 },
     Dll { name: "combase.dll", lookup: ole32_lookup },
-    Dll { name: "oleaut32.dll", lookup: oleaut32::lookup },
-    Dll { name: "userenv.dll", lookup: folders::userenv::lookup },
+    Dll { name: "oleaut32.dll", lookup: smalldlls::oleaut32 },
+    Dll { name: "userenv.dll", lookup: smalldlls::userenv },
     Dll { name: "version.dll", lookup: version::dll::lookup },
-    Dll { name: "dwmapi.dll", lookup: dwm::dwmapi::lookup },
-    Dll { name: "uxtheme.dll", lookup: dwm::uxtheme::lookup },
+    Dll { name: "dwmapi.dll", lookup: smalldlls::dwmapi },
+    Dll { name: "uxtheme.dll", lookup: smalldlls::uxtheme },
     Dll { name: "shcore.dll", lookup: winposapi::shcore::lookup },
     Dll { name: "ws2_32.dll", lookup: winsock::lookup },
     Dll { name: "wsock32.dll", lookup: winsock::lookup },
-    Dll { name: "iphlpapi.dll", lookup: iphlpapi::lookup },
-    Dll { name: "winhttp.dll", lookup: winhttp::lookup },
+    Dll { name: "iphlpapi.dll", lookup: smalldlls::iphlpapi },
+    Dll { name: "winhttp.dll", lookup: smalldlls::winhttp },
     Dll { name: "wininet.dll", lookup: wininet::lookup },
-    Dll { name: "urlmon.dll", lookup: urlmon::lookup },
+    Dll { name: "urlmon.dll", lookup: smalldlls::urlmon },
+    Dll { name: "shlwapi.dll", lookup: smalldlls::shlwapi::lookup },
+    Dll { name: "wtsapi32.dll", lookup: smalldlls::wtsapi32::lookup },
+    Dll { name: "oleacc.dll", lookup: smalldlls::oleacc::lookup },
+    Dll { name: "dbghelp.dll", lookup: smalldlls::dbghelp::lookup },
+    Dll { name: "uiautomationcore.dll", lookup: smalldlls::uiautomation::lookup },
+    Dll { name: "propsys.dll", lookup: smalldlls::propsys::lookup },
     Dll { name: "bcrypt.dll", lookup: bcrypt::lookup },
+    Dll { name: "bcryptprimitives.dll", lookup: bcrypt::primitives::lookup },
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
     Dll { name: "winmm.dll", lookup: winmm::lookup },
@@ -154,7 +169,7 @@ fn ole32_lookup(name: &[u8]) -> Option<usize> {
 
 /// GDI32.dll: drawing, and fonts in their own module.
 fn gdi32_lookup(name: &[u8]) -> Option<usize> {
-    gdi32::lookup(name).or_else(|| fonts::lookup(name))
+    gdi32::lookup(name).or_else(|| fonts::lookup(name)).or_else(|| gdiextra::lookup(name))
 }
 
 /// COMDLG32.dll: file dialogs, then the colour, font and print dialogs.
@@ -169,6 +184,7 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| iconapi::lookup(name))
         .or_else(|| keyboard::lookup(name))
         .or_else(|| winsta::lookup(name))
+        .or_else(|| user32extra::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.
@@ -183,6 +199,7 @@ fn shell32_lookup(name: &[u8]) -> Option<usize> {
 fn advapi32_lookup(name: &[u8]) -> Option<usize> {
     advapi32::lookup(name)
         .or_else(|| advsec::lookup(name))
+        .or_else(|| advacl::lookup(name))
         .or_else(|| procapi::lookup(name).filter(|_| name == b"CreateProcessAsUserW"))
         .or_else(|| bcrypt::advapi::lookup(name))
         .or(match name {
@@ -203,11 +220,14 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| procapi::lookup(name))
         .or_else(|| jobapi::lookup(name))
         .or_else(|| npipeapi::lookup(name))
+        .or_else(|| k32extra::lookup(name))
+        .or_else(|| waits::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
         .or_else(|| advapi32::lookup(name))
         // KernelBase has the token functions too (api-ms-win-security-base).
         .or_else(|| advsec::lookup(name))
+        .or_else(|| advacl::lookup(name))
         .or_else(|| seh::lookup(name))
         .or_else(|| version::lookup(name))
         // KernelBase has the version resource functions too
@@ -223,6 +243,10 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
 fn ntdll_lookup(name: &[u8]) -> Option<usize> {
     seh::lookup(name).or_else(|| ntdll::lookup(name)).or_else(|| match name {
         b"VerSetConditionMask" => version::lookup(name),
+        // Also exported by KERNEL32.
+        b"RtlAddFunctionTable" | b"RtlDeleteFunctionTable" | b"RtlCaptureStackBackTrace" => {
+            k32extra::lookup(name)
+        }
         _ => None,
     })
 }
@@ -376,7 +400,8 @@ const MODULE_BASE: u64 = 0x7900_0000_0000;
 
 /// Finds a built-in DLL by the name a program uses for it: any case, with
 /// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32,
-/// "api-ms-win-crt-*" to ucrtbase, "api-ms-win-shcore-*" to shcore,
+/// "api-ms-win-crt-*" to ucrtbase, "api-ms-win-mm-*" to winmm,
+/// "api-ms-win-shcore-*" to shcore,
 /// the ntuser sets to user32 and "vcruntime140_1" to vcruntime140.
 pub fn find(name: &[u8]) -> Option<usize> {
     let mut lower = [0u8; 64];
@@ -387,12 +412,31 @@ pub fn find(name: &[u8]) -> Option<usize> {
         *d = s.to_ascii_lowercase();
     }
     let mut lower = &lower[..name.len()];
-    if lower.starts_with(b"api-ms-win-core-") {
+    // A DLL named with the system folder is the built-in one.
+    for dir in
+        [&b"c:\\windows\\system32\\"[..], b"c:\\windows\\syswow64\\", b"\\systemroot\\system32\\"]
+    {
+        if let Some(rest) = lower.strip_prefix(dir) {
+            lower = rest;
+        }
+    }
+    // api-ms-win-downlevel-NAME-l1-1-0.dll: the old name of NAME.dll's API set.
+    let mut downlevel = [0u8; 64];
+    if let Some(rest) = lower.strip_prefix(b"api-ms-win-downlevel-")
+        && let Some(end) = rest.windows(2).position(|w| w == b"-l")
+    {
+        downlevel[..end].copy_from_slice(&rest[..end]);
+        downlevel[end..end + 4].copy_from_slice(b".dll");
+        lower = &downlevel[..end + 4];
+    }
+    if lower.starts_with(b"api-ms-win-core-") || lower.starts_with(b"api-ms-win-power-") {
         lower = b"kernel32.dll";
     } else if lower.starts_with(b"api-ms-win-crt-") {
         lower = b"ucrtbase.dll";
     } else if lower.starts_with(b"vcruntime140") {
         lower = b"vcruntime140.dll";
+    } else if lower.starts_with(b"api-ms-win-mm-") {
+        lower = b"winmm.dll";
     } else if lower.starts_with(b"api-ms-win-shcore-") {
         lower = b"shcore.dll";
     } else if lower.starts_with(b"ext-ms-win-ntuser-") || lower.starts_with(b"api-ms-win-ntuser-") {
@@ -419,10 +463,18 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
     let index = find(dll)?;
     match name {
         ImportName::Name { name, .. } => export(index, name),
-        // Built-in DLLs export by name, and COMCTL32 also by the
-        // ordinals programs import some of its functions with.
+        // Built-in DLLs export by name, and COMCTL32, WS2_32 and OLEAUT32 also by
+        // the ordinals programs import some of their functions with.
         ImportName::Ordinal(n) if DLLS[index].name == "comctl32.dll" => {
             export(index, comctl32::by_ordinal(n)?)
+        }
+        // WS2_32 keeps the ordinals of the Windows Sockets 1.1
+        // specification, and programs import by them.
+        ImportName::Ordinal(n) if DLLS[index].name == "ws2_32.dll" => {
+            export(index, winsock::by_ordinal(n)?)
+        }
+        ImportName::Ordinal(n) if DLLS[index].name == "oleaut32.dll" => {
+            export(index, oleaut32::by_ordinal(n)?)
         }
         ImportName::Ordinal(_) => None,
     }

@@ -114,6 +114,21 @@ pub fn adopt(mem: Handle, size: u64, access: Access, executable: bool) -> Arc<Ma
     register(Mapping { mem, size, access, file: None, name: None, executable, shared: None })
 }
 
+/// Another object for the memory of `m` that only maps for reading: a
+/// read-only duplicate of a section handle.
+pub fn read_only_copy(m: &Mapping) -> Result<Arc<Mapping>, u32> {
+    let mem = ipc::cap_dup(m.mem, u32::MAX).map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)?;
+    Ok(register(Mapping {
+        mem,
+        size: m.size,
+        access: Access::Read,
+        file: m.file.clone(),
+        name: None,
+        executable: m.executable,
+        shared: None,
+    }))
+}
+
 fn register(m: Mapping) -> Arc<Mapping> {
     let m = Arc::new(m);
     let s = state();
@@ -259,7 +274,7 @@ fn store(m: &Mapping, from: u64, to: u64) -> Result<(), u32> {
 }
 
 /// Address space for a view (whole granules).
-fn take_space(size: u64) -> Option<u64> {
+pub(crate) fn take_space(size: u64) -> Option<u64> {
     let size = size.checked_add(GRANULE - 1)? & !(GRANULE - 1);
     let s = state();
     if let Some(i) = s.free.iter().position(|&(_, n)| n >= size) {
@@ -279,7 +294,7 @@ fn take_space(size: u64) -> Option<u64> {
     Some(base)
 }
 
-fn give_back(base: u64, size: u64) {
+pub(crate) fn give_back(base: u64, size: u64) {
     let size = (size + GRANULE - 1) & !(GRANULE - 1);
     state().free.push((base, size));
 }

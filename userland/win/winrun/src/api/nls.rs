@@ -429,7 +429,7 @@ extern "win64" fn IsValidLocaleName(name: u64) -> BOOL {
 }
 
 /// A double-NUL list with the one language of the interface.
-extern "win64" fn GetUserPreferredUILanguages(
+pub(super) extern "win64" fn GetUserPreferredUILanguages(
     flags: u32,
     count: *mut u32,
     out: u64,

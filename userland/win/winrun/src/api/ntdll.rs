@@ -30,11 +30,12 @@ const STATUS_BUFFER_OVERFLOW: NTSTATUS = 0x8000_0005;
 const STATUS_PORT_NOT_SET: NTSTATUS = 0xC000_0353;
 
 exports! {
+    RtlAddGrowableFunctionTable, RtlDeleteGrowableFunctionTable, RtlGrowFunctionTable,
     NtClose, NtCreateSection, NtDuplicateObject, NtMapViewOfSection, NtOpenProcessToken,
     NtOpenProcessTokenEx, NtOpenThreadToken, NtOpenThreadTokenEx, NtQueryInformationProcess,
     NtQueryInformationToken, NtSetInformationToken, ZwOpenProcessToken, ZwOpenProcessTokenEx,
     ZwOpenThreadToken, ZwOpenThreadTokenEx, ZwQueryInformationToken, ZwSetInformationToken,
-    NtQueryInformationThread, NtQueryObject, NtQuerySystemInformation, NtUnmapViewOfSection,
+    NtQueryInformationThread, NtQueryObject, NtQueryVolumeInformationFile, NtWriteFile, NtQuerySection, NtQuerySystemInformation, NtUnmapViewOfSection,
     RtlAllocateHeap, RtlAnsiStringToUnicodeString, RtlCompareMemory, RtlCompareUnicodeString,
     RtlCopyMemory, RtlCopyUnicodeString, RtlCreateHeap, RtlDestroyHeap, RtlEqualUnicodeString,
     RtlFillMemory, RtlFreeAnsiString, RtlFreeHeap, RtlFreeUnicodeString, RtlGetCurrentPeb,
@@ -958,12 +959,67 @@ extern "win64" fn ZwQuerySystemInformation(
     NtQuerySystemInformation(class, out, len, ret)
 }
 
+// ---- Function tables of generated code --------------------------------------------
+
+/// `RtlAddGrowableFunctionTable(table, functions, count, max, rangeBase,
+/// rangeEnd)`: accepted like `RtlAddFunctionTable`. winrun's unwinder
+/// walks the images' own tables only, so frames of generated code (V8's)
+/// end a walk; exceptions do not pass through them in the programs seen.
+extern "win64" fn RtlAddGrowableFunctionTable(
+    table: *mut u64,
+    functions: u64,
+    _count: u32,
+    _max: u32,
+    _base: u64,
+    _end: u64,
+) -> NTSTATUS {
+    if table.is_null() || functions == 0 {
+        return 0xC000_000D; // STATUS_INVALID_PARAMETER
+    }
+    // SAFETY: the program passed room for the table's handle.
+    unsafe { table.write_unaligned(functions) };
+    STATUS_SUCCESS
+}
+
+extern "win64" fn RtlGrowFunctionTable(_table: u64, _count: u32) {}
+
+extern "win64" fn RtlDeleteGrowableFunctionTable(_table: u64) {}
+
 // ---- Objects -----------------------------------------------------------------------
 
 const OBJECT_BASIC_INFORMATION: u32 = 0;
 const OBJECT_NAME_INFORMATION: u32 = 1;
 const OBJECT_TYPE_INFORMATION: u32 = 2;
 const OBJECT_HANDLE_FLAG_INFORMATION: u32 = 4;
+
+/// The access a handle grants: the mask it was duplicated with, else what
+/// Windows grants by default for its kind of object. Files and pipes are
+/// opened for reading and writing (FILE_GENERIC_READ | FILE_GENERIC_WRITE,
+/// without WRITE_DAC); a section by `CreateFileMapping` has all access, a
+/// read-only one read and query access.
+pub(crate) fn granted_access(handle: u64, type_name: &str) -> u32 {
+    if let Some(m) = files::access(handle) {
+        return m;
+    }
+    match (type_name, files::get(handle)) {
+        ("Section", Some(Object::Mapping(m))) if m.access == crate::mapping::Access::Read => {
+            0x0002_0005
+        }
+        ("Section", _) => 0x000F_001F,
+        ("File", _) => 0x0012_019F,
+        _ => 0x001F_0FFF,
+    }
+}
+
+/// The access a handle grants (see `granted_access`).
+pub(super) fn default_access(handle: u64) -> u32 {
+    type_name(handle).map_or(0, |name| granted_access(handle, name))
+}
+
+/// The NT type name of the object behind a handle.
+pub(crate) fn kind_name(handle: u64) -> Option<&'static str> {
+    type_name(handle)
+}
 
 /// The NT type name of what a handle holds.
 fn type_name(handle: u64) -> Option<&'static str> {
@@ -1031,9 +1087,9 @@ extern "win64" fn NtQueryObject(
     let Some(name) = type_name(handle) else { return STATUS_INVALID_HANDLE };
     match class {
         OBJECT_BASIC_INFORMATION => {
-            // Attributes, granted access (all), handle count 1, pointer count 1.
+            // Attributes, granted access, handle count 1, pointer count 1.
             let mut b = [0u8; 56];
-            b[4..8].copy_from_slice(&0x001F_0FFFu32.to_le_bytes());
+            b[4..8].copy_from_slice(&granted_access(handle, name).to_le_bytes());
             b[8..12].copy_from_slice(&1u32.to_le_bytes());
             b[12..16].copy_from_slice(&1u32.to_le_bytes());
             answer(&b, out, len, ret)
@@ -1203,7 +1259,10 @@ extern "win64" fn NtMapViewOfSection(
         crate::mapping::map_view(&m, offset, len, write, copy)
     } else {
         match super::synch::child_pid(target) {
-            Some(pid) => crate::control::map(pid, &m, offset, len, write),
+            Some(pid) if super::synch::child_alive(target, pid) => {
+                crate::control::map(pid, &m, offset, len, write)
+            }
+            Some(_) => Err(super::error::ACCESS_DENIED),
             None => Err(super::error::INVALID_HANDLE),
         }
     };
@@ -1244,7 +1303,8 @@ extern "win64" fn NtUnmapViewOfSection(target: u64, base: u64) -> NTSTATUS {
         if crate::mapping::unmap_view(base) { Ok(()) } else { Err(487) }
     } else {
         match super::synch::child_pid(target) {
-            Some(pid) => crate::control::unmap(pid, base),
+            Some(pid) if super::synch::child_alive(target, pid) => crate::control::unmap(pid, base),
+            Some(_) => Err(super::error::ACCESS_DENIED),
             None => Err(super::error::INVALID_HANDLE),
         }
     };
@@ -1266,12 +1326,13 @@ extern "win64" fn NtDuplicateObject(
     source: u64,
     target_process: u64,
     target: *mut u64,
-    _access: u32,
+    access: u32,
     attributes: u32,
     options: u32,
 ) -> NTSTATUS {
     let inherit = attributes & OBJ_INHERIT != 0;
-    match super::synch::duplicate(source_process, source, target_process, inherit, options) {
+    match super::synch::duplicate(source_process, source, target_process, access, inherit, options)
+    {
         Ok(h) => {
             if !target.is_null() {
                 // SAFETY: the program passed room for the handle.
@@ -1411,4 +1472,123 @@ extern "win64" fn ZwSetInformationToken(
     len: u32,
 ) -> NTSTATUS {
     NtSetInformationToken(token, class, info, len)
+}
+
+// ---- Files -------------------------------------------------------------------
+
+/// Fills an IO_STATUS_BLOCK: the status, then the byte count.
+fn io_status(iosb: *mut u64, status: NTSTATUS, information: u64) -> NTSTATUS {
+    if !iosb.is_null() {
+        // SAFETY: the program passed its 16-byte IO_STATUS_BLOCK.
+        unsafe {
+            iosb.write_unaligned(status as u64);
+            iosb.add(1).write_unaligned(information);
+        }
+    }
+    status
+}
+
+/// Writes to a file at once (winrun completes every NtWriteFile before it
+/// returns), at `offset` when the program gives one.
+#[allow(clippy::too_many_arguments)]
+extern "win64" fn NtWriteFile(
+    handle: u64,
+    event: u64,
+    _apc: u64,
+    _apc_context: u64,
+    iosb: *mut u64,
+    data: *const u8,
+    size: u32,
+    offset: *const i64,
+    _key: *const u32,
+) -> NTSTATUS {
+    // FILE_WRITE_TO_END_OF_FILE and FILE_USE_FILE_POINTER_POSITION mean the
+    // file's own position, as no offset does.
+    // SAFETY: a non-null offset points at the program's LARGE_INTEGER.
+    let at = (!offset.is_null()).then(|| unsafe { offset.read_unaligned() }).filter(|&o| o >= 0);
+    if let Some(at) = at
+        && super::fileapi::SetFilePointerEx(handle, at, core::ptr::null_mut(), 0) == 0
+    {
+        return io_status(iosb, crate::aio::ntstatus(process::last_error()) as NTSTATUS, 0);
+    }
+    let mut written = 0u32;
+    if super::fileapi::WriteFile(handle, data, size, &mut written, 0) == 0 {
+        return io_status(iosb, crate::aio::ntstatus(process::last_error()) as NTSTATUS, 0);
+    }
+    if event != 0 {
+        super::synch::SetEvent(event);
+    }
+    io_status(iosb, STATUS_SUCCESS, written as u64)
+}
+
+const FILE_FS_DEVICE_INFORMATION: u32 = 4;
+const FILE_DEVICE_DISK: u32 = 7;
+const FILE_DEVICE_NAMED_PIPE: u32 = 0x11;
+const FILE_DEVICE_CONSOLE: u32 = 0x50;
+
+/// Answers FileFsDeviceInformation, what programs ask to tell a disk file
+/// from a pipe or the console; other classes are not kept.
+extern "win64" fn NtQueryVolumeInformationFile(
+    handle: u64,
+    iosb: *mut u64,
+    out: *mut u32,
+    size: u32,
+    class: u32,
+) -> NTSTATUS {
+    if class != FILE_FS_DEVICE_INFORMATION {
+        return io_status(iosb, STATUS_INVALID_INFO_CLASS, 0);
+    }
+    if size < 8 || out.is_null() {
+        return io_status(iosb, STATUS_INFO_LENGTH_MISMATCH, 0);
+    }
+    let device = match handle {
+        crate::process::STDIN | crate::process::STDOUT | crate::process::STDERR => {
+            FILE_DEVICE_CONSOLE
+        }
+        h if files::file(h).is_some() => FILE_DEVICE_DISK,
+        h if matches!(files::get(h), Some(Object::Pipe(_) | Object::NamedPipe(_))) => {
+            FILE_DEVICE_NAMED_PIPE
+        }
+        _ => return io_status(iosb, STATUS_INVALID_HANDLE, 0),
+    };
+    // SAFETY: the program passed at least 8 bytes (checked above).
+    unsafe {
+        out.write_unaligned(device);
+        out.add(1).write_unaligned(0);
+    }
+    io_status(iosb, STATUS_SUCCESS, 8)
+}
+
+const SEC_COMMIT: u32 = 0x0800_0000;
+const SEC_FILE: u32 = 0x0080_0000;
+
+/// SectionBasicInformation of a section: base 0, its attributes and size
+/// (winrun maps no image sections, so SEC_IMAGE is never set).
+extern "win64" fn NtQuerySection(
+    handle: u64,
+    class: u32,
+    out: *mut u8,
+    len: u64,
+    returned: *mut u64,
+) -> NTSTATUS {
+    if class != 0 {
+        return STATUS_INVALID_INFO_CLASS;
+    }
+    let Some(Object::Mapping(m)) = files::get(handle) else { return STATUS_INVALID_HANDLE };
+    if len < 24 || out.is_null() {
+        return STATUS_INFO_LENGTH_MISMATCH;
+    }
+    let attributes = SEC_COMMIT | if m.file.is_some() { SEC_FILE } else { 0 };
+    // SAFETY: the program passed 24 bytes (checked).
+    unsafe {
+        (out as *mut u64).write_unaligned(0);
+        (out.add(8) as *mut u32).write_unaligned(attributes);
+        (out.add(12) as *mut u32).write_unaligned(0);
+        (out.add(16) as *mut u64).write_unaligned(m.size);
+    }
+    if !returned.is_null() {
+        // SAFETY: the program's count.
+        unsafe { returned.write_unaligned(24) };
+    }
+    STATUS_SUCCESS
 }

@@ -33,7 +33,7 @@ exports! {
     CreateSemaphoreExA, CreateSemaphoreExW, CreateSemaphoreW, CreateThread, OpenEventA, OpenEventW,
     OpenMutexA, OpenMutexW, OpenSemaphoreA, OpenSemaphoreW,
     DeleteCriticalSection, DuplicateHandle, EnterCriticalSection, ExitThread,
-    GetExitCodeThread, GetHandleInformation, GetThreadId, GetThreadPriority, InitOnceExecuteOnce,
+    GetExitCodeThread, GetHandleInformation, GetThreadId, GetThreadPriority, InitOnceBeginInitialize, InitOnceComplete, InitOnceExecuteOnce,
     InitializeConditionVariable, InitializeCriticalSection,
     InitializeCriticalSectionAndSpinCount, InitializeCriticalSectionEx, InitializeSRWLock,
     LeaveCriticalSection, ReleaseMutex, ReleaseSRWLockExclusive, ReleaseSRWLockShared,
@@ -347,6 +347,68 @@ extern "win64" fn InitOnceExecuteOnce(
     }
 }
 
+const INIT_ONCE_CHECK_ONLY: u32 = 1;
+const INIT_ONCE_INIT_FAILED: u32 = 4;
+
+/// `InitOnceBeginInitialize`: the first caller gets `pending` TRUE and
+/// runs the initialization itself, then calls `InitOnceComplete`; others
+/// wait for it (or, with `INIT_ONCE_CHECK_ONLY`, only look).
+extern "win64" fn InitOnceBeginInitialize(
+    once: u64,
+    flags: u32,
+    pending: *mut BOOL,
+    context: *mut u64,
+) -> BOOL {
+    let w = word(once);
+    // SAFETY: the INIT_ONCE is 8 bytes, 8-byte aligned.
+    let whole = unsafe { &*(once as *const AtomicU64) };
+    let put_pending = |v: BOOL| {
+        if !pending.is_null() {
+            // SAFETY: the program passed room for a BOOL.
+            unsafe { pending.write(v) };
+        }
+    };
+    loop {
+        match w.load(Ordering::Acquire) & 3 {
+            2 => {
+                put_pending(FALSE);
+                if !context.is_null() {
+                    // SAFETY: the program passed room for a pointer.
+                    unsafe { context.write(whole.load(Ordering::Acquire) & !3) };
+                }
+                return TRUE;
+            }
+            _ if flags & INIT_ONCE_CHECK_ONLY != 0 => {
+                put_pending(TRUE);
+                return fail(error::INVALID_PARAMETER, FALSE);
+            }
+            0 if w.compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed).is_ok() => {
+                put_pending(TRUE);
+                return TRUE;
+            }
+            0 => {}
+            _ => {
+                syscall::futex_wait(w.as_ptr(), 1, syscall::FOREVER);
+            }
+        }
+    }
+}
+
+/// `InitOnceComplete`: the initialization started with
+/// `InitOnceBeginInitialize` ended (or failed, `INIT_ONCE_INIT_FAILED`).
+extern "win64" fn InitOnceComplete(once: u64, flags: u32, context: u64) -> BOOL {
+    let w = word(once);
+    // SAFETY: as in InitOnceBeginInitialize.
+    let whole = unsafe { &*(once as *const AtomicU64) };
+    if w.load(Ordering::Acquire) & 3 != 1 {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    let failed = flags & INIT_ONCE_INIT_FAILED != 0;
+    whole.store(if failed { 0 } else { (context & !3) | 2 }, Ordering::Release);
+    syscall::futex_wake(w.as_ptr(), u64::MAX);
+    TRUE
+}
+
 // ---- Sleeping (raw) --------------------------------------------------------
 
 extern "win64" fn SleepEx(ms: u32, _alertable: BOOL) -> u32 {
@@ -375,6 +437,9 @@ pub(super) fn poll(handle: u64) -> bool {
 pub(super) fn object(handle: u64) -> Option<Arc<Waitable>> {
     if handle == CURRENT_THREAD {
         return threads::current().object.clone();
+    }
+    if handle == crate::process::CURRENT_PROCESS {
+        return Some(sync::self_process());
     }
     match files::get(handle)? {
         Object::Waitable(w) => Some(w.clone()),
@@ -414,7 +479,7 @@ fn named_handle(kind: u64, name: &str, args: [u64; 3], create: bool) -> u64 {
     }
 }
 
-fn create_event(manual: bool, initial: bool, name: Option<String>) -> u64 {
+pub(super) fn create_event(manual: bool, initial: bool, name: Option<String>) -> u64 {
     match name {
         Some(n) => named_handle(winobj::KIND_EVENT, &n, [manual as u64, initial as u64, 0], true),
         None => {
@@ -764,7 +829,7 @@ pub(super) extern "win64" fn ResumeThread(handle: u64) -> u32 {
     }
 }
 
-extern "win64" fn GetThreadId(handle: u64) -> u32 {
+pub(super) extern "win64" fn GetThreadId(handle: u64) -> u32 {
     match object(handle).as_deref().map(Waitable::kind) {
         Some(Kind::Thread { id, .. }) => *id,
         _ => fail(error::INVALID_HANDLE, 0),
@@ -781,6 +846,7 @@ extern "win64" fn GetThreadPriority(_handle: u64) -> i32 {
 }
 
 const DUPLICATE_CLOSE_SOURCE: u32 = 1;
+const DUPLICATE_SAME_ACCESS: u32 = 2;
 const HANDLE_FLAG_INHERIT: u32 = 1;
 
 /// The Windows process id behind a handle to a child process.
@@ -794,46 +860,159 @@ pub(super) fn child_pid(handle: u64) -> Option<u32> {
     }
 }
 
+/// Access rights that let a section be mapped for writing: SECTION_MAP_WRITE
+/// (FILE_MAP_WRITE), GENERIC_WRITE, GENERIC_ALL and MAXIMUM_ALLOWED.
+const SECTION_WRITE_RIGHTS: u32 = 0x2 | 0x4000_0000 | 0x1000_0000 | 0x0200_0000;
+
+/// For a section `handle` duplicated with `access` (unless the same
+/// access is asked for): a read-only copy when `access` leaves out
+/// writing and the section allows it, and a refusal when `access` asks
+/// to write a read-only section (Chromium tells read-only shared memory
+/// apart that way). `None` when the duplicate keeps the section as it is.
+fn narrowed(handle: u64, access: u32, options: u32) -> Option<Result<Object, u32>> {
+    if options & DUPLICATE_SAME_ACCESS != 0 {
+        return None;
+    }
+    let Some(Object::Mapping(m)) = files::get(handle) else { return None };
+    let read_only = m.access == crate::mapping::Access::Read;
+    // MAXIMUM_ALLOWED takes what there is.
+    let wants_write = access & SECTION_WRITE_RIGHTS & !0x0200_0000 != 0;
+    match (read_only, wants_write) {
+        (true, true) => Some(Err(error::ACCESS_DENIED)),
+        (false, false) if access & 0x0200_0000 == 0 => {
+            Some(crate::mapping::read_only_copy(m).map(Object::Mapping))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the child behind process handle `handle` still runs; one that
+/// ended is forgotten, so no request waits for it.
+pub(super) fn child_alive(handle: u64, pid: u32) -> bool {
+    let alive = match files::get(handle) {
+        Some(Object::Waitable(w)) => w.process_code().is_none(),
+        _ => false,
+    };
+    if !alive {
+        crate::control::forget(pid);
+    }
+    alive
+}
+
 /// Another handle for the same object: in this process (events, mutexes,
-/// semaphores, threads, processes and sections), or in a child that waits
-/// at its start (sections and files, ADR-0129).
+/// semaphores, threads, processes, sections, files and pipe ends), in a
+/// child it started (sections, files and pipe ends, ADR-0129), or here
+/// from a handle such a child got from this process (ADR-0133).
 pub(super) fn duplicate(
     source_process: u64,
     handle: u64,
     target_process: u64,
+    access: u32,
     inherit: bool,
     options: u32,
 ) -> Result<u64, u32> {
-    if source_process != crate::process::CURRENT_PROCESS {
-        return Err(error::NOT_SUPPORTED);
+    let here = crate::process::CURRENT_PROCESS;
+    if source_process != here {
+        return duplicate_from_child(
+            source_process,
+            handle,
+            target_process,
+            access,
+            inherit,
+            options,
+        );
     }
-    let new = if target_process == crate::process::CURRENT_PROCESS {
-        if let Some(o) = object(handle) {
+    // The access the new handle grants.
+    let granted =
+        if options & DUPLICATE_SAME_ACCESS != 0 { files::access(handle) } else { Some(access) };
+    // A section asked for without write access gets a read-only copy, as
+    // Chromium's read-only shared memory checks (it maps it for writing
+    // and expects a refusal).
+    let narrowed = narrowed(handle, access, options);
+    let new = if target_process == here {
+        if let Some(o) = narrowed {
+            files::insert(o?)
+        } else if let Some(o) = object(handle) {
             files::insert(Object::Waitable(o))
         } else {
-            match files::get(handle) {
-                Some(Object::Mapping(m)) => {
-                    let m = m.clone();
-                    files::insert(Object::Mapping(m))
-                }
-                Some(_) => return Err(error::NOT_SUPPORTED),
-                None => return Err(error::INVALID_HANDLE),
-            }
+            files::insert(crate::control::local_copy(handle)?)
         }
     } else {
         let Some(pid) = child_pid(target_process) else { return Err(error::INVALID_HANDLE) };
-        let Some(o) = files::get(handle) else { return Err(error::INVALID_HANDLE) };
-        if !crate::control::waiting(pid) {
-            // A child that already runs takes no handles from outside.
+        if !child_alive(target_process, pid) {
             return Err(error::ACCESS_DENIED);
         }
-        crate::control::give(pid, o, None)?
+        if !crate::control::reachable(pid) {
+            // Only children this process started take handles from it.
+            return Err(error::ACCESS_DENIED);
+        }
+        let mask = granted.unwrap_or_else(|| super::ntdll::default_access(handle));
+        match narrowed {
+            Some(o) => crate::control::give(pid, &o?, None, mask)?,
+            None => {
+                let Some(o) = files::get(handle) else { return Err(error::INVALID_HANDLE) };
+                crate::control::give(pid, o, None, mask)?
+            }
+        }
     };
-    if inherit && target_process == crate::process::CURRENT_PROCESS {
-        files::set_inheritable(new, true);
+    if target_process == here {
+        if inherit {
+            files::set_inheritable(new, true);
+        }
+        if let Some(m) = granted {
+            files::set_access(new, m);
+        }
     }
     if options & DUPLICATE_CLOSE_SOURCE != 0 {
         files::close(handle);
+    }
+    Ok(new)
+}
+
+/// `DuplicateHandle` from child `source_process` into this process: the
+/// handle must be one this process gave the child.
+fn duplicate_from_child(
+    source_process: u64,
+    handle: u64,
+    target_process: u64,
+    access: u32,
+    inherit: bool,
+    options: u32,
+) -> Result<u64, u32> {
+    let Some(pid) = child_pid(source_process) else { return Err(error::INVALID_HANDLE) };
+    if target_process == 0 && options & DUPLICATE_CLOSE_SOURCE != 0 {
+        // Only closing the handle in the child.
+        if !child_alive(source_process, pid) {
+            return Err(error::ACCESS_DENIED);
+        }
+        crate::control::close_in(pid, handle)?;
+        return Ok(0);
+    }
+    if target_process != crate::process::CURRENT_PROCESS && child_pid(target_process) != Some(pid) {
+        return Err(error::NOT_SUPPORTED);
+    }
+    if !child_alive(source_process, pid) {
+        return Err(error::ACCESS_DENIED);
+    }
+    if target_process != crate::process::CURRENT_PROCESS {
+        // Within the child: only closing is supported.
+        if options & DUPLICATE_CLOSE_SOURCE != 0
+            && options & DUPLICATE_SAME_ACCESS == 0
+            && access == 0
+        {
+            crate::control::close_in(pid, handle)?;
+            return Ok(0);
+        }
+        return Err(error::NOT_SUPPORTED);
+    }
+    let (o, given) = crate::control::take_back(pid, handle)?;
+    let new = files::insert(o);
+    files::set_access(new, if options & DUPLICATE_SAME_ACCESS != 0 { given } else { access });
+    if inherit {
+        files::set_inheritable(new, true);
+    }
+    if options & DUPLICATE_CLOSE_SOURCE != 0 {
+        let _ = crate::control::close_in(pid, handle);
     }
     Ok(new)
 }
@@ -843,11 +1022,11 @@ extern "win64" fn DuplicateHandle(
     handle: u64,
     target_process: u64,
     out: *mut u64,
-    _access: u32,
+    access: u32,
     inherit: BOOL,
     options: u32,
 ) -> BOOL {
-    match duplicate(source_process, handle, target_process, inherit != 0, options) {
+    match duplicate(source_process, handle, target_process, access, inherit != 0, options) {
         Ok(new) => {
             if !out.is_null() {
                 // SAFETY: the program passed room for a handle.
@@ -855,7 +1034,21 @@ extern "win64" fn DuplicateHandle(
             }
             TRUE
         }
-        Err(e) => fail(e, FALSE),
+        Err(e) => {
+            if source_process != crate::process::CURRENT_PROCESS {
+                let pid = child_pid(source_process);
+                libfoddi::println!(
+                    "winrun: DuplicateHandle of handle {handle:#x} from process {pid:?} failed (error {e})"
+                );
+            } else if target_process != crate::process::CURRENT_PROCESS {
+                let kind = super::ntdll::kind_name(handle).unwrap_or("unknown");
+                let pid = child_pid(target_process);
+                libfoddi::println!(
+                    "winrun: DuplicateHandle of a {kind} handle into process {pid:?} failed (error {e})"
+                );
+            }
+            fail(e, FALSE)
+        }
     }
 }
 

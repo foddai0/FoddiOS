@@ -19,6 +19,9 @@ pub struct WinApp {
     /// The target's Windows path.
     win: [u8; 256],
     win_len: usize,
+    /// The arguments the shortcut passes, after the target.
+    args: [u8; 512],
+    args_len: usize,
 }
 
 impl WinApp {
@@ -31,12 +34,15 @@ impl WinApp {
     }
 
     /// winrun's launch block for it: the path, the command line (the
-    /// quoted Windows path) and the current directory (the target's
+    /// quoted Windows path and the shortcut's arguments) and the current directory (the target's
     /// folder), separated by NULs. Returns its length in `out`.
     pub fn launch_block(&self, out: &mut [u8]) -> usize {
         let win = &self.win[..self.win_len];
         let dir = &win[..win.iter().rposition(|&c| c == b'\\').unwrap_or(win.len())];
-        let parts: [&[u8]; 7] = [self.path().as_bytes(), b"\0\"", win, b"\"", b"\0", dir, b""];
+        let args = &self.args[..self.args_len];
+        let space: &[u8] = if args.is_empty() { b"" } else { b" " };
+        let parts: [&[u8]; 8] =
+            [self.path().as_bytes(), b"\0\"", win, b"\"", space, args, b"\0", dir];
         let mut n = 0;
         for p in parts {
             let Some(slot) = out.get_mut(n..n + p.len()) else { return 0 };
@@ -76,11 +82,14 @@ pub fn scan(disk: &mut Option<Mount>, apps: &mut [Option<WinApp>; MAX]) -> usize
             path_len: 0,
             win: [0; 256],
             win_len: 0,
+            args: [0; 512],
+            args_len: 0,
         };
         let Some(win_len) = foddi_winapps::link_target(&file[..len], &mut app.win) else {
             continue;
         };
         app.win_len = win_len;
+        app.args_len = foddi_winapps::link_arguments(&file[..len], &mut app.args).unwrap_or(0);
         let win = core::str::from_utf8(&app.win[..win_len]).unwrap_or("");
         let Some(path_len) = foddi_winapps::foddi_path(win, &mut app.path) else { continue };
         app.path_len = path_len;

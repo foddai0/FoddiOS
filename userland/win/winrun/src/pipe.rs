@@ -195,48 +195,35 @@ impl End {
     }
 
     /// Reads what is there, at most `out.len()` bytes; waits while the
-    /// pipe is empty and a writer is open. Called with the winrun lock.
+    /// pipe is empty and a writer is open. Called with the winrun lock,
+    /// which the wait gives up: the handle table may move meanwhile, so
+    /// `self` is not touched after it (the mapping is held instead).
     pub fn read(&self, out: &mut [u8]) -> Result<usize, Error> {
+        let (map, ring) = (self.map.clone(), self.ring);
         loop {
-            let seen = self.map.header(self.ring).changes.load(Ordering::Acquire);
-            match self.try_read(out)? {
+            let seen = map.header(ring).changes.load(Ordering::Acquire);
+            match try_read(&map, ring, out)? {
                 Try::Done(n) => return Ok(n),
-                Try::WouldBlock => self.map.sleep(self.ring, seen),
+                Try::WouldBlock => map.sleep(ring, seen),
             }
         }
     }
 
     /// Reads what is there without waiting.
     pub fn try_read(&self, out: &mut [u8]) -> Result<Try, Error> {
-        let map = self.map.clone();
-        let (h, base) = (map.header(self.ring), map.base(self.ring));
-        let (written, read) = (h.written.load(Ordering::Acquire), h.read.load(Ordering::Relaxed));
-        let available = written - read;
-        if available > 0 {
-            let n = (available as usize).min(out.len());
-            for (i, b) in out[..n].iter_mut().enumerate() {
-                let at = base + HEADER + (read + i as u64) % CAPACITY;
-                // SAFETY: inside the mapped ring buffer.
-                *b = unsafe { (at as *const u8).read_volatile() };
-            }
-            h.read.store(read + n as u64, Ordering::Release);
-            map.changed(self.ring);
-            return Ok(Try::Done(n));
-        }
-        if h.writers.load(Ordering::Acquire) == 0 {
-            return Err(Error::Ended);
-        }
-        Ok(if out.is_empty() { Try::Done(0) } else { Try::WouldBlock })
+        try_read(&self.map, self.ring, out)
     }
 
-    /// Writes all of `data`, waiting while the pipe is full.
+    /// Writes all of `data`, waiting while the pipe is full (giving up the
+    /// winrun lock, as `read` does).
     pub fn write(&self, data: &[u8]) -> Result<usize, Error> {
+        let (map, ring) = (self.map.clone(), self.ring);
         let mut done = 0;
         while done < data.len() {
-            let seen = self.map.header(self.ring).changes.load(Ordering::Acquire);
-            match self.try_write(&data[done..])? {
+            let seen = map.header(ring).changes.load(Ordering::Acquire);
+            match try_write(&map, ring, &data[done..])? {
                 Try::Done(n) => done += n,
-                Try::WouldBlock => self.map.sleep(self.ring, seen),
+                Try::WouldBlock => map.sleep(ring, seen),
             }
         }
         Ok(done)
@@ -244,29 +231,55 @@ impl End {
 
     /// Writes what fits now (`WouldBlock` when nothing does).
     pub fn try_write(&self, data: &[u8]) -> Result<Try, Error> {
-        let map = self.map.clone();
-        let (h, base) = (map.header(self.ring), map.base(self.ring));
-        if h.readers.load(Ordering::Acquire) == 0 {
-            return Err(Error::NoReader);
-        }
-        let (written, read) = (h.written.load(Ordering::Relaxed), h.read.load(Ordering::Acquire));
-        let space = CAPACITY - (written - read);
-        if data.is_empty() {
-            return Ok(Try::Done(0));
-        }
-        if space == 0 {
-            return Ok(Try::WouldBlock);
-        }
-        let n = (space as usize).min(data.len());
-        for (i, &b) in data[..n].iter().enumerate() {
-            let at = base + HEADER + (written + i as u64) % CAPACITY;
-            // SAFETY: inside the mapped ring buffer.
-            unsafe { (at as *mut u8).write_volatile(b) };
-        }
-        h.written.store(written + n as u64, Ordering::Release);
-        map.changed(self.ring);
-        Ok(Try::Done(n))
+        try_write(&self.map, self.ring, data)
     }
+}
+
+/// Reads what ring `ring` of `map` holds without waiting.
+fn try_read(map: &Mapping, ring: u64, out: &mut [u8]) -> Result<Try, Error> {
+    let (h, base) = (map.header(ring), map.base(ring));
+    let (written, read) = (h.written.load(Ordering::Acquire), h.read.load(Ordering::Relaxed));
+    let available = written - read;
+    if available > 0 {
+        let n = (available as usize).min(out.len());
+        for (i, b) in out[..n].iter_mut().enumerate() {
+            let at = base + HEADER + (read + i as u64) % CAPACITY;
+            // SAFETY: inside the mapped ring buffer.
+            *b = unsafe { (at as *const u8).read_volatile() };
+        }
+        h.read.store(read + n as u64, Ordering::Release);
+        map.changed(ring);
+        return Ok(Try::Done(n));
+    }
+    if h.writers.load(Ordering::Acquire) == 0 {
+        return Err(Error::Ended);
+    }
+    Ok(if out.is_empty() { Try::Done(0) } else { Try::WouldBlock })
+}
+
+/// Writes what fits now into ring `ring` of `map`.
+fn try_write(map: &Mapping, ring: u64, data: &[u8]) -> Result<Try, Error> {
+    let (h, base) = (map.header(ring), map.base(ring));
+    if h.readers.load(Ordering::Acquire) == 0 {
+        return Err(Error::NoReader);
+    }
+    let (written, read) = (h.written.load(Ordering::Relaxed), h.read.load(Ordering::Acquire));
+    let space = CAPACITY - (written - read);
+    if data.is_empty() {
+        return Ok(Try::Done(0));
+    }
+    if space == 0 {
+        return Ok(Try::WouldBlock);
+    }
+    let n = (space as usize).min(data.len());
+    for (i, &b) in data[..n].iter().enumerate() {
+        let at = base + HEADER + (written + i as u64) % CAPACITY;
+        // SAFETY: inside the mapped ring buffer.
+        unsafe { (at as *mut u8).write_volatile(b) };
+    }
+    h.written.store(written + n as u64, Ordering::Release);
+    map.changed(ring);
+    Ok(Try::Done(n))
 }
 
 impl Drop for End {

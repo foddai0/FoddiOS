@@ -25,6 +25,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Containers (V7, ADR-0056, step 5c): named volumes keep a container's
   folder from one run to the next (`containers run -v data:/data`,
   `containers volumes`, `containers rmvol`).
+- Windows programs: Chromium's content_shell loads a page in winrun in one process (day 46, ADR-0133): GDI regions, DirectWrite factories 1 to 3 and glyph run analysis, accessibility stubs, named pipes and files passed to children, handle access, process parameters in the PEB.
+- Windows programs: content_shell runs in its multi-process mode (day 47): handles a child made itself can be duplicated out of it, as Chromium's Mojo does.
+- Windows programs: content_shell opens on the desktop from a Start menu shortcut, and the shell passes a shortcut's arguments (day 48); a program's children load its image from its memory instead of the disk; the file servers keep 512 open files; several processes can append to one file.
+- Windows programs: content_shell draws its page in a window on the desktop (in one process for now) and gets mouse clicks; the winapps test checks the page's pixels and a click (day 48b).
 
 ### Changed
 - The Chrome 160 and Spotify installer sums used by `tools/fetch-winapp.sh`

@@ -383,14 +383,55 @@ pub struct Virtual {
 pub struct Region {
     pub base: u64,
     pub size: u64,
-    pages: alloc::vec::Vec<PageState>,
-    /// Per granule: memory is mapped there.
-    mapped: alloc::vec::Vec<bool>,
+    /// The granules with memory mapped, by index, and their page states.
+    /// The pages of every other granule are uncommitted. Kept sparse:
+    /// programs reserve many GiB and commit little of it (Chromium's
+    /// allocator reserves 16 GiB pools at start-up).
+    granules: alloc::collections::BTreeMap<usize, alloc::boxed::Box<Granule>>,
 }
+
+type Granule = [PageState; GRANULE_PAGES];
 
 const GRANULE_PAGES: usize = (GRANULE / PAGE) as usize;
 
 impl Region {
+    /// The state of page `i`.
+    fn page(&self, i: usize) -> PageState {
+        self.granules.get(&(i / GRANULE_PAGES)).map_or(UNCOMMITTED, |g| g[i % GRANULE_PAGES])
+    }
+
+    fn page_mut(&mut self, i: usize) -> Option<&mut PageState> {
+        self.granules.get_mut(&(i / GRANULE_PAGES)).map(|g| &mut g[i % GRANULE_PAGES])
+    }
+
+    /// Pages from `i` on (to the end of the region) in the same state.
+    fn same_from(&self, i: usize) -> usize {
+        let state = self.page(i);
+        let pages = (self.size / PAGE) as usize;
+        let mut j = i;
+        while j < pages {
+            let g = j / GRANULE_PAGES;
+            match self.granules.get(&g) {
+                Some(granule) => {
+                    if granule[j % GRANULE_PAGES] != state {
+                        break;
+                    }
+                    j += 1;
+                }
+                None if state == UNCOMMITTED => {
+                    // Skip to the next mapped granule.
+                    j = self
+                        .granules
+                        .range(g + 1..)
+                        .next()
+                        .map_or(pages, |(&n, _)| n * GRANULE_PAGES);
+                }
+                None => break,
+            }
+        }
+        j.min(pages) - i
+    }
+
     fn page_index(&self, addr: u64) -> usize {
         ((addr - self.base) / PAGE) as usize
     }
@@ -407,7 +448,8 @@ impl Region {
     /// Makes the kernel protection of granule `g` match the page states.
     /// `fresh`: just mapped, so readable and writable everywhere.
     fn apply(&self, g: usize, fresh: bool) -> bool {
-        let first = g * GRANULE_PAGES;
+        let Some(pages) = self.granules.get(&g) else { return true };
+        let first = 0;
         let flags = |p: &PageState| {
             if p.committed {
                 kernel_flags(p.protect, p.executing)
@@ -418,14 +460,14 @@ impl Region {
         let mut ok = true;
         let mut i = first;
         while i < first + GRANULE_PAGES {
-            let f = flags(&self.pages[i]);
+            let f = flags(&pages[i]);
             let mut j = i + 1;
-            while j < first + GRANULE_PAGES && flags(&self.pages[j]) == f {
+            while j < first + GRANULE_PAGES && flags(&pages[j]) == f {
                 j += 1;
             }
             if !(fresh && f == 0) {
-                ok &= syscall::mem_protect(self.base + i as u64 * PAGE, (j - i) as u64 * PAGE, f)
-                    == 0;
+                let at = self.base + (g * GRANULE_PAGES + i) as u64 * PAGE;
+                ok &= syscall::mem_protect(at, (j - i) as u64 * PAGE, f) == 0;
             }
             i = j;
         }
@@ -433,10 +475,8 @@ impl Region {
     }
 
     fn unmap_all(&mut self) {
-        for (g, mapped) in self.mapped.iter_mut().enumerate() {
-            if core::mem::take(mapped) {
-                syscall::mem_unmap(self.base + g as u64 * GRANULE);
-            }
+        for g in core::mem::take(&mut self.granules).into_keys() {
+            syscall::mem_unmap(self.base + g as u64 * GRANULE);
         }
     }
 }
@@ -469,7 +509,8 @@ impl Virtual {
     pub fn committed(&self) -> u64 {
         self.regions
             .iter()
-            .map(|r| r.pages.iter().filter(|p| p.committed).count() as u64 * PAGE)
+            .flat_map(|r| r.granules.values())
+            .map(|g| g.iter().filter(|p| p.committed).count() as u64 * PAGE)
             .sum()
     }
 
@@ -498,12 +539,41 @@ impl Virtual {
                 base
             }
         };
-        let pages = (size / PAGE) as usize;
+        self.regions.push(Region { base, size, granules: alloc::collections::BTreeMap::new() });
+        Some(base)
+    }
+
+    /// Reserves `size` bytes at `addr` (rounded down to a granule), if
+    /// that address space is still free: VirtualAlloc with a chosen
+    /// address, which allocators use to align a reservation.
+    pub fn reserve_at(&mut self, addr: u64, size: u64) -> Option<u64> {
+        let base = addr & !(GRANULE - 1);
+        let end = addr.checked_add(size)?.checked_add(GRANULE - 1)? & !(GRANULE - 1);
+        if size == 0 || base < VIRTUAL_BASE.min(self.next) {
+            return None;
+        }
+        if base >= self.next {
+            if end > self.limit {
+                return None;
+            }
+            if base > self.next {
+                self.free.push((self.next, base - self.next));
+            }
+            self.next = end;
+        } else {
+            let i = self.free.iter().position(|&(b, s)| b <= base && end <= b + s)?;
+            let (b, s) = self.free.remove(i);
+            if end < b + s {
+                self.free.insert(i, (end, b + s - end));
+            }
+            if b < base {
+                self.free.insert(i, (b, base - b));
+            }
+        }
         self.regions.push(Region {
             base,
-            size,
-            pages: alloc::vec![UNCOMMITTED; pages],
-            mapped: alloc::vec![false; pages / GRANULE_PAGES],
+            size: end - base,
+            granules: alloc::collections::BTreeMap::new(),
         });
         Some(base)
     }
@@ -521,8 +591,7 @@ impl Virtual {
     pub fn query(&self, addr: u64) -> Option<(PageState, u64)> {
         let r = self.region(addr)?;
         let i = r.page_index(addr);
-        let same = r.pages[i..].iter().take_while(|p| **p == r.pages[i]).count();
-        Some((r.pages[i], same as u64 * PAGE))
+        Some((r.page(i), r.same_from(i) as u64 * PAGE))
     }
 
     /// Commits the pages covering `[addr, addr + size)`, which must lie in
@@ -532,17 +601,18 @@ impl Virtual {
         let Some(range) = r.range(addr, size) else { return false };
         let (first, last) = (range.start / GRANULE_PAGES, (range.end - 1) / GRANULE_PAGES);
         for g in first..=last {
-            let fresh = !r.mapped[g];
+            let fresh = !r.granules.contains_key(&g);
             if fresh {
                 let at = r.base + g as u64 * GRANULE;
                 if map_fresh(at, GRANULE, 0, None).is_err() {
                     return false;
                 }
-                r.mapped[g] = true;
+                r.granules.insert(g, alloc::boxed::Box::new([UNCOMMITTED; GRANULE_PAGES]));
             }
-            let lo = range.start.max(g * GRANULE_PAGES);
-            let hi = range.end.min((g + 1) * GRANULE_PAGES);
-            for p in &mut r.pages[lo..hi] {
+            let pages = r.granules.get_mut(&g).expect("mapped above");
+            let lo = range.start.max(g * GRANULE_PAGES) - g * GRANULE_PAGES;
+            let hi = range.end.min((g + 1) * GRANULE_PAGES) - g * GRANULE_PAGES;
+            for p in &mut pages[lo..hi] {
                 *p = PageState { committed: true, protect, executing: false };
             }
             if !r.apply(g, fresh) {
@@ -558,18 +628,19 @@ impl Virtual {
         let Some(r) = self.region_mut(addr) else { return false };
         let Some(range) = r.range(addr, size) else { return false };
         let (first, last) = (range.start / GRANULE_PAGES, (range.end - 1) / GRANULE_PAGES);
-        for g in first..=last {
-            if !r.mapped[g] {
-                continue;
-            }
+        // Only the mapped granules in the range; the rest has nothing.
+        let mapped: alloc::vec::Vec<usize> =
+            r.granules.range(first..=last).map(|(&g, _)| g).collect();
+        for g in mapped {
+            let pages = r.granules.get_mut(&g).expect("listed above");
             let lo = range.start.max(g * GRANULE_PAGES);
             let hi = range.end.min((g + 1) * GRANULE_PAGES);
-            let was = r.pages[lo..hi].to_vec();
-            r.pages[lo..hi].fill(UNCOMMITTED);
-            let granule = g * GRANULE_PAGES..(g + 1) * GRANULE_PAGES;
-            if r.pages[granule].iter().all(|p| !p.committed) {
+            let (a, b) = (lo - g * GRANULE_PAGES, hi - g * GRANULE_PAGES);
+            let was = pages[a..b].to_vec();
+            pages[a..b].fill(UNCOMMITTED);
+            if pages.iter().all(|p| !p.committed) {
                 syscall::mem_unmap(r.base + g as u64 * GRANULE);
-                r.mapped[g] = false;
+                r.granules.remove(&g);
                 continue;
             }
             // The granule stays: clear the pages (a later commit must find
@@ -617,11 +688,12 @@ impl Virtual {
     pub fn protect(&mut self, addr: u64, size: u64, protect: u32) -> Option<u32> {
         let r = self.region_mut(addr)?;
         let range = r.range(addr, size)?;
-        if r.pages[range.clone()].iter().any(|p| !p.committed) {
+        if !r.page(range.start).committed || range.clone().any(|i| !r.page(i).committed) {
             return None;
         }
-        let old = r.pages[range.start].protect;
-        for p in &mut r.pages[range.clone()] {
+        let old = r.page(range.start).protect;
+        for i in range.clone() {
+            let p = r.page_mut(i)?;
             p.protect = protect;
             p.executing = false;
         }
@@ -689,9 +761,9 @@ pub fn fault(addr: u64, execute: bool) -> bool {
     let state = if let Some(image) = crate::modules::image_at(addr) {
         image.pages.pages.get_mut(((addr - image.base) / PAGE) as usize)
     } else {
-        p.virt.region_mut(addr).map(|r| {
+        p.virt.region_mut(addr).and_then(|r| {
             let i = r.page_index(addr);
-            &mut r.pages[i]
+            r.page_mut(i)
         })
     };
     match state {

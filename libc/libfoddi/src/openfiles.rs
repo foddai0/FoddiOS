@@ -12,9 +12,11 @@ pub trait OpenNode: Copy {
     fn key(&self) -> Option<Self::Key>;
 }
 
-pub const MAX_OPEN: usize = 64;
+/// Open files a server keeps at once, for all its clients: a browser's
+/// processes each hold a few files open for as long as they run.
+pub const MAX_OPEN: usize = 512;
 
-const MAX_LOCKS: usize = 64;
+const MAX_LOCKS: usize = 256;
 
 /// A byte-range lock: the open file holding it, first byte, length,
 /// exclusive (else shared).

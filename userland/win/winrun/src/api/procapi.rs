@@ -260,7 +260,8 @@ fn launch(
     }
     for (i, h) in std.iter().enumerate() {
         if let Some(Object::File(f)) = h.and_then(files::get) {
-            let (r, w) = (f.can_read as u8, f.can_write as u8);
+            // W = 2: writing at the end only (FILE_APPEND_DATA).
+            let (r, w) = (f.can_read as u8, if f.append { 2 } else { f.can_write as u8 });
             part(&alloc::format!("stdfile={i}|{r}|{w}|{}|{}", f.pos, f.path));
         }
     }
@@ -449,6 +450,7 @@ pub(crate) fn create_process(
         let list = handle_list(flags, startup);
         crate::control::pass_inherited(pid, list.as_deref());
     }
+    crate::control::share_image(pid, &path);
     if flags & CREATE_SUSPENDED == 0 {
         crate::control::resume(pid);
     }
@@ -793,6 +795,9 @@ extern "win64" fn TerminateProcess(handle: u64, code: u32) -> BOOL {
     }
     let Some(o) = process_object(handle) else { return fail(error::INVALID_HANDLE, FALSE) };
     let Kind::Process { process: kernel, .. } = o.kind() else { return FALSE };
+    if *kernel == crate::sync::SELF_PROCESS {
+        crate::process::exit(code);
+    }
     match process::terminate(*kernel, code as i32) {
         Ok(()) => {
             o.process_code();

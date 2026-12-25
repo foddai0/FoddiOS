@@ -365,11 +365,16 @@ fn main() -> i32 {
                 fs::FS_WRITE => {
                     let mut node = open.get(badge, msg.data[0])?;
                     let len = (msg.data[2] as usize).min(buf.len());
-                    if !open.may_access(msg.data[0] as usize, msg.data[1], len as u64, true) {
+                    let at = if msg.data[3] & fs::WRITE_APPEND != 0 {
+                        node.size as u64
+                    } else {
+                        msg.data[1]
+                    };
+                    if !open.may_access(msg.data[0] as usize, at, len as u64, true) {
                         return Err(EAGAIN);
                     }
                     crypt.interrupt(vol, node.entry);
-                    let n = dir::write(vol, &mut node, msg.data[1], &buf[..len]);
+                    let n = dir::write(vol, &mut node, at, &buf[..len]);
                     // Even a failed write may have grown the file.
                     if let Some(slot) = node.entry {
                         open.update(slot, Some(node));
