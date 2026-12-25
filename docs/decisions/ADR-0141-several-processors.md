@@ -1,6 +1,6 @@
 # ADR-0141: Several processors (SMP), in steps
 
-- Status: accepted (2026-12-24); steps 1 to 5 done: every processor runs threads by default, `nosmp` turns it off
+- Status: accepted (2026-12-24); steps 1 to 5 done; on by default taken back on 2026-12-25 (see step 5): `smp` turns it on, `nosmp` keeps it off
 
 ## Context
 FoddiOS has run on one processor since M0: the scheduler, the `syscall`
@@ -88,6 +88,14 @@ The work comes in steps, each one tested in QEMU:
    the remote desktop's lossy check measured the first picture, which
    with two processors comes while the lock screen still opens; it now
    measures a second picture of the desktop at rest.
+   On 2026-12-25 the default was taken back before it landed: once, on
+   two processors, `llm-check` saw the vector registers of two threads
+   changed, and the cause is not found yet. A thread that sees another
+   thread's registers could compute or write wrong data, so the extra
+   processors take threads only with `smp` on the kernel command line
+   until the cause is found and a loop of that check is clean. Test
+   machines keep two processors (the second waits), and the self-test
+   runs three ways: default, `smp` and `nosmp`.
 6. **What programs see (done).** The kernel keeps idle and kernel-thread
    time for each processor. The performance record (`sys_perf`) has one
    entry per processor that runs threads, so the Task Manager draws a

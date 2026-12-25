@@ -9,14 +9,17 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
-- The kernel uses every processor of the machine (ADR-0141): each gets
-  its own descriptor tables, interrupt stacks and data block, and runs
-  threads, with TLB flushes between processors over NMI. `nosmp` on the
-  kernel command line keeps the others waiting, as one processor did
-  everything before. The self-test runs with four processors both ways,
+- The kernel can use every processor of the machine (ADR-0141): each gets
+  its own descriptor tables, interrupt stacks and data block, and with
+  `smp` on the kernel command line runs threads, with TLB flushes between
+  processors over NMI. It stays off by default for now: without `smp` (or
+  with `nosmp`) the others wait, as one processor did everything before.
+  `smp` is experimental: one test run saw threads' vector registers mixed
+  up, and the cause is not known yet (ADR-0141). The self-test runs with four processors three ways (default, `smp`,
+  `nosmp`),
   checks that SSE registers follow threads between processors and logs
   the speed-up of parallel work (about 3x with four under QEMU); every test machine
-  now has two processors, and the R710 test machine starts sixteen.
+  now has two processors (the second waits unless `smp` is set), and the R710 test machine starts sixteen.
 - Containers (V7, ADR-0056, step 5c): named volumes keep a container's
   folder from one run to the next (`containers run -v data:/data`,
   `containers volumes`, `containers rmvol`).

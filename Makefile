@@ -480,6 +480,7 @@ iso: kernel initrd limine
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest-nosmp.iso "selftest nosmp"
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest-smp.iso "selftest smp"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
@@ -2347,7 +2348,9 @@ test-boot-vms: test-deps
 	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
 	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  grep -q "Processors: 4 of 4 started" build/test/selftest-$$fw.log || { echo "FAIL: the other processors did not start"; exit 1; }; \
-	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-$$fw.log || { echo "FAIL: the other processors run no threads"; exit 1; }; \
+	  grep -q "Processors: 4 of 4 started; the others wait (smp turns them on)" build/test/selftest-$$fw.log || { echo "FAIL: the other processors run threads without smp"; exit 1; }; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-smp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-smp-$$fw.log || { echo "FAIL: the other processors run no threads"; exit 1; }; \
 	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-nosmp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  grep -q "Processors: 4 of 4 started; the others wait (nosmp)" build/test/selftest-nosmp-$$fw.log || { echo "FAIL: nosmp did not keep the other processors waiting"; exit 1; }; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
