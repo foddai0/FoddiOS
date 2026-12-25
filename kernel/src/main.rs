@@ -34,6 +34,7 @@ mod rtc;
 mod sched;
 mod selftest;
 mod serial;
+mod smp;
 mod stats;
 mod sync;
 mod syscall;
@@ -132,6 +133,17 @@ extern "C" fn kmain() -> ! {
         sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
     ));
 
+    // Off by default until the vector-register check seen once on two
+    // processors is explained (ADR-0141): `smp` turns it on, `nosmp` wins.
+    let scheduling = has_flag("smp") && !has_flag("nosmp");
+    let (online, all) = smp::start(scheduling);
+    if all > 1 && scheduling {
+        log::ok(format_args!("Processors: {online} of {all} started, all of them run threads"));
+    } else if all > 1 {
+        let why = if has_flag("nosmp") { "nosmp" } else { "smp turns them on" };
+        log::ok(format_args!("Processors: {online} of {all} started; the others wait ({why})"));
+    }
+
     if has_flag("panicrecord") {
         // The first start panics and halts; the test resets the machine, and
         // the second one must find the record (ADR-0088).
@@ -189,7 +201,7 @@ extern "C" fn kmain() -> ! {
     let brand = arch::cpu::brand();
     let brand_len = brand.iter().position(|&b| b == 0).unwrap_or(brand.len());
     log::ok(format_args!(
-        "Processor: {} ({} detected, 1 in use{})",
+        "Processor: {} ({} detected{})",
         core::str::from_utf8(&brand[..brand_len]).unwrap_or("?"),
         madt.cpus.max(1),
         if arch::cpu::in_virtual_machine() { ", virtual machine" } else { "" }

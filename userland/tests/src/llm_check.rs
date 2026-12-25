@@ -120,23 +120,42 @@ extern "C" fn second(arg: u64) -> ! {
     syscall::thread_exit(arg)
 }
 
-/// Two threads compute with different values in the wide registers.
-fn wide_registers() -> bool {
+/// Starts the second thread of [`wide_registers`] on a fresh stack.
+/// Fails when memory is short, which says nothing about the registers.
+fn start_second() -> bool {
     let Ok(mem) = libfoddi::ipc::mem_create(STACK_SIZE) else { return false };
-    if libfoddi::ipc::mem_map(mem, STACK).is_err() {
-        return false;
-    }
+    let mapped = libfoddi::ipc::mem_map(mem, STACK).is_ok();
     let _ = libfoddi::ipc::cap_close(mem);
     let entry = second as *const () as u64;
     // As after a call: the stack pointer is 8 below a multiple of 16.
-    if syscall::thread_create(entry, STACK + STACK_SIZE - 8, STACK) <= 0 {
+    if !mapped {
         return false;
+    }
+    if syscall::thread_create(entry, STACK + STACK_SIZE - 8, STACK) <= 0 {
+        let _ = libfoddi::ipc::mem_unmap(STACK);
+        return false;
+    }
+    true
+}
+
+/// Two threads compute with different values in the wide registers.
+/// `None` when the second thread could not be started (no memory left
+/// for its stack, even after waiting a little).
+fn wide_registers() -> Option<bool> {
+    SECOND.store(0, Ordering::Release);
+    let mut tries = 0;
+    while !start_second() {
+        tries += 1;
+        if tries == 10 {
+            return None;
+        }
+        syscall::sleep_ms(200);
     }
     let kept = keeps(0xaaaa_aaaa_aaaa_aaaa, 300);
     while SECOND.load(Ordering::Acquire) == 0 {
         syscall::futex_wait(SECOND.as_ptr(), 0, syscall::FOREVER);
     }
-    kept && SECOND.load(Ordering::Acquire) == 1
+    Some(kept && SECOND.load(Ordering::Acquire) == 1)
 }
 
 fn read(disk: &mut Mount, path: &str) -> Option<Vec<u8>> {
@@ -577,11 +596,18 @@ fn main() -> i32 {
     let level = foddi_llm::kernels::level();
     println!("llm-check: kernels for {}", level.name());
     if level == foddi_llm::kernels::Level::Avx2 {
-        if wide_registers() {
-            println!("llm-check: the wide registers of two threads are kept");
-        } else {
-            println!("llm-check: the wide registers of two threads are NOT kept");
-            failed += 1;
+        match wide_registers() {
+            Some(true) => println!("llm-check: the wide registers of two threads are kept"),
+            Some(false) => {
+                println!("llm-check: the wide registers of two threads are NOT kept");
+                failed += 1;
+            }
+            None => {
+                println!(
+                    "llm-check: the wide registers were not checked: no memory for a second thread"
+                );
+                failed += 1;
+            }
         }
     }
     for name in MODELS {

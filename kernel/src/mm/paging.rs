@@ -300,6 +300,14 @@ pub unsafe fn switch_root(root: u64) {
     }
 }
 
+/// Drops this processor's cached translations of the address space in use
+/// (the kernel maps nothing global), by loading CR3 again.
+pub fn flush_local() {
+    let root = read_cr3();
+    // SAFETY: CR3 gets the root it already holds.
+    unsafe { asm!("mov cr3, {}", in(reg) root, options(nostack, preserves_flags)) };
+}
+
 /// Physical address of the PML4 in use.
 pub fn active_root() -> u64 {
     read_cr3()

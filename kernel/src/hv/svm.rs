@@ -583,7 +583,26 @@ pub fn run(
                 exit::MSR_READ
             }
         }
-        VMEXIT_SHUTDOWN => exit::SHUTDOWN,
+        VMEXIT_SHUTDOWN => {
+            // The monitor only learns that the guest is gone; the state it
+            // stopped in goes to the kernel log, for the bug report.
+            crate::log::warn(format_args!(
+                "Virtualization: guest triple fault at rip {rip:#x} rsp {:#x} cr0 {:#x} cr2 {:#x} \
+                 cr3 {:#x} cr4 {:#x} efer {:#x} idt {:#x}/{:#x} cs {:#x}/{:#x} event {:#x}",
+                r64(vmcb, RSP),
+                r64(vmcb, CR0),
+                r64(vmcb, CR2),
+                r64(vmcb, CR3),
+                r64(vmcb, CR4),
+                r64(vmcb, EFER),
+                r64(vmcb, SEG_IDTR + 8),
+                r32(vmcb, SEG_IDTR + 4),
+                r64(vmcb, SEG_ES + 0x10) & 0xffff,
+                r64(vmcb, SEG_ES + 0x10) >> 16 & 0xffff,
+                r64(vmcb, EVENT_INJ),
+            ));
+            exit::SHUTDOWN
+        }
         VMEXIT_VMMCALL => exit::VMMCALL,
         VMEXIT_VINTR => {
             // Withdraw the virtual interrupt request.

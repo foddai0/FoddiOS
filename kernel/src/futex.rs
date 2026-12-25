@@ -7,8 +7,10 @@
 //! Waiters are found by process and address: a futex is private to the
 //! threads of one process.
 //!
-//! Single CPU: the check of the word and the blocking happen with
-//! interrupts disabled, so a wake-up cannot slip in between.
+//! The check of the word and the listing of the waiter happen under the
+//! waiters' lock, so a wake-up on another processor cannot slip in
+//! between (ADR-0141); one that comes before the thread has blocked makes
+//! its block return at once (see `sched::wake`).
 
 use crate::arch::context::without_interrupts;
 use crate::arch::interrupts;
@@ -48,13 +50,18 @@ pub fn wait(
     let deadline = timeout_ms
         .map(|ms| interrupts::ticks() + ms.div_ceil(1000 / interrupts::TICK_HZ as u64).max(1));
     let blocked = without_interrupts(|| {
+        // The word is read and the waiter listed under the lock that
+        // `wake` takes, so a change and its wake on another processor
+        // come either before the read or after the waiter is listed.
+        let mut waiters = WAITERS.lock();
         let value = read()?;
         if value != expected {
             return Some(false);
         }
-        WAITERS.lock().push(Waiter { pid, address, thread: me });
+        waiters.push(Waiter { pid, address, thread: me });
         sched::note_wait(sched::Wait::Futex(address));
         sched::prepare_block_until(deadline);
+        drop(waiters);
         sched::schedule();
         Some(true)
     })?;

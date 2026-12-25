@@ -28,6 +28,7 @@ mod jobs;
 mod pull;
 mod run;
 mod store;
+mod volumes;
 
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -56,7 +57,6 @@ fn test_list(disk: &mut Mount) -> String {
     String::from_utf8(buf).unwrap_or_default()
 }
 
-/// `outer:inner`, two ports.
 /// `outer:inner`, with the outer port in the range netd publishes
 /// (1024 to 49151: never a system port, never one of NAT's own).
 fn port_pair(text: &str) -> Option<(u16, u16)> {
@@ -65,20 +65,33 @@ fn port_pair(text: &str) -> Option<(u16, u16)> {
     ((1024..49152).contains(&o) && i != 0).then_some((o, i))
 }
 
-/// A test list line `run [-p outer:inner]... <name> [args]`.
+/// A test list line `run [-p outer:inner | -v name:/path]... <name> [args]`.
 fn run_test(disk: &mut Mount, line: &str) {
     let mut words = line.split_whitespace().peekable();
     let mut ports = Vec::new();
-    while words.peek() == Some(&"-p") {
-        words.next();
-        match words.next().and_then(port_pair) {
-            Some(p) => ports.push(p),
-            None => return,
+    let mut volumes = Vec::new();
+    loop {
+        match words.peek() {
+            Some(&"-p") => {
+                words.next();
+                match words.next().and_then(port_pair) {
+                    Some(p) => ports.push(p),
+                    None => return,
+                }
+            }
+            Some(&"-v") => {
+                words.next();
+                match words.next().and_then(volumes::pair) {
+                    Some(v) => volumes.push(v),
+                    None => return,
+                }
+            }
+            _ => break,
         }
     }
     let Some(name) = words.next() else { return };
     let args: Vec<String> = words.map(String::from).collect();
-    jobs::run_now(disk, jobs::Request::Run(String::from(name), args, ports));
+    jobs::run_now(disk, jobs::Request::Run(String::from(name), args, ports, volumes));
 }
 
 /// The registry host of an image name, without its port.
@@ -151,6 +164,25 @@ fn answer(
             }
             r.data = [list.len() as u64, put(buf, text.as_bytes()), 0, 0, 0, 0];
         }
+        CT_VOLUMES => {
+            let d = disk.as_mut().ok_or(EIO)?;
+            let mut text = String::new();
+            let list = volumes::list(d);
+            for (name, size) in &list {
+                text.push_str(name);
+                text.push('\t');
+                text.push_str(&size.to_string());
+                text.push('\n');
+            }
+            r.data = [list.len() as u64, put(buf, text.as_bytes()), 0, 0, 0, 0];
+        }
+        CT_VOLUME_REMOVE => {
+            let name = String::from(request_text(buf, msg.data[0])?);
+            if jobs::busy() {
+                return Err(EBUSY);
+            }
+            volumes::remove(disk.as_mut().ok_or(EIO)?, &name)?;
+        }
         CT_PULL => {
             let name = String::from(request_text(buf, msg.data[0])?);
             let host = registry_host(&name).ok_or(EINVAL)?;
@@ -178,16 +210,37 @@ fn answer(
             for _ in 0..msg.data[1].min(8) {
                 ports.push(parts.next().as_deref().and_then(port_pair).ok_or(EINVAL)?);
             }
+            // Then data[2] volumes, `name:/path`.
+            let mut vols: Vec<(String, String)> = Vec::new();
+            if msg.data[1] > 8 || msg.data[2] > volumes::MAX as u64 {
+                return Err(EINVAL);
+            }
+            for _ in 0..msg.data[2] {
+                let v = parts.next().as_deref().and_then(volumes::pair).ok_or(EINVAL)?;
+                if vols.iter().any(|(n, at)| *n == v.0 || volumes::overlap(at, &v.1)) {
+                    return Err(EINVAL);
+                }
+                vols.push(v);
+            }
             let name = parts.next().filter(|n| !n.is_empty()).ok_or(EINVAL)?;
             let args: Vec<String> = parts.collect();
             let d = disk.as_mut().ok_or(EIO)?;
             pull::image(d, &name)?;
-            println!(
-                "containersd: run of {name} asked for ({} arguments, {} published ports)",
-                args.len(),
-                ports.len()
-            );
-            jobs::start(jobs::Request::Run(name, args, ports))?;
+            if vols.is_empty() {
+                println!(
+                    "containersd: run of {name} asked for ({} arguments, {} published ports)",
+                    args.len(),
+                    ports.len()
+                );
+            } else {
+                println!(
+                    "containersd: run of {name} asked for ({} arguments, {} published ports, {} volumes)",
+                    args.len(),
+                    ports.len(),
+                    vols.len()
+                );
+            }
+            jobs::start(jobs::Request::Run(name, args, ports, vols))?;
         }
         CT_JOB => {
             r.data = jobs::last(|o| {
@@ -248,6 +301,7 @@ fn main() -> i32 {
     let mut disk = match Mount::connect(VFS, "disk", DISK_BUF) {
         Ok(mut disk) => match store::prepare(&mut disk) {
             Ok(()) => {
+                volumes::prepare(&mut disk);
                 let n = store::images(&mut disk).len();
                 println!("containersd: ready, {n} images in {}", store::ROOT);
                 pull_tests(&mut disk);

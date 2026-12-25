@@ -156,8 +156,8 @@ fn find(arg0: &str, env: &[String]) -> String {
 
 /// In the child, after `clone` with the new namespaces: never returns
 /// unless something failed.
-pub fn start(spec: &Spec) -> Failed {
-    match prepare(spec) {
+pub fn start(spec: &Spec, volumes: &[crate::volume::Volume]) -> Failed {
+    match prepare(spec, volumes) {
         Ok((program, env)) => Failed("start the program", execve(&program, &spec.args, &env)),
         Err(f) => f,
     }
@@ -193,7 +193,10 @@ pub fn network() {
     }
 }
 
-fn prepare(spec: &Spec) -> core::result::Result<(String, Vec<String>), Failed> {
+fn prepare(
+    spec: &Spec,
+    volumes: &[crate::volume::Volume],
+) -> core::result::Result<(String, Vec<String>), Failed> {
     if spec.args.is_empty() {
         return Err(Failed("find the command (the image has none)", 22));
     }
@@ -206,9 +209,11 @@ fn prepare(spec: &Spec) -> core::result::Result<(String, Vec<String>), Failed> {
     step("make /proc", ensure_dir(&proc_dir, 0o555))?;
     step("mount /proc", mount("proc", &proc_dir, "proc", MS_NOSUID | MS_NODEV | MS_NOEXEC, ""))?;
     step("make /dev", make_dev())?;
+    step("mount the volumes", crate::volume::mount_all(ROOT, volumes))?;
     step("change the root", chroot(ROOT))?;
     step("change the root", chdir("/"))?;
     let (uid, gid) = ids(&spec.user)?;
+    step("give the new volumes to the user", crate::volume::give_new(volumes, uid, gid))?;
     let workdir = if spec.workdir.is_empty() { "/" } else { spec.workdir.as_str() };
     // The image's working folder is created if missing, as other
     // container engines do; it belongs to the container's user.

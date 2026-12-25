@@ -32,6 +32,8 @@ pub const MS_NOSUID: u64 = 2;
 pub const MS_NODEV: u64 = 4;
 pub const MS_NOEXEC: u64 = 8;
 pub const MS_REC: u64 = 16384;
+pub const MS_BIND: u64 = 4096;
+pub const MS_REMOUNT: u64 = 32;
 pub const MS_PRIVATE: u64 = 1 << 18;
 pub const CLONE_NEWNS: u64 = 0x0002_0000;
 pub const CLONE_NEWUTS: u64 = 0x0400_0000;
@@ -157,6 +159,46 @@ pub fn mode(dir: i32, path: &str) -> Result<u32> {
     stat_mode(dir, path, 0)
 }
 
+/// What `lstat` says of a path (not following a final link).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stat {
+    pub mode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u64,
+    pub mtime: u64,
+}
+
+pub fn lstat(dir: i32, path: &str) -> Result<Stat> {
+    let p = c(path)?;
+    // struct stat on x86-64: st_mode u32 at 24, st_uid at 28, st_gid at
+    // 32, st_size i64 at 48, st_mtime i64 at 88.
+    let mut st = [0u8; 144];
+    call!(262, dir, p.as_ptr(), st.as_mut_ptr(), AT_SYMLINK_NOFOLLOW)?;
+    let u32_at = |i: usize| u32::from_ne_bytes([st[i], st[i + 1], st[i + 2], st[i + 3]]);
+    let i64_at = |i: usize| {
+        let mut b = [0u8; 8];
+        b.copy_from_slice(&st[i..i + 8]);
+        i64::from_ne_bytes(b)
+    };
+    Ok(Stat {
+        mode: u32_at(24),
+        uid: u32_at(28),
+        gid: u32_at(32),
+        size: i64_at(48).max(0) as u64,
+        mtime: i64_at(88).max(0) as u64,
+    })
+}
+
+/// The target of the symbolic link `path`.
+pub fn readlinkat(dir: i32, path: &str) -> Result<Vec<u8>> {
+    let p = c(path)?;
+    let mut buf = alloc::vec![0u8; 4096];
+    let n = call!(267, dir, p.as_ptr(), buf.as_mut_ptr(), buf.len())?;
+    buf.truncate(n);
+    Ok(buf)
+}
+
 fn stat_mode(dir: i32, path: &str, flags: i32) -> Result<u32> {
     let p = c(path)?;
     // struct stat on x86-64: st_mode is the u32 at offset 24.
@@ -201,6 +243,14 @@ pub fn getdents(fd: i32, buf: &mut [u8]) -> Result<usize> {
 
 /// The names in a directory (without `.` and `..`).
 pub fn list_dir(dir: i32, path: &str) -> Result<Vec<alloc::string::String>> {
+    Ok(list_dir_bytes(dir, path)?
+        .into_iter()
+        .map(|n| alloc::string::String::from_utf8_lossy(&n).into_owned())
+        .collect())
+}
+
+/// The names in a directory as stored (without `.` and `..`).
+pub fn list_dir_bytes(dir: i32, path: &str) -> Result<Vec<Vec<u8>>> {
     let fd = openat(dir, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW, 0)?;
     let mut names = Vec::new();
     let mut buf = alloc::vec![0u8; 8192];
@@ -223,7 +273,7 @@ pub fn list_dir(dir: i32, path: &str) -> Result<Vec<alloc::string::String>> {
             let end = name.iter().position(|&b| b == 0).unwrap_or(name.len());
             let name = &name[..end];
             if name != b"." && name != b".." {
-                names.push(alloc::string::String::from_utf8_lossy(name).into_owned());
+                names.push(name.to_vec());
             }
             at += reclen;
         }

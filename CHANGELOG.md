@@ -9,11 +9,57 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- A virtual machine that stops with a triple fault leaves the guest's
+  registers in the kernel log (AMD-V), for the bug report.
+- The kernel can use every processor of the machine (ADR-0141): each gets
+  its own descriptor tables, interrupt stacks and data block, and with
+  `smp` on the kernel command line runs threads, with TLB flushes between
+  processors over NMI. It stays off by default for now: without `smp` (or
+  with `nosmp`) the others wait, as one processor did everything before.
+  `smp` is experimental: one test run saw threads' vector registers mixed
+  up, and the cause is not known yet (ADR-0141). The self-test runs with four processors three ways (default, `smp`,
+  `nosmp`),
+  checks that SSE registers follow threads between processors and logs
+  the speed-up of parallel work (about 3x with four under QEMU); every test machine
+  now has two processors (the second waits unless `smp` is set), and the R710 test machine starts sixteen.
+- Containers (V7, ADR-0056, step 5c): named volumes keep a container's
+  folder from one run to the next (`containers run -v data:/data`,
+  `containers volumes`, `containers rmvol`).
 - Windows programs: Chromium's content_shell loads a page in winrun in one process (day 46, ADR-0133): GDI regions, DirectWrite factories 1 to 3 and glyph run analysis, accessibility stubs, named pipes and files passed to children, handle access, process parameters in the PEB.
 - Windows programs: content_shell runs in its multi-process mode (day 47): handles a child made itself can be duplicated out of it, as Chromium's Mojo does.
 - Windows programs: content_shell opens on the desktop from a Start menu shortcut, and the shell passes a shortcut's arguments (day 48); a program's children load its image from its memory instead of the disk; the file servers keep 512 open files; several processes can append to one file.
 - Windows programs: content_shell draws its page in a window on the desktop (in one process for now) and gets mouse clicks; the winapps test checks the page's pixels and a click (day 48b).
 - Windows programs: text in content_shell's pages. DirectWrite maps Windows font names (Arial, Segoe UI, Courier New...) to the bundled fonts, builds font collections from font files a program hands it, and gives the bitmap fonts OpenType tables and glyph outlines; the boot image carries the bundled font faces as files (day 48c).
+
+### Changed
+- The Chrome 160 and Spotify installer sums used by `tools/fetch-winapp.sh`
+  are pinned, with their Google LLC and Spotify AB signatures checked.
+  Chrome is a trademark of Google LLC and Spotify of Spotify AB; FoddiOS is
+  not affiliated with or endorsed by either.
+- The FAT server writes large files and creates many files faster: a
+  write continues the file's cluster chain from where the last request
+  ended instead of walking it from the start (writing a file in order no
+  longer slows down as it grows), and a new long name's short alias is
+  chosen in one pass over the folder instead of one pass for each `~N`
+  already taken. `fs-check` times a 4 MiB write and 64 files with the
+  same long start in one folder in the desktop test, and `make test`
+  checks that it finishes.
+
+### Fixed
+- `tools/chromium.sh` unpacks Chromium's content_shell with Python's
+  zipfile module, so the Windows programs test needs no `unzip` program on
+  the build machine.
+- An NMI that reaches a processor during the first instructions of a
+  system call (between the two `swapgs`) finds that processor's data
+  again (ADR-0141): there the two GS bases are swapped, and the handler
+  read a user address as the processor's block, so a TLB flush could go
+  unanswered and stop the processor that asked for it.
+- `llm-check` no longer reports the wide registers of two threads as not
+  kept when it could not start its second thread: with memory short it
+  waits and tries again, and otherwise says that the check did not run.
+- The Task Manager shows a chart for each processor that runs threads and
+  counts them under "Cores in use / found"; Windows programs are told the same
+  number of processors and get each one's times. Both said one before.
 
 ## [1.2.1] — 2026-12-24
 

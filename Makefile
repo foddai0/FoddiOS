@@ -488,6 +488,8 @@ iso: kernel initrd limine
 
 test-isos: kernel initrd limine
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest.iso selftest
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest-nosmp.iso "selftest nosmp"
+	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/selftest-smp.iso "selftest smp"
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panictest.iso panictest
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/panicrecord.iso panicrecord
 	tools/mkiso.sh $(KERNEL) $(INITRD) build/test/divtest.iso divtest
@@ -1248,7 +1250,9 @@ CONTAINER_RUN_LINES := $(CONTAINER_TEST_LINES) \
 # (step 5b): port 80 is refused by the Terminal (below 1024), and test/hello
 # with -p 9080:8080 --serve (port 8080) answers a connection made
 # from this machine through QEMU's forward of port 18480; then the image
-# list and the removal of an image never pulled.
+# list and the removal of an image never pulled. Volumes (step 5c):
+# test/hello --keep=/d/n counts its runs in the volume t, so the second
+# run says 2; then the volume list and its removal.
 CT_HELLO_REF := registry.foddios.test:8456/test/hello:1
 CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:welcome:_ready seen:test/nothere:1:_the_image_has_not_been_pulled wait:2 app:terminal until:terminal:_ready wait:1 \
@@ -1267,6 +1271,14 @@ CONTAINER_TERM_SCRIPT = wait:1 $(SETUP_DISK_KEYS) \
   until:netd:_TCP_port_9080_published_to_192.168.137.130:8080 until:vm30:_hello:_listening_on_port_8080 \
   tcp:18480:Hello_from_a_container_over_the_network until:vm30:_hello:_answered_a_connection \
   until:netd:_TCP_port_9080_no_longer_published until:terminal:_the_container_printed wait:0.5 \
+  type:containers_run_-v_t:/d_$(CT_HELLO_REF)_--keep=/d/n ret until:vm30:_hello:_run_1_of_this_volume \
+  until:containersd:_volume_t_saved until:terminal:_the_container_printed wait:0.5 \
+  type:containers_run_-v_t:/d_$(CT_HELLO_REF)_--keep=/d/n ret until:vm30:_hello:_run_2_of_this_volume \
+  until:containersd:_volume_t_saved until:terminal:_the_container_printed wait:0.5 \
+  type:containers_volumes ret until:terminal:_>_t__ wait:0.5 \
+  type:containers_rmvol_t ret until:terminal:_>_Cancellare_il_volume_t wait:0.5 s \
+  until:containersd:_volume_t_removed wait:0.5 \
+  type:containers_volumes ret until:terminal:_>_Ancora_nessun_volume wait:0.5 \
   type:containers_images ret until:terminal:_>_$(CT_HELLO_REF)__sha256: wait:0.5 \
   type:containers_rmi_registry.foddios.test:8456/test/bad:1 ret until:immagine_non_trovata wait:1 \
   dump:build/screen-containers-$$fw.ppm
@@ -1286,7 +1298,12 @@ CONTAINER_TERM_LINES := "terminal: $$ containers pull $(CT_HELLO_REF) (0 argumen
 	"containersd: run of $(CT_HELLO_REF) asked for (1 arguments, 1 published ports)" \
 	"terminal: > Porte pubblicate (chiunque sia su questa rete locale" "terminal: $$ containers run -p (3 arguments)" \
 	"vm30: ct-agent: the network is up" "netd: TCP port 9080 published to 192.168.137.130:8080 (local network only)" \
-	"vm30: hello: answered a connection" "netd: TCP port 9080 no longer published"
+	"vm30: hello: answered a connection" "netd: TCP port 9080 no longer published" \
+	"containersd: run of $(CT_HELLO_REF) asked for (1 arguments, 0 published ports, 1 volumes)" \
+	"terminal: > Volumi (conservati senza cifratura" "vm30: ct-agent: 1 volumes ready" \
+	"vm30: hello: run 1 of this volume" "vm30: ct-agent: 1 volumes saved (" "containersd: volume t saved (" \
+	"vm30: hello: run 2 of this volume" "terminal: > t  " "terminal: > Cancellato il volume t" "terminal: the user confirmed the deletion of a volume" \
+	"containersd: volume t removed" "terminal: > Ancora nessun volume."
 
 # The boot tests, in parts so that no recipe nears the shell's limit of
 # 128 KiB for one command (Linux MAX_ARG_STRLEN). New checks go into the
@@ -1306,6 +1323,7 @@ test-boot-desktop: test-deps
 	  $(call classic-bar,build/disk-$$fw.img); \
 	  printf 'auto=1\nserver=10.0.2.2:10123\nzone=Europe/Rome\n' | mcopy -i build/disk-$$fw.img - ::/FoddiOS/time.conf; \
 	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/sharing; \
+	  echo on | mcopy -i build/disk-$$fw.img - ::/FoddiOS/fs-check-speed; \
 	  mmd -i build/disk-$$fw.img ::/FoddiOS/llm-test; \
 	  mcopy -i build/disk-$$fw.img build/test-keys/chain-ec.pem ::/docs/test-chain.pem; \
 	  mcopy -i build/disk-$$fw.img build/llm/*.gguf build/llm/*.expect ::/FoddiOS/llm-test/; \
@@ -1389,7 +1407,7 @@ test-boot-desktop: test-deps
 	      "browser: loaded https://foddios.test:8443/web/app.html (status 200" \
 	      "virtio-blk: ready, 131072 sectors" "fat: FAT32 volume mounted" "fs-check: /boot/init (file" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/docs/A long file name.txt: Long file names work too." \
-	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: done" \
+	      "fs-check: /disk/big.bin 200000 bytes, content ok" "fs-check: write checks ok" "fs-check: speed ok" "fs-check: done" \
 	      "virtio-net: ready" "netd: DHCP lease 10.0.2.15" "net-check: ping 10.0.2.2: reply in" "net-check: done" \
 	      "settings: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" \
 	      "netd: manual IPv4 address 10.0.2.15/24, gateway 10.0.2.2, DNS 10.0.2.3" "settings: gateway 10.0.2.2 answered in" \
@@ -2337,7 +2355,13 @@ test-boot-vms: test-deps
 	  if grep -q "display: this machine's screens are locked" build/test/servertest-$$fw.log; then echo "FAIL: the server's console gave way to the padlock"; exit 1; fi; \
 	  python3 tools/check-screen.py build/screen-server-$$fw.ppm has=6383c6 || exit 1; \
 	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
-	  tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started" build/test/selftest-$$fw.log || { echo "FAIL: the other processors did not start"; exit 1; }; \
+	  grep -q "Processors: 4 of 4 started; the others wait (smp turns them on)" build/test/selftest-$$fw.log || { echo "FAIL: the other processors run threads without smp"; exit 1; }; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-smp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-smp-$$fw.log || { echo "FAIL: the other processors run no threads"; exit 1; }; \
+	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-nosmp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
+	  grep -q "Processors: 4 of 4 started; the others wait (nosmp)" build/test/selftest-nosmp-$$fw.log || { echo "FAIL: nosmp did not keep the other processors waiting"; exit 1; }; \
 	  tools/qemu-test.sh build/test/nopittest.iso $$fw pass "no working PIT" "ALL TESTS PASSED" || exit 1; \
 	  tools/qemu-test.sh build/test/panictest.iso $$fw fail "KERNEL PANIC" "panic test requested" || exit 1; \
 	  QEMU_REBOOT=1 QEMU_KEYS_AFTER="*** KERNEL PANIC ***" QEMU_KEYS="wait:2 mon:system_reset" tools/qemu-test.sh build/test/panicrecord.iso $$fw pass \
@@ -2824,9 +2848,11 @@ test-containers: test-deps
 	  QEMU_NET=1 QEMU_HOSTFWD=tcp:127.0.0.1:18480-:9080 QEMU_DISK=build/test/disk-ct-$$fw.img QEMU_DISK_RW=1 QEMU_CPU=qemu64,+svm,+npt QEMU_MEM=1536M QEMU_IDLE_TIMEOUT=600 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="$(CONTAINER_TERM_SCRIPT)" \
 	    tools/qemu-test.sh build/test/containers.iso $$fw timeout $(CONTAINER_RUN_LINES) $(CONTAINER_TERM_LINES) || exit 1; \
+	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/volumes/t.tar >/dev/null 2>&1 \
+	    || { echo "FAIL: the removed volume was left behind"; exit 1; }; \
 	  ! mdir -i build/test/disk-ct-$$fw.img ::/FoddiOS/containers/host/disk.img >/dev/null 2>&1 \
 	    || { echo "FAIL: the job disk was left behind"; exit 1; }; \
-	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 6 \
+	  test "$$(grep -ac 'netd: NAT switch port for 02:fd:00:00:00:1e' build/test/containers-$$fw.log)" -eq 8 \
 	    || { echo "FAIL: a later container host did not get its switch port back"; exit 1; }; \
 	  tools/check-container-store.sh build/test/disk-ct-$$fw.img || exit 1; \
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
@@ -3368,7 +3394,7 @@ test-r710: $(DISK)
 	for fw in bios uefi; do \
 	  cp $(DISK) build/disk-r710.img; \
 	  QEMU_R710=1 QEMU_MEM=6G QEMU_RAID=megasas QEMU_COM2=1 QEMU_DISK=build/disk-r710.img QEMU_DISK_RW=1 QEMU_IDLE_TIMEOUT=90 QEMU_SETTLE=5 \
-	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected, 1 in use" \
+	    tools/qemu-test.sh build/test/com2test.iso $$fw timeout "Log also on COM2" "Processor: Westmere" "(16 detected" "Processors: 16 of 16 started" \
 	      "RAID controller (MegaRAID / Dell PERC: supported)" "megaraid: firmware ready" \
 	      "megaraid: virtual disk 0: 131072 sectors (64 MiB), optimal" "fat: FAT32 volume mounted" \
 	      "fs-check: /disk/hello.txt: Ciao dal disco di FoddiOS!" "fs-check: /disk/big.bin 200000 bytes, content ok" \

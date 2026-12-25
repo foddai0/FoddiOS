@@ -16,9 +16,19 @@
 //! ```
 //!
 //! The run spec is text, one `key=value` per line: `hostname`, `user`,
-//! `workdir`, then `arg` and `env` repeated in order. Values cannot hold
-//! a newline or a NUL. The layers are the image's layer blobs, unchanged.
-//! The image is padded to whole 512-byte sectors and ends with the *log*
+//! `workdir`, then `arg` and `env` repeated in order, then `volume` (a
+//! path in the container) repeated and `volume_out` (the size of the
+//! volume region, below). Values cannot hold a newline or a NUL. The
+//! records are the image's layer blobs, unchanged, followed by one per
+//! volume: the volume's files as an uncompressed tar archive (step 5c).
+//! The image is padded to whole 512-byte sectors; with volumes, the
+//! *volume region* of `volume_out` bytes comes next ("FODDIVOL", u32
+//! count, u32 flags (1: the files did not fit, nothing was saved), a u64
+//! length per volume, at byte 96 the SHA-256 of each archive, zeros up to
+//! 512 bytes, then the archives one after the other), which the agent
+//! writes when the container ends (the archives first, then the header).
+//! It ends
+//! with the *log*
 //! ([`LOG_SIZE`] bytes: "FODDILOG", u32 length, u32 flags (1: the start
 //! was cut off), then the last bytes the container printed) and the
 //! *result* sector, both written by the agent before the guest stops:
@@ -51,6 +61,13 @@ pub const LOG_MAGIC: &[u8; 8] = b"FODDILOG";
 const LOG_HEAD: usize = 16;
 /// Most bytes of output the log keeps.
 pub const LOG_MAX: usize = LOG_SIZE - LOG_HEAD;
+/// Most volumes one container may have.
+pub const MAX_VOLUMES: usize = 8;
+pub const VOLUME_MAGIC: &[u8; 8] = b"FODDIVOL";
+/// The largest archive of one volume.
+pub const MAX_VOLUME_ARCHIVE: u64 = 64 << 20;
+/// The volume region's header; the archives follow it.
+pub const VOLUME_HEAD: usize = SECTOR;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -130,6 +147,11 @@ pub struct Spec {
     pub workdir: String,
     pub args: Vec<String>,
     pub env: Vec<String>,
+    /// Paths in the container where the volumes go, in record order.
+    pub volumes: Vec<String>,
+    /// Size of the volume region (a multiple of [`SECTOR`]; 0 without
+    /// volumes).
+    pub volume_out: u64,
 }
 
 fn clean(v: &str) -> Result<&str, Error> {
@@ -154,6 +176,15 @@ impl Spec {
         }
         for e in &self.env {
             line("env", e)?;
+        }
+        if self.volumes.len() > MAX_VOLUMES || !self.volume_out.is_multiple_of(SECTOR as u64) {
+            return Err(Error::Malformed);
+        }
+        for v in &self.volumes {
+            line("volume", v)?;
+        }
+        if self.volume_out != 0 {
+            line("volume_out", &alloc::format!("{}", self.volume_out))?;
         }
         if out.len() > MAX_SPEC {
             return Err(Error::Malformed);
@@ -183,8 +214,16 @@ impl Spec {
                 "workdir" => spec.workdir = v,
                 "arg" => spec.args.push(v),
                 "env" => spec.env.push(v),
+                "volume" => spec.volumes.push(v),
+                "volume_out" => spec.volume_out = v.parse().map_err(|_| Error::Malformed)?,
                 _ => {}
             }
+        }
+        if spec.volumes.len() > MAX_VOLUMES
+            || !spec.volume_out.is_multiple_of(SECTOR as u64)
+            || (spec.volume_out != 0 && spec.volume_out < VOLUME_HEAD as u64)
+        {
+            return Err(Error::Malformed);
         }
         Ok(spec)
     }
@@ -296,6 +335,63 @@ pub fn padding(size: u64) -> usize {
     (SECTOR as u64 - size % SECTOR as u64) as usize % SECTOR + LOG_SIZE + SECTOR
 }
 
+/// [`padding`] for a job with a volume region of `volume_out` bytes,
+/// which comes before the log.
+pub fn padding_with_volumes(size: u64, volume_out: u64) -> usize {
+    padding(size) + volume_out as usize
+}
+
+/// Where the volume region of a disk of `disk_size` bytes starts.
+pub fn volume_offset(disk_size: u64, volume_out: u64) -> u64 {
+    log_offset(disk_size).saturating_sub(volume_out)
+}
+
+const VOLUME_DIGESTS: usize = 96;
+
+/// The volume region's header for archives of the given lengths and
+/// SHA-256 digests (`cut`: they did not fit, and `archives` is empty).
+pub fn volume_head(archives: &[(u64, [u8; 32])], cut: bool) -> [u8; VOLUME_HEAD] {
+    let mut h = [0u8; VOLUME_HEAD];
+    h[..8].copy_from_slice(VOLUME_MAGIC);
+    let n = archives.len().min(MAX_VOLUMES);
+    h[8..12].copy_from_slice(&(n as u32).to_le_bytes());
+    h[12..16].copy_from_slice(&(cut as u32).to_le_bytes());
+    for (i, (l, d)) in archives[..n].iter().enumerate() {
+        h[16 + 8 * i..24 + 8 * i].copy_from_slice(&l.to_le_bytes());
+        h[VOLUME_DIGESTS + 32 * i..VOLUME_DIGESTS + 32 * (i + 1)].copy_from_slice(d);
+    }
+    h
+}
+
+/// The archives' lengths from a volume region of `volume_out` bytes, or
+/// `Err(true)` when the agent said they did not fit and `Err(false)` when
+/// the region was never written or is malformed.
+pub fn volume_header(head: &[u8], volume_out: u64) -> Result<Vec<(u64, [u8; 32])>, bool> {
+    if head.len() < VOLUME_HEAD || &head[..8] != VOLUME_MAGIC {
+        return Err(false);
+    }
+    if u32_at(head, 12) & 1 != 0 {
+        return Err(true);
+    }
+    let n = u32_at(head, 8) as usize;
+    if n > MAX_VOLUMES {
+        return Err(false);
+    }
+    let archives: Vec<(u64, [u8; 32])> = (0..n)
+        .map(|i| {
+            let mut d = [0u8; 32];
+            d.copy_from_slice(&head[VOLUME_DIGESTS + 32 * i..VOLUME_DIGESTS + 32 * (i + 1)]);
+            (u64_at(head, 16 + 8 * i), d)
+        })
+        .collect();
+    let room = volume_out.saturating_sub(VOLUME_HEAD as u64);
+    let total = archives.iter().try_fold(0u64, |a, &(l, _)| a.checked_add(l));
+    if total.is_none_or(|t| t > room) {
+        return Err(false);
+    }
+    Ok(archives)
+}
+
 /// Where the log of a disk of `disk_size` bytes starts.
 pub fn log_offset(disk_size: u64) -> u64 {
     disk_size.saturating_sub((SECTOR + LOG_SIZE) as u64)
@@ -363,6 +459,8 @@ mod tests {
             workdir: "/app".into(),
             args: vec!["/app/hello".into(), "a b".into(), "".into()],
             env: vec!["PATH=/bin".into(), "X=y=z".into()],
+            volumes: vec!["/data".into()],
+            volume_out: 4096,
         }
     }
 
@@ -428,5 +526,24 @@ mod tests {
         odd[HEADER + 16] = 2;
         assert_eq!(Header::parse(&odd, 1 << 20), Err(Error::Malformed));
         assert_eq!(Spec::parse(b"no equals sign"), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn volumes() {
+        let s = spec();
+        assert_eq!(Spec::parse(s.encode().unwrap().as_bytes()).unwrap(), s);
+        let mut odd = spec();
+        odd.volume_out = 100;
+        assert_eq!(odd.encode(), Err(Error::Malformed));
+        assert_eq!(Spec::parse(b"volume_out=256\n"), Err(Error::Malformed));
+        let disk = 1 << 22;
+        let at = volume_offset(disk, 4096);
+        assert_eq!(at + 4096, log_offset(disk));
+        assert_eq!(padding_with_volumes(0, 4096), LOG_SIZE + SECTOR + 4096);
+        let h = volume_head(&[(100, [1; 32]), (200, [2; 32])], false);
+        assert_eq!(volume_header(&h, 4096), Ok(vec![(100, [1; 32]), (200, [2; 32])]));
+        assert_eq!(volume_header(&h, 512 + 299), Err(false));
+        assert_eq!(volume_header(&volume_head(&[], true), 4096), Err(true));
+        assert_eq!(volume_header(&[0u8; 512], 4096), Err(false));
     }
 }
