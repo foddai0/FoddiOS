@@ -209,11 +209,17 @@ themselves change this, but tell the legal reviewer before accepting any.
    date in `docs/STATUS.md` or the PR. Re-read them when this review is
    updated or a maker announces new terms.
    The developer may instead authorize an AI session in writing to accept
-   the terms in his name; he is then the party to them, as if he had clicked
-   himself. The authorization covers only what it names (on 2026-12-25: the
+   the terms in his name; he is meant to be the party to them, as if he had clicked
+   himself (agency; not checked by a lawyer). The authorization covers only what it names (on 2026-12-25: the
    Chrome and Spotify installers, run only inside FoddiOS in a test VM), it
    is recorded with its date in `docs/STATUS.md`, and it is not a standing
-   permission for other programs or uses.
+   permission for other programs or uses. The session may accept the terms,
+   install the program and start it up to its first window. It never creates
+   an account, signs in, enters or sees a password, or plays, browses or
+   collects content (the Spotify User Guidelines forbid automated access):
+   the developer does those steps by hand, as in (b) below. The session
+   records the date and the version of the terms it accepted in
+   `docs/STATUS.md`.
 2. **Only the official file.** Download only from the address in
    `installers.txt`, keep the SHA-256 pin, and check the Authenticode signer
    (Google LLC; Spotify AB) before pinning a new sum. Never use a mirror, a
