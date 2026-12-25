@@ -10,6 +10,7 @@
 use super::gdt::Tss;
 use core::sync::atomic::{AtomicPtr, AtomicU64, Ordering};
 
+const IA32_GS_BASE: u32 = 0xc000_0101;
 const IA32_KERNEL_GS_BASE: u32 = 0xc000_0102;
 
 /// Offsets used by the `syscall` entry stubs.
@@ -63,11 +64,21 @@ pub fn install(index: u32, tss: *mut Tss) {
 /// The block of the CPU this code runs on. The caller must not move to
 /// another CPU while it uses the result: true with interrupts off, and for
 /// every field fixed at creation.
+///
+/// An NMI or a machine check can arrive between the two `swapgs` of a
+/// `syscall` entry stub. The two bases are swapped there: the MSR holds
+/// the user's GS base, and GS the block. Every block is in the kernel half
+/// and every user base in the lower half, so the sign bit tells the two
+/// cases apart.
 pub fn this() -> &'static PerCpu {
-    let at = super::syscall::read_msr(IA32_KERNEL_GS_BASE) as *const PerCpu;
+    let mut at = super::syscall::read_msr(IA32_KERNEL_GS_BASE);
+    if at >> 63 == 0 {
+        at = super::syscall::read_msr(IA32_GS_BASE);
+    }
     // SAFETY: `install_bsp` or `install` put a static or leaked block
-    // there before this CPU ran anything that calls `this`.
-    unsafe { &*at }
+    // (both in the kernel half) there before this CPU ran anything that
+    // calls `this`; inside the `swapgs` window it is in IA32_GS_BASE.
+    unsafe { &*(at as *const PerCpu) }
 }
 
 impl PerCpu {
