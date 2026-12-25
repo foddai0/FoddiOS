@@ -45,6 +45,9 @@ release moves it under its version when `develop` is merged into `main`.
   checks that it finishes.
 
 ### Fixed
+- `tools/chromium.sh` unpacks Chromium's content_shell with Python's
+  zipfile module, so the Windows programs test needs no `unzip` program on
+  the build machine.
 - An NMI that reaches a processor during the first instructions of a
   system call (between the two `swapgs`) finds that processor's data
   again (ADR-0141): there the two GS bases are swapped, and the handler
