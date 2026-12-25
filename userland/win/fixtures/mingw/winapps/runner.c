@@ -223,9 +223,10 @@ static int log_line(const char *text, const char *needle, char *out, size_t size
  * ends content_shell and its other processes. Then it puts a shortcut in
  * the Start menu, the way an installer would, and waits for content_shell
  * to be started from there: the test on the host opens it through the
- * Start menu and takes a screenshot. The window's inside stays blank for
- * now: the GPU process draws into the browser's window, and drawing into
- * another process's window is not supported yet (ADR-0133). */
+ * Start menu, checks the page's pixels on a screenshot and clicks the red
+ * square. On the desktop it runs in one process (--single-process): with
+ * the page in a renderer process of its own the window's inside stays
+ * blank so far (ADR-0133). */
 #define CHROMIUM_DIR "C:\\winapps\\chromium"
 #define CHROMIUM_FLAGS "--no-sandbox --disable-gpu --disable-gpu-compositing --in-process-gpu"
 #define CHROMIUM_PAGE "file:///C:/winapps/chromium/hello.html"
@@ -244,7 +245,7 @@ static const char *chromium_page =
     "addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {"
     " console.log('FoddiOS page ' + 'ready');"
     " if (location.search == '?alone') setTimeout(() => window.close(), 500);"
-    " if (location.search == '?desktop') setTimeout(() => window.close(), 20000); })));"
+    " if (location.search == '?desktop') setTimeout(() => window.close(), 300000); })));"
     "addEventListener('mousedown', e => {"
     " console.log('FoddiOS click on ' + e.target.id + ' at ' + e.clientX + ',' + e.clientY);"
     " setTimeout(() => window.close(), 200); });"
@@ -354,7 +355,7 @@ static void chromium_on_desktop(void)
     }
     sl->lpVtbl->SetPath(sl, L"" CHROMIUM_DIR "\\content_shell.exe");
     sl->lpVtbl->SetArguments(sl, L"" CHROMIUM_FLAGS " --enable-logging --log-file=" CHROMIUM_DIR
-                                 "\\desktop.txt --v=0 " CHROMIUM_PAGE "?desktop");
+                                 "\\desktop.txt --v=0 --single-process " CHROMIUM_PAGE "?desktop");
     sl->lpVtbl->SetWorkingDirectory(sl, L"" CHROMIUM_DIR);
     int saved = sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf) == S_OK &&
                 pf->lpVtbl->Save(pf, link, TRUE) == S_OK;
@@ -366,15 +367,23 @@ static void chromium_on_desktop(void)
         return;
     }
     printf("content_shell is in the Start menu as Chromium\n");
-    /* The test opens it; the page's script runs, and once drawn (not yet
-     * shown in the window: ADR-0133) it closes the window after a while. */
+    /* The test opens it; the page's script runs and draws, the test clicks
+     * the red square, and the page then closes its window. */
     char found[512];
-    if (!wait_for_log(out, NULL, "FoddiOS runs Chromium", 900, found, sizeof found))
+    if (!wait_for_log(out, NULL, "FoddiOS runs Chromium", 900, found, sizeof found)) {
         fail("content_shell: not started from the Start menu, or its page did not run");
-    else
+    } else {
         printf("content_shell runs from the Start menu\n");
-    if (wait_for_log(out, NULL, "FoddiOS page ready", 120, found, sizeof found))
-        printf("content_shell shows the test page on the desktop\n");
+        if (!wait_for_log(out, NULL, "FoddiOS page ready", 300, found, sizeof found)) {
+            fail("content_shell: the page did not draw on the desktop");
+        } else {
+            printf("content_shell shows the test page on the desktop\n");
+            if (!wait_for_log(out, NULL, "FoddiOS click on red", 300, found, sizeof found))
+                fail("content_shell: no click on the red square reached the page");
+            else
+                printf("content_shell got a click on the red square\n");
+        }
+    }
     DeleteFileW(link);
 }
 

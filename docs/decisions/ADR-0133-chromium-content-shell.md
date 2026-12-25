@@ -239,3 +239,29 @@ content_shell with `--in-process-gpu`, which keeps the GPU thread in the
 browser process and makes the runs steady; the window still stays white
 with it, so day 48b looks at the in-process drawing path first. The test
 checks that the page's script runs, and only reports whether it drew.
+
+## Day 48b: the page drawn and clicked
+
+The day-48 guess about the blank window was wrong. Tracing winrun's GDI
+calls showed that the browser process itself copies the composited
+frame into its window (`BitBlt` from a DIB section into the window's DC);
+the toolbar in that frame is drawn, the page area is plain white. With
+the renderer in a process of its own, its tiles do reach the browser:
+the shared memory it rasterizes into (red, blue and green, as the page
+asks) is mapped in the browser with the same pixels. Yet the renderer's
+frame never enters the composition: with
+`--show-composited-layer-borders` no layer border of the page appears
+either, so the whole surface is left out, not only its tiles. Turning
+off the software GL fallback, the native occlusion tracking or the
+separate GPU process changes nothing.
+
+With `--single-process` (the renderer as threads of the browser) the page
+draws in the window: the two squares and the picture, 200 by 200 pixels
+each, in exactly the page's colours. The test therefore starts
+content_shell from the Start menu with `--single-process`, checks those
+pixels on a screenshot (`tools/check-screen.py`), clicks the red square
+and waits for the page to log the click (at page coordinates 97,96). The
+first, headless run keeps the multi-process mode.
+
+Still open: why viz leaves out the surface of a renderer in another
+process (BACKLOG), and text (day 48c).
