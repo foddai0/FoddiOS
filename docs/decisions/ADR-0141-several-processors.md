@@ -96,12 +96,14 @@ The work comes in steps, each one tested in QEMU:
    until the cause is found and a loop of that check is clean. Test
    machines keep two processors (the second waits), and the self-test
    runs three ways: default, `smp` and `nosmp`.
-   Found the same day: the report came from memory, not from the
+   Found the same day: the report is explained by memory, not by the
    registers. The check said "NOT kept" whenever it could not create the
-   second thread's stack, and that machine was out of memory. Run 60
-   times per boot in a debug build (two processors, UEFI, TCG), it found
-   no changed register in 2580 checks over 29 boots at 512, 400 and 330
-   MiB; at 330 MiB every failure was the stack allocation. `llm-check`
+   second thread's stack, and that run's log shows programs running out
+   of memory just before. Run 60 times per boot in a debug build (two
+   processors, UEFI, TCG), it found no changed register in 1622 runs
+   that started both threads (19 boots at 512 MiB, 7 at 400, 3 at 330);
+   at 330 MiB all 118 failed runs failed to allocate the stack. A kernel
+   self-test with six AVX threads found none in 1440 checks. `llm-check`
    now waits and retries, and says so when the check could not run. The
    default stays off until memory exhaustion with two processors and the
    desktop test's lost clicks are understood.
