@@ -39,6 +39,11 @@ pub mod peb {
     /// Where the process parameters themselves are, in the PEB's page
     /// (after the PEB's 0x7c8 bytes).
     pub const PARAMETERS_AT: u64 = 0x800;
+    /// `LoaderLock`: a pointer to the loader's critical section.
+    pub const LOADER_LOCK: u64 = 0x110;
+    /// Where that critical section is, in the PEB's page (after the
+    /// parameters' 0x440 bytes).
+    pub const LOADER_LOCK_AT: u64 = 0xf00;
 }
 
 /// Handle of the one process heap (`GetProcessHeap`).
@@ -207,6 +212,14 @@ pub fn early_environment() -> Result<(), i64> {
         ((params + 8) as *mut u32).write(1);
     }
     write64(PEB + peb::PROCESS_PARAMETERS, params);
+    // The loader lock, as an RTL_CRITICAL_SECTION nobody owns (LockCount
+    // -1 at offset 8, OwningThread 0 at 0x10): programs (Crashpad) read
+    // its owner to know whether they run inside DllMain. winrun's loader
+    // has a lock of its own.
+    let lock = PEB + peb::LOADER_LOCK_AT;
+    // SAFETY: the PEB page was just mapped; the 40 bytes fit in it.
+    unsafe { ((lock + 8) as *mut i32).write(-1) };
+    write64(PEB + peb::LOADER_LOCK, lock);
     crate::threads::init_main()
 }
 

@@ -198,7 +198,16 @@ fn program_file(application: Option<&str>, command_line: &str) -> Result<String,
     } else {
         name
     };
-    let exists = |path: &str| matches!(files::stat(path), Ok((false, ..)));
+    // Every failure is logged with its error: CreateProcess reports any of
+    // them as "file not found", and the log tells a missing file from a
+    // full table or a disk error.
+    let exists = |path: &str| match files::stat(path) {
+        Ok((dir, ..)) => !dir,
+        Err(e) => {
+            libfoddi::println!("winrun: CreateProcess: cannot look at {path}: error {e}");
+            false
+        }
+    };
     if exists(&name) {
         return Ok(name);
     }
@@ -797,6 +806,9 @@ extern "win64" fn TerminateProcess(handle: u64, code: u32) -> BOOL {
     let Kind::Process { process: kernel, .. } = o.kind() else { return FALSE };
     if *kernel == crate::sync::SELF_PROCESS {
         crate::process::exit(code);
+    }
+    if *kernel == crate::sync::OTHER_PROCESS {
+        return fail(werr::ACCESS_DENIED, FALSE);
     }
     match process::terminate(*kernel, code as i32) {
         Ok(()) => {

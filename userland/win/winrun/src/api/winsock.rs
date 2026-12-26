@@ -74,7 +74,8 @@ exports! {
     WSACloseEvent, WSACreateEvent, WSAEnumNetworkEvents, WSAEventSelect, WSAGetOverlappedResult,
     WSAPoll, WSARecv, WSARecvFrom, WSAResetEvent, WSASend, WSASendTo, WSASetEvent, WSASocketA,
     WSASocketW, WSAWaitForMultipleEvents, FreeAddrInfoExW, GetAddrInfoExW, GetAddrInfoExCancel,
-    WSADuplicateSocketW, WSAEnumProtocolsW, WSAIoctl, WSALookupServiceBeginW, WSALookupServiceNextW,
+    WSADuplicateSocketW, WSAEnumNameSpaceProvidersW, WSAEnumProtocolsW, WSCEnumProtocols,
+    WSCGetProviderPath, WSAIoctl, WSALookupServiceBeginW, WSALookupServiceNextW,
     WSALookupServiceEnd, WSASetServiceW,
 }
 
@@ -2170,6 +2171,41 @@ extern "win64" fn WSADuplicateSocketW(_s: SOCKET, _pid: u32, _info: u64) -> i32 
 }
 
 const PROTOCOL_INFO_SIZE: usize = 628;
+
+/// `WSCEnumProtocols`: the transports `WSAEnumProtocolsW` lists, with the
+/// error in `errno` instead of the thread's last error.
+extern "win64" fn WSCEnumProtocols(
+    protocols: *const i32,
+    buf: u64,
+    len: *mut u32,
+    errno: *mut i32,
+) -> i32 {
+    let n = WSAEnumProtocolsW(protocols, buf, len);
+    if n == SOCKET_ERROR && !errno.is_null() {
+        // SAFETY: the program passed a pointer to an int.
+        unsafe { errno.write_unaligned(crate::process::last_error() as i32) };
+    }
+    n
+}
+
+/// The transports are winrun's own, not provider DLLs on disk.
+extern "win64" fn WSCGetProviderPath(_id: u64, _path: u64, _len: *mut i32, errno: *mut i32) -> i32 {
+    if !errno.is_null() {
+        // SAFETY: the program passed a pointer to an int.
+        unsafe { errno.write_unaligned(wsa::EINVAL as i32) };
+    }
+    SOCKET_ERROR
+}
+
+/// Name resolution is winrun's own (DNS through netd); no name space
+/// provider is installed.
+extern "win64" fn WSAEnumNameSpaceProvidersW(len: *mut u32, _buf: u64) -> i32 {
+    if !len.is_null() {
+        // SAFETY: the program passed a pointer to a DWORD.
+        unsafe { len.write_unaligned(0) };
+    }
+    0
+}
 
 /// The four transports: TCP and UDP over IPv4 and IPv6.
 extern "win64" fn WSAEnumProtocolsW(protocols: *const i32, buf: u64, len: *mut u32) -> i32 {

@@ -201,6 +201,21 @@ extern "win64" fn GetFileInformationByHandleEx(
     out: *mut u8,
     size: u32,
 ) -> BOOL {
+    if let Some(files::Object::NamedPipe(p)) = files::get(handle) {
+        // A pipe's name is its path below the pipe file system:
+        // `\NAME` for `\\.\pipe\NAME`.
+        if class != FILE_NAME_INFO || out.is_null() {
+            return fail(error::INVALID_PARAMETER, FALSE);
+        }
+        let name: Vec<u16> = alloc::format!("\\{}", p.name).encode_utf16().collect();
+        let mut b: Vec<u8> = (name.len() as u32 * 2).to_le_bytes().to_vec();
+        name.iter().for_each(|u| b.extend_from_slice(&u.to_le_bytes()));
+        if b.len() > size as usize {
+            return fail(234, FALSE); // ERROR_MORE_DATA
+        }
+        put(out, &b);
+        return TRUE;
+    }
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
     if out.is_null() {
         return fail(error::INVALID_PARAMETER, FALSE);

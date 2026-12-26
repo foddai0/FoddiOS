@@ -5,8 +5,9 @@ use super::paging::{self, Flags, MapError};
 use super::{PAGE_SIZE, align_up, frame};
 use alloc::vec::Vec;
 
-/// Largest memory object a process can create (16 MiB).
-pub const MAX_SIZE: u64 = 16 << 20;
+/// Largest memory object a process can create (1 GiB: Windows programs
+/// map whole files, such as a 350 MB DLL or a 25 MB resource pack).
+pub const MAX_SIZE: u64 = 1 << 30;
 /// Largest physically contiguous memory object (1 MiB).
 pub const MAX_CONTIGUOUS: u64 = 1 << 20;
 

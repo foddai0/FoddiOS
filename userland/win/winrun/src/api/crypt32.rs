@@ -44,6 +44,9 @@ exports! {
     CryptBinaryToStringW, CryptProtectData, CryptProtectMemory, CryptStringToBinaryA,
     CryptStringToBinaryW, CryptUnprotectData, CryptUnprotectMemory, CertAddStoreToCollection,
     CertControlStore, CertFindCertificateInStore, CertGetEnhancedKeyUsage,
+    CertCompareCertificateName, CertFindChainInStore, CertGetCertificateContextProperty,
+    CertGetIntendedKeyUsage, CertVerifyTimeValidity, CryptAcquireCertificatePrivateKey,
+    CryptMsgClose, CryptMsgGetParam, CryptQueryObject, CryptVerifyCertificateSignatureEx,
 }
 
 type BOOL = i32;
@@ -1437,4 +1440,144 @@ extern "win64" fn CertGetEnhancedKeyUsage(
     _size: *mut u32,
 ) -> BOOL {
     super::kernel32::fail(CRYPT_E_NOT_FOUND, 0)
+}
+
+const CRYPT_E_NO_MATCH: u32 = 0x8009_2009;
+const CRYPT_E_NO_KEY_PROPERTY: u32 = 0x8009_200B;
+const NTE_BAD_SIGNATURE: u32 = 0x8009_0006;
+
+/// Two encoded names are the same when their encodings are equal, which
+/// is how certificate issuers and subjects are matched here.
+extern "win64" fn CertCompareCertificateName(
+    _encoding: u32,
+    a: *const Blob,
+    b: *const Blob,
+) -> BOOL {
+    if a.is_null() || b.is_null() {
+        return fail(ERROR_INVALID_PARAMETER, FALSE);
+    }
+    // SAFETY: the program passes two CERT_NAME_BLOBs.
+    let (a, b) = unsafe { (&*a, &*b) };
+    (input(a.data, a.len) == input(b.data, b.len)) as BOOL
+}
+
+/// Client certificate chains are not searched: there are no private keys
+/// in the stores.
+extern "win64" fn CertFindChainInStore(
+    _store: u64,
+    _encoding: u32,
+    _flags: u32,
+    _find_type: u32,
+    _para: u64,
+    _previous: u64,
+) -> u64 {
+    fail(CRYPT_E_NOT_FOUND, 0)
+}
+
+/// Certificates carry no extended properties here (friendly names, key
+/// links, hashes are not stored).
+extern "win64" fn CertGetCertificateContextProperty(
+    _cert: u64,
+    _id: u32,
+    _data: u64,
+    _size: *mut u32,
+) -> BOOL {
+    fail(CRYPT_E_NOT_FOUND, FALSE)
+}
+
+/// The key usage extension is not decoded: report that the certificate has
+/// none, which means any usage (FALSE with last error 0).
+extern "win64" fn CertGetIntendedKeyUsage(
+    _encoding: u32,
+    _info: u64,
+    usage: *mut u8,
+    len: u32,
+) -> BOOL {
+    if !usage.is_null() && len > 0 {
+        // SAFETY: the program's buffer of `len` bytes.
+        unsafe { core::ptr::write_bytes(usage, 0, len as usize) };
+    }
+    fail(0, FALSE)
+}
+
+/// -1 before the certificate's validity, 1 after it, 0 within.
+extern "win64" fn CertVerifyTimeValidity(time: *const u64, info: *const CertInfo) -> i32 {
+    if info.is_null() {
+        return 0;
+    }
+    let t = if time.is_null() {
+        filetime(now())
+    } else {
+        // SAFETY: the program passes a FILETIME.
+        unsafe { time.read_unaligned() }
+    };
+    // SAFETY: the program passes a CERT_INFO.
+    let info = unsafe { &*info };
+    if t < info.not_before {
+        -1
+    } else if t > info.not_after {
+        1
+    } else {
+        0
+    }
+}
+
+/// No certificate has a private key in winrun's stores.
+extern "win64" fn CryptAcquireCertificatePrivateKey(
+    _cert: u64,
+    _flags: u32,
+    _para: u64,
+    _key: *mut u64,
+    _spec: *mut u32,
+    _free: *mut BOOL,
+) -> BOOL {
+    fail(CRYPT_E_NO_KEY_PROPERTY, FALSE)
+}
+
+/// Cryptographic messages are never opened (`CryptQueryObject` finds
+/// none), so there is nothing to close or read.
+extern "win64" fn CryptMsgClose(_msg: u64) -> BOOL {
+    TRUE
+}
+
+extern "win64" fn CryptMsgGetParam(
+    _msg: u64,
+    _kind: u32,
+    _index: u32,
+    _data: u64,
+    _size: *mut u32,
+) -> BOOL {
+    fail(ERROR_INVALID_HANDLE, FALSE)
+}
+
+/// Reading signed files and messages (Authenticode) is not provided.
+extern "win64" fn CryptQueryObject(
+    _object_type: u32,
+    _object: u64,
+    _content_flags: u32,
+    _format_flags: u32,
+    _flags: u32,
+    _encoding: *mut u32,
+    _content: *mut u32,
+    _format: *mut u32,
+    _store: *mut u64,
+    _msg: *mut u64,
+    _context: *mut u64,
+) -> BOOL {
+    fail(CRYPT_E_NO_MATCH, FALSE)
+}
+
+/// Signatures are checked when chains are built (`CertGetCertificateChain`);
+/// this separate check is not provided and reports a bad signature.
+extern "win64" fn CryptVerifyCertificateSignatureEx(
+    _prov: u64,
+    _encoding: u32,
+    _subject_type: u32,
+    _subject: u64,
+    _issuer_type: u32,
+    _issuer: u64,
+    _flags: u32,
+    _extra: u64,
+) -> BOOL {
+    fail(NTE_BAD_SIGNATURE, FALSE)
 }

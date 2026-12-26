@@ -38,7 +38,7 @@ exports! {
     GetPackagesByPackageFamily, GetPriorityClass, GetPrivateProfileStringW,
     GetProcessAffinityMask, GetProcessHandleCount, GetProcessHeaps, GetProcessInformation,
     GetProcessMitigationPolicy, GetProcessTimes, GetProductInfo, GetStringTypeW,
-    GetSystemPowerStatus, GetThreadContext, GetThreadGroupAffinity, GetThreadPreferredUILanguages,
+    GetSystemPowerStatus, GetThreadContext, VirtualQueryEx, Wow64GetThreadContext, GetThreadGroupAffinity, GetThreadPreferredUILanguages,
     GetThreadPriorityBoost, GetThreadTimes, GetUserGeoID, GetVolumeInformationByHandleW,
     GetVolumePathNameW, HeapCompact, HeapLock, HeapSetInformation, HeapUnlock, HeapValidate,
     HeapWalk, IsThreadAFiber, IsWow64Process, K32EnumProcessModules, K32GetModuleFileNameExA,
@@ -357,6 +357,20 @@ extern "win64" fn SuspendThread(_thread: u64) -> u32 {
 
 extern "win64" fn GetThreadContext(_thread: u64, _context: u64) -> BOOL {
     fail(error::NOT_SUPPORTED, FALSE)
+}
+
+/// A 64-bit process has no WOW64 threads to read.
+extern "win64" fn Wow64GetThreadContext(_thread: u64, _context: u64) -> BOOL {
+    fail(error::NOT_SUPPORTED, FALSE)
+}
+
+/// `VirtualQueryEx`: this process's memory, as `VirtualQuery` reports it;
+/// other processes' memory cannot be read from here.
+extern "win64" fn VirtualQueryEx(process: u64, addr: u64, info: *mut u8, len: usize) -> usize {
+    if !own_process(process) {
+        return fail(error::ACCESS_DENIED, 0);
+    }
+    k32::VirtualQuery(addr, info, len)
 }
 
 extern "win64" fn FreeLibraryAndExitThread(module: u64, code: u32) -> ! {
@@ -927,11 +941,26 @@ extern "win64" fn ReplaceFileW(
     _exclude: u64,
     _reserved: u64,
 ) -> BOOL {
-    if !backup.is_null() {
-        return fail(error::NOT_SUPPORTED, FALSE);
-    }
     const MOVEFILE_REPLACE_EXISTING: u32 = 1;
-    super::fileapi::MoveFileExW(replacement, replaced, MOVEFILE_REPLACE_EXISTING)
+    const ERROR_UNABLE_TO_MOVE_REPLACEMENT: u32 = 1176;
+    if replaced.is_null() || replacement.is_null() {
+        return fail(error::INVALID_PARAMETER, FALSE);
+    }
+    if backup.is_null() {
+        return super::fileapi::MoveFileExW(replacement, replaced, MOVEFILE_REPLACE_EXISTING);
+    }
+    // With a backup: the replaced file becomes the backup, then the
+    // replacement takes its name; if that fails, the original comes back.
+    let (old, new, keep) =
+        (super::fileapi::w(replaced), super::fileapi::w(replacement), super::fileapi::w(backup));
+    if let Err(e) = crate::files::rename(&old, &keep, true) {
+        return fail(e, FALSE);
+    }
+    if crate::files::rename(&new, &old, false).is_err() {
+        let _ = crate::files::rename(&keep, &old, false);
+        return fail(ERROR_UNABLE_TO_MOVE_REPLACEMENT, FALSE);
+    }
+    TRUE
 }
 
 extern "win64" fn ReadDirectoryChangesW(

@@ -91,7 +91,7 @@ extern "win64" fn CreateBrushIndirect(lb: u64) -> u64 {
     CreateSolidBrush(rd32(lb, 4))
 }
 
-extern "win64" fn CreatePen(style: i32, width: i32, colour: u32) -> u64 {
+pub(super) extern "win64" fn CreatePen(style: i32, width: i32, colour: u32) -> u64 {
     gdi::add(Object::Pen(Pen { style: style as u32 & 0xf, width, colour: gdi::pixel(colour) }))
 }
 

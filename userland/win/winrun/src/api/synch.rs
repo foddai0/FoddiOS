@@ -473,7 +473,7 @@ fn named_handle(kind: u64, name: &str, args: [u64; 3], create: bool) -> u64 {
     match r {
         Ok(found) => {
             set_last_error(if create && found.existed { ERROR_ALREADY_EXISTS } else { 0 });
-            new_handle(Kind::Named { id: found.id, kind })
+            new_handle(Kind::Named { id: found.id, kind, public: None })
         }
         Err(e) => fail(named_error(e), 0),
     }
@@ -489,21 +489,33 @@ pub(super) fn create_event(manual: bool, initial: bool, name: Option<String>) ->
     }
 }
 
-pub(super) extern "win64" fn CreateEventW(_sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
-    create_event(manual != 0, initial != 0, named::name_arg(name, true))
+pub(super) extern "win64" fn CreateEventW(sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
+    super::kernel32::inheriting(
+        sa,
+        create_event(manual != 0, initial != 0, named::name_arg(name, true)),
+    )
 }
 
-extern "win64" fn CreateEventA(_sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
-    create_event(manual != 0, initial != 0, named::name_arg(name, false))
+extern "win64" fn CreateEventA(sa: u64, manual: BOOL, initial: BOOL, name: u64) -> u64 {
+    super::kernel32::inheriting(
+        sa,
+        create_event(manual != 0, initial != 0, named::name_arg(name, false)),
+    )
 }
 
 /// `flags`: 1 manual reset, 2 initially set.
-extern "win64" fn CreateEventExW(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
-    create_event(flags & 1 != 0, flags & 2 != 0, named::name_arg(name, true))
+extern "win64" fn CreateEventExW(sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    super::kernel32::inheriting(
+        sa,
+        create_event(flags & 1 != 0, flags & 2 != 0, named::name_arg(name, true)),
+    )
 }
 
-extern "win64" fn CreateEventExA(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
-    create_event(flags & 1 != 0, flags & 2 != 0, named::name_arg(name, false))
+extern "win64" fn CreateEventExA(sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    super::kernel32::inheriting(
+        sa,
+        create_event(flags & 1 != 0, flags & 2 != 0, named::name_arg(name, false)),
+    )
 }
 
 fn open_named(kind: u64, name: Option<String>) -> u64 {
@@ -549,21 +561,21 @@ fn create_mutex(owned: bool, name: Option<String>) -> u64 {
     }
 }
 
-extern "win64" fn CreateMutexW(_sa: u64, owned: BOOL, name: u64) -> u64 {
-    create_mutex(owned != 0, named::name_arg(name, true))
+extern "win64" fn CreateMutexW(sa: u64, owned: BOOL, name: u64) -> u64 {
+    super::kernel32::inheriting(sa, create_mutex(owned != 0, named::name_arg(name, true)))
 }
 
-extern "win64" fn CreateMutexA(_sa: u64, owned: BOOL, name: u64) -> u64 {
-    create_mutex(owned != 0, named::name_arg(name, false))
+extern "win64" fn CreateMutexA(sa: u64, owned: BOOL, name: u64) -> u64 {
+    super::kernel32::inheriting(sa, create_mutex(owned != 0, named::name_arg(name, false)))
 }
 
 /// `flags`: 1 `CREATE_MUTEX_INITIAL_OWNER`.
-extern "win64" fn CreateMutexExW(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
-    create_mutex(flags & 1 != 0, named::name_arg(name, true))
+extern "win64" fn CreateMutexExW(sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    super::kernel32::inheriting(sa, create_mutex(flags & 1 != 0, named::name_arg(name, true)))
 }
 
-extern "win64" fn CreateMutexExA(_sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
-    create_mutex(flags & 1 != 0, named::name_arg(name, false))
+extern "win64" fn CreateMutexExA(sa: u64, name: u64, flags: u32, _access: u32) -> u64 {
+    super::kernel32::inheriting(sa, create_mutex(flags & 1 != 0, named::name_arg(name, false)))
 }
 
 extern "win64" fn OpenMutexW(_access: u32, _inherit: BOOL, name: u64) -> u64 {
@@ -604,34 +616,34 @@ fn create_semaphore(initial: i32, max: i32, name: Option<String>) -> u64 {
     }
 }
 
-extern "win64" fn CreateSemaphoreW(_sa: u64, initial: i32, max: i32, name: u64) -> u64 {
-    create_semaphore(initial, max, named::name_arg(name, true))
+extern "win64" fn CreateSemaphoreW(sa: u64, initial: i32, max: i32, name: u64) -> u64 {
+    super::kernel32::inheriting(sa, create_semaphore(initial, max, named::name_arg(name, true)))
 }
 
-extern "win64" fn CreateSemaphoreA(_sa: u64, initial: i32, max: i32, name: u64) -> u64 {
-    create_semaphore(initial, max, named::name_arg(name, false))
+extern "win64" fn CreateSemaphoreA(sa: u64, initial: i32, max: i32, name: u64) -> u64 {
+    super::kernel32::inheriting(sa, create_semaphore(initial, max, named::name_arg(name, false)))
 }
 
 extern "win64" fn CreateSemaphoreExW(
-    _sa: u64,
+    sa: u64,
     initial: i32,
     max: i32,
     name: u64,
     _flags: u32,
     _access: u32,
 ) -> u64 {
-    create_semaphore(initial, max, named::name_arg(name, true))
+    super::kernel32::inheriting(sa, create_semaphore(initial, max, named::name_arg(name, true)))
 }
 
 extern "win64" fn CreateSemaphoreExA(
-    _sa: u64,
+    sa: u64,
     initial: i32,
     max: i32,
     name: u64,
     _flags: u32,
     _access: u32,
 ) -> u64 {
-    create_semaphore(initial, max, named::name_arg(name, false))
+    super::kernel32::inheriting(sa, create_semaphore(initial, max, named::name_arg(name, false)))
 }
 
 extern "win64" fn OpenSemaphoreW(_access: u32, _inherit: BOOL, name: u64) -> u64 {

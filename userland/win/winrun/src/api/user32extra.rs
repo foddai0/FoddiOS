@@ -26,6 +26,7 @@ const ERROR_NOT_SUPPORTED: u32 = 50;
 const ERROR_CALL_NOT_IMPLEMENTED: u32 = 120;
 
 exports! {
+    CharToOemBuffW, CharToOemW, OemToCharBuffW, OemToCharW,
     AddClipboardFormatListener, AllowSetForegroundWindow, CallNextHookEx, ClipCursor,
     CloseTouchInputHandle, DefRawInputProc, DisplayConfigGetDeviceInfo, DrawEdge, DrawFocusRect,
     DrawFrameControl, EnumDisplayDevicesA, EnumDisplayDevicesW, EnumDisplaySettingsA,
@@ -625,5 +626,69 @@ const AR_NOSENSOR: u32 = 0x10;
 
 extern "win64" fn GetAutoRotationState(state: *mut u32) -> BOOL {
     put(state, AR_NOSENSOR);
+    TRUE
+}
+
+// ---- OEM text -----------------------------------------------------------------
+
+/// The OEM code page is UTF-8 here (`GetOEMCP`), which cannot keep a
+/// character per byte as these functions need: ASCII is copied, other
+/// characters become '?' (and '?' bytes U+003F back).
+fn to_oem(src: *const u16, dst: *mut u8, len: usize) {
+    for i in 0..len {
+        // SAFETY: `len` units of the program's text and room for `len` bytes.
+        unsafe {
+            let c = src.add(i).read_unaligned();
+            dst.add(i).write(if c < 0x80 { c as u8 } else { b'?' });
+        }
+    }
+}
+
+fn from_oem(src: *const u8, dst: *mut u16, len: usize) {
+    for i in 0..len {
+        // SAFETY: `len` bytes of the program's text and room for `len` units.
+        unsafe {
+            let b = src.add(i).read();
+            dst.add(i).write_unaligned(if b < 0x80 { b as u16 } else { 0xfffd });
+        }
+    }
+}
+
+extern "win64" fn CharToOemBuffW(src: *const u16, dst: *mut u8, len: u32) -> BOOL {
+    if src.is_null() || dst.is_null() {
+        return fail(87, 0);
+    }
+    to_oem(src, dst, len as usize);
+    TRUE
+}
+
+extern "win64" fn CharToOemW(src: *const u16, dst: *mut u8) -> BOOL {
+    if src.is_null() || dst.is_null() {
+        return fail(87, 0);
+    }
+    // SAFETY: the program's NUL-terminated text.
+    let len = unsafe { super::wstr(src) }.len();
+    to_oem(src, dst, len + 1);
+    TRUE
+}
+
+extern "win64" fn OemToCharBuffW(src: *const u8, dst: *mut u16, len: u32) -> BOOL {
+    if src.is_null() || dst.is_null() {
+        return fail(87, 0);
+    }
+    from_oem(src, dst, len as usize);
+    TRUE
+}
+
+extern "win64" fn OemToCharW(src: *const u8, dst: *mut u16) -> BOOL {
+    if src.is_null() || dst.is_null() {
+        return fail(87, 0);
+    }
+    let mut len = 0;
+    // SAFETY: the program's NUL-terminated text.
+    while unsafe { src.add(len).read() } != 0 {
+        len += 1;
+    }
+    from_oem(src, dst, len + 1);
     TRUE
 }

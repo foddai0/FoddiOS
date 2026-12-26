@@ -51,6 +51,10 @@ pub enum Kind {
     Named {
         id: u64,
         kind: u64,
+        /// The private name an anonymous object got when it was passed to
+        /// another process ([`publish`]); `None` for objects the program
+        /// named itself.
+        public: Option<alloc::string::String>,
     },
     /// A job object (`jobs`). Never signaled: winrun has no end-of-job
     /// time limit, the only thing that signals one.
@@ -122,7 +126,7 @@ impl Waitable {
     /// The exit code of a process object, once the process ended.
     pub fn process_code(&self) -> Option<u32> {
         let Kind::Process { process, code, .. } = self.kind() else { return None };
-        if *process == SELF_PROCESS {
+        if !has_kernel_handle(*process) {
             return None;
         }
         if code.is_none() {
@@ -186,7 +190,7 @@ impl Waitable {
     /// The `winobj` id of a named object of `kind`.
     pub fn named(&self, kind: u64) -> Option<u64> {
         match *self.kind() {
-            Kind::Named { id, kind: k } if k == kind => Some(id),
+            Kind::Named { id, kind: k, .. } if k == kind => Some(id),
             _ => None,
         }
     }
@@ -242,6 +246,17 @@ impl Waitable {
 /// `GetCurrentProcess()`): there is none, and it never ends while seen.
 pub const SELF_PROCESS: Handle = Handle::MAX;
 
+/// The kernel handle of a process object for another process that this
+/// one has no kernel handle for: an inherited handle to the parent
+/// (`OP_PROCESS`). It names the process (`GetProcessId`) and is never
+/// signaled.
+pub const OTHER_PROCESS: Handle = Handle::MAX - 1;
+
+/// Whether a process object's kernel handle is a real one.
+pub fn has_kernel_handle(process: Handle) -> bool {
+    process != SELF_PROCESS && process != OTHER_PROCESS
+}
+
 /// The object of this process itself.
 pub fn self_process() -> Arc<Waitable> {
     static mut SELF: Option<Arc<Waitable>> = None;
@@ -260,7 +275,7 @@ pub fn self_process() -> Arc<Waitable> {
 impl Drop for Waitable {
     fn drop(&mut self) {
         match self.0.get_mut() {
-            Kind::Process { process, .. } if *process != SELF_PROCESS => {
+            Kind::Process { process, .. } if has_kernel_handle(*process) => {
                 let _ = ipc::cap_close(*process);
             }
             Kind::Named { id, .. } => crate::named::close(*id),
@@ -453,4 +468,30 @@ pub fn thread_exited(thread: u32) {
         changed();
     }
     crate::named::thread_ended(thread);
+}
+
+/// Makes an anonymous event or semaphore (or one already published) known
+/// to `winobj` under a private name, so that another process can open it:
+/// a handle inherited by a child or duplicated into one. The object keeps
+/// its state and becomes a named one in this process too. Returns the
+/// name and the `winobj` kind.
+pub fn publish(w: &Waitable) -> Result<(alloc::string::String, u64), u32> {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let (kind, args) = match *w.kind() {
+        Kind::Named { kind, public: Some(ref name), .. } => return Ok((name.clone(), kind)),
+        Kind::Event { manual, set } => (winobj::KIND_EVENT, [manual as u64, set as u64, 0]),
+        Kind::Semaphore { count, max } => (winobj::KIND_SEMAPHORE, [count as u64, max as u64, 0]),
+        _ => return Err(crate::api::error::NOT_SUPPORTED),
+    };
+    let name = alloc::format!(
+        "\\FoddiOS\\Passed\\{}-{}",
+        syscall::getpid(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let found = crate::named::create(kind, &name, args, None)
+        .map_err(|_| crate::api::error::NOT_ENOUGH_MEMORY)?;
+    *w.kind() = Kind::Named { id: found.id, kind, public: Some(name.clone()) };
+    // Threads waiting on it look again, now at the named object.
+    changed();
+    Ok((name, kind))
 }

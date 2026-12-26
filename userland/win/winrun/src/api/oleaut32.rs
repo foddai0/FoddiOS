@@ -1071,7 +1071,9 @@ extern "win64" fn SafeArrayRedim(sa: *mut SafeArray, new: *const (u32, i32)) -> 
 pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
     Some(match n {
         2 => b"SysAllocString",
+        3 => b"SysReAllocString",
         4 => b"SysAllocStringLen",
+        5 => b"SysReAllocStringLen",
         6 => b"SysFreeString",
         7 => b"SysStringLen",
         8 => b"VariantInit",
@@ -1086,6 +1088,8 @@ pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
         25 => b"SafeArrayGetElement",
         26 => b"SafeArrayPutElement",
         77 => b"SafeArrayGetVartype",
+        149 => b"SysStringByteLen",
+        150 => b"SysAllocStringByteLen",
         162 => b"LoadRegTypeLib",
         314 => b"VarBstrCmp",
         411 => b"SafeArrayCreateVector",

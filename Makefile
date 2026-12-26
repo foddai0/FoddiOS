@@ -306,6 +306,11 @@ CHROMIUM := build/chromium/content-shell/content_shell.exe
 $(CHROMIUM): tools/chromium.sh
 	tools/chromium.sh build/chromium
 	touch $(CHROMIUM)
+# The Chromium browser itself (chrome.exe), from the same snapshot.
+CHROMIUM_BROWSER := build/chromium/chrome-win/chrome.exe
+$(CHROMIUM_BROWSER): tools/chromium-browser.sh
+	tools/chromium-browser.sh build/chromium
+	touch $(CHROMIUM_BROWSER)
 # Lua's own test files that the runner uses (and two modules they load).
 LUA_TESTS := bitwise calls closure constructs coroutine events goto literals math nextvar pm sort strings tpack utf8 vararg db errors locals
 
@@ -2858,19 +2863,22 @@ test-containers: test-deps
 	  grep -h "vm30: hello:" build/test/containers-$$fw.log | sed 's/^/    /'; \
 	done
 
-test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
+# Firmwares test-winapps boots (WA_FWS=bios for a quicker loop while developing).
+WA_FWS ?= bios uefi
+test-winapps: $(WIN_APPS) $(CHROMIUM) $(CHROMIUM_BROWSER) $(DISK)
 	@python3 tools/nethelper.py & HELPER=$$!; trap 'kill $$HELPER' EXIT; \
-	for fw in bios uefi; do \
-	  img=build/disk-winapps-$$fw.img; tools/mkdisk.sh $$img 768M > /dev/null; \
+	for fw in $(WA_FWS); do \
+	  img=build/disk-winapps-$$fw.img; tools/mkdisk.sh $$img 1700M > /dev/null; \
 	  mmd -i $$img ::/winapps ::/winapps/lua ::/winapps/zlib ::/winapps/bzip2; \
 	  mcopy -s -i $$img build/chromium/content-shell ::/winapps/chromium; \
+	  mcopy -s -i $$img build/chromium/chrome-win ::/winapps/chrome; \
 	  mcopy -i $$img build/win-apps/lua.exe $(addprefix build/win-apps/src/lua/testes/,$(addsuffix .lua,$(LUA_TESTS) bwcoercion tracegc all)) ::/winapps/lua/; \
 	  mcopy -i $$img build/win-apps/example.exe build/win-apps/minigzip.exe ::/winapps/zlib/; \
 	  mcopy -i $$img build/win-apps/bzip2.exe build/win-apps/src/bzip2/sample[123].ref build/win-apps/src/bzip2/sample[123].bz2 ::/winapps/bzip2/; \
 	  sed -n '/^\* Copyright (C) 1994/,/^\*\*\*\*/p' build/win-apps/src/lua/lua.h | mcopy -i $$img - ::/winapps/lua/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
-	  QEMU_IDLE_TIMEOUT=300 QEMU_MEM=8G QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 \
+	  QEMU_IDLE_TIMEOUT=900 QEMU_MEM=8G QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 \
 	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready until900:is_in_the_Start_menu_as_Chromium app:chromium until900:runs_from_the_Start_menu until300:shows_the_test_page_on_the_desktop wait:3 dump:build/screen-chromium-$$fw.ppm move:-2000,-2000 move:100,180 press release until:got_a_click_on_the_red_square" \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
@@ -2880,6 +2888,7 @@ test-winapps: $(WIN_APPS) $(CHROMIUM) $(DISK)
 	    "winapps.exe: bzip2's own test passed: 6 files compressed and decompressed" \
 	    "winapps.exe: Chromium's content_shell ran the test page" \
 	    "winapps.exe: content_shell loaded the test page over HTTPS" \
+	    "winapps.exe: Chromium's browser ran the test page headless" \
 	    "winrun: starting /disk/winapps/chromium/content_shell.exe (renderer) as process " \
 	    "winrun: starting /disk/winapps/chromium/content_shell.exe (utility) as process " \
 	    "winapps.exe: content_shell is in the Start menu as Chromium" \

@@ -98,6 +98,8 @@ fn share_access(access: u32) -> u64 {
     bits
 }
 
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+
 fn open(path: String, access: u32, share: u32, disposition: u32, flags: u32) -> u64 {
     let read = access & (GENERIC_READ | GENERIC_ALL | FILE_READ_DATA) != 0;
     let write = access & (GENERIC_WRITE | GENERIC_ALL | FILE_WRITE_DATA | FILE_APPEND_DATA) != 0;
@@ -118,7 +120,8 @@ fn open(path: String, access: u32, share: u32, disposition: u32, flags: u32) -> 
     // check, as on Windows.
     let does = share_access(access);
     let claim = (does != 0).then_some((does, (share & 7) as u64));
-    match files::open_shared(&path, read, write, disposition, claim) {
+    let dir_ok = flags & FILE_FLAG_BACKUP_SEMANTICS != 0;
+    match files::open_shared_dir(&path, read, write, disposition, claim, dir_ok) {
         Ok((h, existed)) => {
             if let Some(f) = files::file(h) {
                 f.append = access & FILE_APPEND_DATA != 0 && access & FILE_WRITE_DATA == 0;

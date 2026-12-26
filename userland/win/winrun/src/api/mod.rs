@@ -8,6 +8,7 @@ pub mod advacl;
 pub mod advapi32;
 pub mod advsec;
 pub mod bcrypt;
+pub mod browserdlls;
 pub mod cabinet;
 pub mod choose;
 pub mod com;
@@ -51,6 +52,7 @@ pub mod inet;
 pub mod iphlpapi;
 pub mod jobapi;
 pub mod k32extra;
+pub mod k32more;
 pub mod kernel32;
 pub mod keyboard;
 pub mod mmdevapi;
@@ -58,6 +60,7 @@ pub mod msvcrt;
 pub mod nls;
 pub mod npipeapi;
 pub mod ntdll;
+pub mod ntreg;
 pub mod ole32;
 pub mod oleaut32;
 pub mod printf;
@@ -138,7 +141,7 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "winhttp.dll", lookup: smalldlls::winhttp },
     Dll { name: "wininet.dll", lookup: wininet::lookup },
     Dll { name: "urlmon.dll", lookup: smalldlls::urlmon },
-    Dll { name: "shlwapi.dll", lookup: smalldlls::shlwapi::lookup },
+    Dll { name: "shlwapi.dll", lookup: shlwapi_lookup },
     Dll { name: "wtsapi32.dll", lookup: smalldlls::wtsapi32::lookup },
     Dll { name: "oleacc.dll", lookup: smalldlls::oleacc::lookup },
     Dll { name: "dbghelp.dll", lookup: smalldlls::dbghelp::lookup },
@@ -148,14 +151,24 @@ pub static DLLS: &[Dll] = &[
     Dll { name: "bcryptprimitives.dll", lookup: bcrypt::primitives::lookup },
     Dll { name: "crypt32.dll", lookup: crypt32::lookup },
     Dll { name: "cabinet.dll", lookup: cabinet::lookup },
-    Dll { name: "winmm.dll", lookup: winmm::lookup },
+    Dll { name: "winmm.dll", lookup: winmm_lookup },
     Dll { name: "gdiplus.dll", lookup: gdiplus::lookup },
     Dll { name: "dxgi.dll", lookup: dxgi::lookup },
     Dll { name: "d3d11.dll", lookup: d3d11::lookup },
     Dll { name: "d2d1.dll", lookup: d2d1::lookup },
     Dll { name: "dwrite.dll", lookup: dwrite::lookup },
     Dll { name: "usp10.dll", lookup: usp10::lookup },
-    Dll { name: "imm32.dll", lookup: imm32::lookup },
+    Dll { name: "secur32.dll", lookup: browserdlls::secur32::lookup },
+    Dll { name: "netapi32.dll", lookup: browserdlls::netapi32::lookup },
+    Dll { name: "setupapi.dll", lookup: browserdlls::setupapi::lookup },
+    Dll { name: "cfgmgr32.dll", lookup: browserdlls::cfgmgr32::lookup },
+    Dll { name: "hid.dll", lookup: browserdlls::hid::lookup },
+    Dll { name: "wintrust.dll", lookup: browserdlls::wintrust::lookup },
+    Dll { name: "ncrypt.dll", lookup: browserdlls::ncrypt::lookup },
+    Dll { name: "tbs.dll", lookup: browserdlls::tbs::lookup },
+    Dll { name: "pdh.dll", lookup: browserdlls::pdh::lookup },
+    Dll { name: "wevtapi.dll", lookup: browserdlls::wevtapi::lookup },
+    Dll { name: "imm32.dll", lookup: imm32_lookup },
 ];
 
 /// MSVCRT.dll: the C runtime, its time functions and its low-level I/O in
@@ -166,12 +179,18 @@ fn msvcrt_lookup(name: &[u8]) -> Option<usize> {
 
 /// OLE32.dll (and combase.dll, where Windows 8 moved the COM runtime).
 fn ole32_lookup(name: &[u8]) -> Option<usize> {
-    ole32::lookup(name).or_else(|| com::lookup(name))
+    ole32::lookup(name)
+        .or_else(|| com::lookup(name))
+        .or_else(|| ole32_more(name))
+        .or_else(|| browserdlls::ole32::lookup(name))
 }
 
 /// GDI32.dll: drawing, and fonts in their own module.
 fn gdi32_lookup(name: &[u8]) -> Option<usize> {
-    gdi32::lookup(name).or_else(|| fonts::lookup(name)).or_else(|| gdiextra::lookup(name))
+    gdi32::lookup(name)
+        .or_else(|| fonts::lookup(name))
+        .or_else(|| gdiextra::lookup(name))
+        .or_else(|| browserdlls::gdi32::lookup(name))
 }
 
 /// COMDLG32.dll: file dialogs, then the colour, font and print dialogs.
@@ -187,11 +206,31 @@ fn user32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| keyboard::lookup(name))
         .or_else(|| winsta::lookup(name))
         .or_else(|| user32extra::lookup(name))
+        .or_else(|| browserdlls::user32::lookup(name))
 }
 
 /// SHELL32.dll: command lines and the known folders.
+fn winmm_lookup(name: &[u8]) -> Option<usize> {
+    winmm::lookup(name).or_else(|| browserdlls::winmm::lookup(name))
+}
+
+fn imm32_lookup(name: &[u8]) -> Option<usize> {
+    imm32::lookup(name).or_else(|| browserdlls::imm32::lookup(name))
+}
+
+fn shlwapi_lookup(name: &[u8]) -> Option<usize> {
+    smalldlls::shlwapi::lookup(name).or_else(|| browserdlls::shlwapi::lookup(name))
+}
+
+/// COM functions added for Chromium's browser.
+fn ole32_more(name: &[u8]) -> Option<usize> {
+    (name == b"CoGetApartmentType").then_some(com::CoGetApartmentType as *const () as usize)
+}
+
 fn shell32_lookup(name: &[u8]) -> Option<usize> {
     shell32::lookup(name)
+        .or_else(|| browserdlls::shell32::lookup(name))
+        .or_else(|| browserdlls::shell32more::lookup(name))
         .or_else(|| folders::lookup(name))
         .or_else(|| filedialog::lookup(name))
         .or_else(|| shellapi::lookup(name))
@@ -204,6 +243,7 @@ fn advapi32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| advacl::lookup(name))
         .or_else(|| procapi::lookup(name).filter(|_| name == b"CreateProcessAsUserW"))
         .or_else(|| bcrypt::advapi::lookup(name))
+        .or_else(|| browserdlls::advapi32::lookup(name))
         .or(match name {
             b"GetUserNameA" => Some(envapi::GetUserNameA as *const () as usize),
             b"GetUserNameW" => Some(envapi::GetUserNameW as *const () as usize),
@@ -223,6 +263,9 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
         .or_else(|| jobapi::lookup(name))
         .or_else(|| npipeapi::lookup(name))
         .or_else(|| k32extra::lookup(name))
+        .or_else(|| k32more::lookup(name))
+        .or_else(|| browserdlls::power::lookup(name))
+        .or_else(|| (name == b"K32GetMappedFileNameW").then(|| ntreg::lookup(name)).flatten())
         .or_else(|| waits::lookup(name))
         .or_else(|| rsrc::lookup(name))
         // KernelBase has the registry functions too (api-ms-win-core-registry).
@@ -243,14 +286,16 @@ fn kernel32_lookup(name: &[u8]) -> Option<usize> {
 
 /// NTDLL.dll: exceptions, the native API, and `VerSetConditionMask`.
 fn ntdll_lookup(name: &[u8]) -> Option<usize> {
-    seh::lookup(name).or_else(|| ntdll::lookup(name)).or_else(|| match name {
-        b"VerSetConditionMask" => version::lookup(name),
-        // Also exported by KERNEL32.
-        b"RtlAddFunctionTable" | b"RtlDeleteFunctionTable" | b"RtlCaptureStackBackTrace" => {
-            k32extra::lookup(name)
-        }
-        _ => None,
-    })
+    seh::lookup(name).or_else(|| ntdll::lookup(name)).or_else(|| ntreg::lookup(name)).or_else(
+        || match name {
+            b"VerSetConditionMask" => version::lookup(name),
+            // Also exported by KERNEL32.
+            b"RtlAddFunctionTable" | b"RtlDeleteFunctionTable" | b"RtlCaptureStackBackTrace" => {
+                k32extra::lookup(name)
+            }
+            _ => None,
+        },
+    )
 }
 
 /// Exported variables: a program gets their address as it is.
@@ -477,6 +522,15 @@ pub fn resolve(dll: &[u8], name: ImportName) -> Option<u64> {
         }
         ImportName::Ordinal(n) if DLLS[index].name == "oleaut32.dll" => {
             export(index, oleaut32::by_ordinal(n)?)
+        }
+        ImportName::Ordinal(n) if DLLS[index].name == "uxtheme.dll" => {
+            export(index, smalldlls::uxthemex::by_ordinal(n)?)
+        }
+        ImportName::Ordinal(n) if DLLS[index].name == "shell32.dll" => {
+            export(index, browserdlls::shell32::by_ordinal(n)?)
+        }
+        ImportName::Ordinal(n) if DLLS[index].name == "shlwapi.dll" => {
+            export(index, smalldlls::shlwapi::by_ordinal(n)?)
         }
         ImportName::Ordinal(_) => None,
     }

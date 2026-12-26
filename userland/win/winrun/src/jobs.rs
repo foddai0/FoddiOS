@@ -293,7 +293,7 @@ impl Job {
 /// Ends a child process.
 fn end(o: &Waitable, code: u32) -> bool {
     let Kind::Process { process, .. } = o.kind() else { return false };
-    if *process == crate::sync::SELF_PROCESS {
+    if !crate::sync::has_kernel_handle(*process) {
         return false;
     }
     if libfoddi::process::terminate(*process, code as i32).is_err() {

@@ -228,6 +228,7 @@ static int log_line(const char *text, const char *needle, char *out, size_t size
  * the page in a renderer process of its own the window's inside stays
  * blank so far (ADR-0133). */
 #define CHROMIUM_DIR "C:\\winapps\\chromium"
+#define CHROME_DIR "C:\\winapps\\chrome"
 #define CHROMIUM_FLAGS "--no-sandbox --disable-gpu --disable-gpu-compositing --in-process-gpu"
 #define CHROMIUM_PAGE "file:///C:/winapps/chromium/hello.html"
 /* Served by the test's web server; its script closes the window. */
@@ -244,6 +245,7 @@ static const char *chromium_page =
     "<img id=pic src=\"data:image/png;base64,"
     "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAD0lEQVR4nGNgOMCAQMRxADhDDAFiZyRTAAAAAElFTkSuQmCC\">"
     "<script>"
+    "document.documentElement.dataset.foddios = 'script' + 'ran';"
     "console.log('FoddiOS ' + 'runs Chromium');"
     "addEventListener('load', () => requestAnimationFrame(() => requestAnimationFrame(() => {"
     " console.log('FoddiOS page ' + 'ready, text ' +"
@@ -399,6 +401,72 @@ static int chromium_https(void)
     return 1;
 }
 
+/* The Chromium browser itself (chrome.exe), headless: it loads the local
+ * test page, runs its script and prints the page's document on its
+ * standard output (--dump-dom), then exits. The script marks the
+ * document (data-foddios="scriptran"), so the dump shows that it ran.
+ * It runs in one process (--single-process): each child process would
+ * read and relocate all of chrome.dll (345 MB) again, which a test VM
+ * without hardware acceleration cannot do in time for seven children
+ * (BACKLOG: share loaded images between processes). content_shell above
+ * already checks the multi-process path. The other switches turn off
+ * background work the test does not need (extensions, sync, component
+ * updates); the GPU disk cache is off because its database does not open
+ * yet (BACKLOG). The snapshot is a development build, which ends on a
+ * script error in its own pages (WebUI); a release build only logs it. */
+static int chrome_headless(void)
+{
+    const char *out = CHROME_DIR "\\log.txt";
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE log = CreateFileA(out, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, CREATE_ALWAYS, 0, NULL);
+    if (log == INVALID_HANDLE_VALUE) {
+        fail("chrome: creating its log");
+        return 0;
+    }
+    char line[1024] = "chrome.exe --headless --dump-dom " CHROMIUM_FLAGS
+                     " --no-first-run --disable-gpu-shader-disk-cache --user-data-dir=" CHROME_DIR "\\profile"
+                     " --single-process --disable-extensions --disable-component-update"
+                     " --disable-background-networking --disable-sync --disable-default-apps"
+                     " --disable-features=SpareRendererForSitePerProcess,OptimizationHints,MediaRouter"
+                     " --disable-crash-on-webui-js-error --enable-logging=stderr --v=0 "
+                     CHROMIUM_PAGE "?chrome";
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = log;
+    si.hStdError = log;
+    if (!CreateProcessA(CHROME_DIR "\\chrome.exe", line, NULL, NULL, TRUE, 0, NULL, CHROME_DIR, &si,
+                        &pi)) {
+        printf("cannot start chrome: error %lu\n", GetLastError());
+        CloseHandle(log);
+        fail("chrome");
+        return 0;
+    }
+    CloseHandle(log);
+    char found[512];
+    int ran = wait_for_log(out, pi.hProcess, "data-foddios=\"scriptran\"", 300, found, sizeof found);
+    DWORD code = 0;
+    if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_TIMEOUT) {
+        printf("chrome still runs: ending it\n");
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+    } else if (GetExitCodeProcess(pi.hProcess, &code)) {
+        printf("chrome exited with code %lu\n", code);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!ran) {
+        fail("chrome: the page's document is not in its output");
+        return 0;
+    }
+    printf("Chromium's browser ran the test page headless\n");
+    return 1;
+}
+
 /* On the desktop: a Start menu shortcut, which the test opens. */
 static void chromium_on_desktop(void)
 {
@@ -465,6 +533,7 @@ static void chromium_tests(void)
     CloseHandle(f);
     if (chromium_alone()) {
         chromium_https();
+        chrome_headless();
         chromium_on_desktop();
     }
 }
