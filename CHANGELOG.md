@@ -50,6 +50,14 @@ release moves it under its version when `develop` is merged into `main`.
   checks that it finishes.
 
 ### Fixed
+- Listing a folder on a FAT disk no longer skips an entry when another
+  program removes an earlier entry of the same folder meanwhile: each step
+  of a listing now continues after the slot of the previous answer instead
+  of counting entries from the start. With several processors running
+  threads this made the desktop test fail once (a
+  folder made in the first boot was missing from fs-check's listing in the
+  second, though it was on the disk); fs-check now removes a listed file in
+  the middle of a listing and checks that none is skipped.
 - `tools/chromium.sh` unpacks Chromium's content_shell with Python's
   zipfile module, so the Windows programs test needs no `unzip` program on
   the build machine.

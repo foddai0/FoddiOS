@@ -436,7 +436,25 @@ fn write_checks(disk: &mut Mount) -> Result<(), (&'static str, i64)> {
     if count(disk, "fs-check").map_err(step("list many"))? != 42 {
         return Err(("folder entry count", 0));
     }
-    for i in 0..40 {
+    // Removing an entry already listed, in the middle of a listing, makes
+    // no later entry slip past.
+    let dir = disk.open("fs-check").map_err(step("open folder"))?;
+    let (mut listed, mut at) = (0u64, 0u64);
+    while let Some(e) = disk.read_dir(&dir, at).map_err(step("list while removing"))? {
+        if e.name().starts_with("file ") {
+            listed += 1;
+        }
+        if at == 20 {
+            disk.remove(numbered(0, &mut name)).map_err(step("remove while listing"))?;
+        }
+        at += 1;
+    }
+    disk.close(dir);
+    if listed != 40 {
+        println!("fs-check: {listed} of 40 files listed while one listed earlier was removed");
+        return Err(("list while removing", 0));
+    }
+    for i in 1..40 {
         disk.remove(numbered(i, &mut name)).map_err(step("remove many"))?;
     }
 
