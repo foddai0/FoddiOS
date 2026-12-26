@@ -199,7 +199,7 @@ impl Scheduler {
         let me = cpu();
         let found = (0..n.min(MAX_CPUS)).find(|&c| {
             c != me
-                && pin.is_none_or(|p| p == c)
+                && allowed_on(pin, c)
                 && !self.kicked[c]
                 && self.threads.iter().any(|t| t.id == self.current[c] && t.idle)
         });
@@ -226,10 +226,7 @@ impl Scheduler {
 
     /// True if processor `c` may take thread `id` now.
     fn runnable_here(&self, id: ThreadId, c: usize) -> bool {
-        self.threads
-            .iter()
-            .find(|t| t.id == id)
-            .is_some_and(|t| !t.on_cpu && t.pin.is_none_or(|p| p == c))
+        self.threads.iter().find(|t| t.id == id).is_some_and(|t| !t.on_cpu && allowed_on(t.pin, c))
     }
 
     /// Takes the first ready thread of the highest level that this
@@ -398,6 +395,48 @@ pub fn pin_current(c: usize) {
     }
 }
 
+/// Processes that drive a virtual machine. While there is one, processors
+/// other than 0 run only their idle threads and threads pinned to them
+/// (ADR-0141).
+pub static VM_PROCESSES: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// True if a thread pinned to `pin` may run on processor `c` now.
+fn allowed_on(pin: Option<usize>, c: usize) -> bool {
+    match pin {
+        Some(p) => p == c,
+        None => c == 0 || VM_PROCESSES.load(Ordering::Relaxed) == 0,
+    }
+}
+
+/// Keeps every thread of the running thread's process on processor 0 from
+/// now on, those it creates later too (`Process::first_cpu_only`), and
+/// moves the running one there. The others move at their next switch.
+pub fn pin_process_to_first() {
+    let process = without_interrupts(|| {
+        let mut guard = SCHED.lock();
+        let sched = guard.as_mut()?;
+        let current = sched.cur();
+        let process = sched.thread_mut(current).process.clone()?;
+        if process.first_cpu_only.swap(true, Ordering::Relaxed) {
+            return None;
+        }
+        VM_PROCESSES.fetch_add(1, Ordering::Relaxed);
+        for t in sched.threads.iter_mut() {
+            if !t.idle && t.process.as_ref().is_some_and(|p| Arc::ptr_eq(p, &process)) {
+                t.pin = Some(0);
+            }
+        }
+        Some(())
+    });
+    if process.is_some() {
+        // Threads of the process running elsewhere switch now.
+        for c in 1..crate::smp::scheduling_cpus() as usize {
+            crate::smp::kick(c);
+        }
+    }
+    pin_current(0);
+}
+
 /// Lets the running thread move between processors again.
 pub fn unpin_current() {
     without_interrupts(|| {
@@ -497,6 +536,11 @@ where
         // A thread created while its process is being ended (`proc_kill`)
         // must not outlive it.
         let killed = process.as_ref().is_some_and(|p| p.killed.load(Ordering::Relaxed));
+        let pin = if process.as_ref().is_some_and(|p| p.first_cpu_only.load(Ordering::Relaxed)) {
+            Some(0)
+        } else {
+            pin
+        };
         sched.threads.push(Box::new(Thread {
             id,
             name,
@@ -1018,7 +1062,7 @@ pub fn schedule() {
                 cur_state = State::Running;
             }
             let cur_priority = sched.thread_mut(current).priority;
-            let pinned_away = sched.thread_mut(current).pin.is_some_and(|p| p != c);
+            let pinned_away = !allowed_on(sched.thread_mut(current).pin, c);
 
             // A running thread keeps the CPU if nothing of equal or higher
             // priority is ready.

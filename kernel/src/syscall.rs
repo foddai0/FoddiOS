@@ -655,7 +655,12 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
     use crate::hv;
     // VT-x and AMD-V are set up on the bootstrap processor only, and a
     // virtual processor's state lives in the processor that runs it: the
-    // threads that drive virtual machines stay there (ADR-0141).
+    // threads that drive virtual machines stay there (ADR-0141). A process
+    // that is allowed to make a machine, or runs one, keeps all its threads
+    // there, and while it exists the other processors run only their idle
+    // threads and threads pinned to them: guests under emulated AMD-V
+    // sometimes failed when other processors ran threads (cause unknown,
+    // ADR-0141, open problems).
     crate::sched::pin_current(0);
     match number {
         HV_INFO => Ok(hv::info() as i64),
@@ -664,6 +669,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
             if !hv::usable() {
                 return Err(ENODEV);
             }
+            crate::sched::pin_process_to_first();
             let vm = hv::Vm::new().ok_or(ENOMEM)?;
             install_cap(Capability::new(Object::Vm(Arc::new(vm)), Rights::ALL)).map(|h| h as i64)
         }
@@ -693,6 +699,7 @@ fn hv_call(number: u64, a0: u64, a1: u64, a2: u64) -> Result<i64, i64> {
         }
         VCPU_RUN => {
             let vcpu = vcpu_cap(a0)?;
+            crate::sched::pin_process_to_first();
             let stop = if a2 == u64::MAX { None } else { Some(notification(a2, Rights::RECV)?) };
             let bytes = copy_from_user(a1, (hv::RUN_WORDS * 8) as u64)?;
             let mut regs = [0u64; hv::RUN_WORDS];

@@ -133,15 +133,15 @@ extern "C" fn kmain() -> ! {
         sched::QUANTUM_TICKS * 1000 / arch::interrupts::TICK_HZ
     ));
 
-    // Off by default until the vector-register check seen once on two
-    // processors is explained (ADR-0141): `smp` turns it on, `nosmp` wins.
-    let scheduling = has_flag("smp") && !has_flag("nosmp");
+    // On by default again: the vector-register report that turned it off
+    // was memory exhaustion (ADR-0141). `nosmp` turns it off; `smp` is
+    // still accepted and changes nothing.
+    let scheduling = !has_flag("nosmp");
     let (online, all) = smp::start(scheduling);
     if all > 1 && scheduling {
         log::ok(format_args!("Processors: {online} of {all} started, all of them run threads"));
     } else if all > 1 {
-        let why = if has_flag("nosmp") { "nosmp" } else { "smp turns them on" };
-        log::ok(format_args!("Processors: {online} of {all} started; the others wait ({why})"));
+        log::ok(format_args!("Processors: {online} of {all} started; the others wait (nosmp)"));
     }
 
     if has_flag("panicrecord") {

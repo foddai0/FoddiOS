@@ -1,6 +1,6 @@
 # ADR-0141: Several processors (SMP), in steps
 
-- Status: accepted (2026-12-24); steps 1 to 5 done; on by default taken back on 2026-12-25 (see step 5): `smp` turns it on, `nosmp` keeps it off
+- Status: accepted (2026-12-24); steps 1 to 6 done; on by default (off for part of 2026-12-25, on again on 2026-12-26, see step 5); `nosmp` keeps the extra processors waiting; while a process drives a virtual machine it stays on processor 0 and the others run no threads
 
 ## Context
 FoddiOS has run on one processor since M0: the scheduler, the `syscall`
@@ -107,6 +107,26 @@ The work comes in steps, each one tested in QEMU:
    now waits and retries, and says so when the check could not run. The
    default stays off until memory exhaustion with two processors and the
    desktop test's lost clicks are understood.
+   On 2026-12-26 the default was turned on again. Neither of those two
+   was understood; neither came back. On develop f9e6e153 with `smp`,
+   `test-boot-desktop` and `test-boot-online` passed on BIOS and UEFI
+   (TCG, two processors) with no click sent again, and an idle
+   two-processor machine had 303 MiB free of 400 after three minutes
+   (lowest 300), the same as with one processor (303, lowest 300). A
+   process that creates or runs a virtual machine now keeps all its
+   threads on processor 0 (`Process::first_cpu_only`, set by a
+   `VM_CREATE` that passed its capability and hardware checks, or by
+   `VCPU_RUN`). That alone was not enough: the
+   full `make test` on it failed `test-boot-vms` on UEFI twice (the
+   built-in re-run included); in the same run `test-boot-devices` failed
+   once on BIOS (the remote-desktop check; it passed when re-run alone)
+   and the UEFI half of `test-winapps` once (a Chromium renderer ended
+   with its out-of-memory code; the BIOS half passed). So while such a process exists, the other
+   processors run only their idle threads (`sched::VM_PROCESSES`); they
+   take threads again once the last one has ended. With that, 60 of 60
+   runs of the Linux guest passed, against 4 of 113 failing with only
+   the VM process pinned (below); a small sample, and the cause is
+   still unknown. Everything else uses every processor.
 6. **What programs see (done).** The kernel keeps idle and kernel-thread
    time for each processor. The performance record (`sys_perf`) has one
    entry per processor that runs threads, so the Task Manager draws a
@@ -128,10 +148,25 @@ Linux guest of `test-boot-vms`:
   did not fail either. Freeing both groups together failed again.
 - It is not the TLB-flush NMIs: with no NMI sent to a processor running
   a guest (it flushed on exit instead), runs still failed.
-- QEMU in single-threaded mode (`-accel tcg,thread=single`) fails more
-  often, so it is not a race between QEMU's own threads.
-The cause is not known yet; until it is found, a failed `test-boot-vms`
-is re-run once. Under KVM the guest would use the processor's own
+- Measured on 2026-12-26 (UEFI, two processors, VM process on processor
+  0, the others free): 3 of 100 runs failed under QEMU 8.2 and 1 of 13
+  under QEMU 10.1.0 built from source, with the same symptom, so it is
+  not one QEMU release. Checks in a debug build: no physical frame was
+  freed twice or written after being freed (freed frames poisoned and
+  checked on every allocation, 100 runs); just before the failing VMRUN,
+  VM_HSAVE_PA held the host save page, the VMCB was a different page and
+  held the guest's RIP and CR3, and the thread ran on processor 0; right
+  after it, the VMCB held the host's state with exit code 0x400 (nested
+  page fault, during the guest page-table walk, at the host CR3's
+  PML4 entry 511). No NMI reached processor 0 during that VMRUN.
+- QEMU in single-threaded mode (`-accel tcg,thread=single`) fails often
+  (2 of 2), but also with `nosmp` (1 of 3), with another symptom (a
+  double fault on the guest's entry stack while it echoes a typed
+  command). That is a separate problem, present with one processor too,
+  and says nothing about this one.
+The cause is not known yet; until it is found, the other processors run
+no threads while a virtual machine exists (step 5), and a failed
+`test-boot-vms` is re-run once. Under KVM the guest would use the processor's own
 virtualization; that has not been tried. A guest triple fault now logs
 the guest's registers.
 
