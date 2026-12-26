@@ -169,3 +169,14 @@ ReactOS code or binaries were studied or used.
 - The 64-bit code called through thunks runs on the program's 32-bit
   stack, which must be large enough for it (the program's own reserve,
   at least 256 KiB).
+
+## Addendum (2026-12-26): large address aware PE32 images
+
+`IMAGE_FILE_LARGE_ADDRESS_AWARE` on a 32-bit image means it may use
+addresses up to 4 GiB, not that it may live above them. winrun's loader
+put every large-address-aware relocatable image in its high range (above
+4 GiB) and then refused a PE32 there, so Chrome's 32-bit installer
+(167 MiB image, characteristics 0x122) did not start. Relocatable PE32
+images now always get a base in the low range. `seh32.exe` is linked
+with `/largeaddressaware` so the desktop boot test covers it.
+

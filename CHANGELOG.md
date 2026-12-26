@@ -48,6 +48,7 @@ release moves it under its version when `develop` is merged into `main`.
   checks that it finishes.
 
 ### Fixed
+- Windows programs: a 32-bit program marked large address aware (Chrome's installer is one) is placed below 4 GiB; it was placed above and refused.
 - `tools/chromium.sh` unpacks Chromium's content_shell with Python's
   zipfile module, so the Windows programs test needs no `unzip` program on
   the build machine.

@@ -78,8 +78,15 @@ fn choose_base(img: &Image) -> u64 {
     if !img.relocatable() {
         return img.image_base;
     }
-    let range = if img.large_address_aware() { IMAGE_HIGH } else { IMAGE_LOW };
-    range + random_slot() * 0x1_0000
+    image_range(img) + random_slot() * 0x1_0000
+}
+
+/// Where relocatable images go: above 4 GiB for a 64-bit image that is
+/// large address aware, else low. A 32-bit (PE32) image always goes low,
+/// even with LARGE_ADDRESS_AWARE set (it means up to 4 GiB there), since
+/// all of it must be reachable with 32-bit pointers.
+fn image_range(img: &Image) -> u64 {
+    if img.large_address_aware() && !img.pe32 { IMAGE_HIGH } else { IMAGE_LOW }
 }
 
 /// An image mapped at its base, relocated, before its imports are
@@ -158,10 +165,9 @@ fn place(img: &Image, alias: u64, name: &str) -> Result<Placed, LoadError> {
     // image or by memory the program reserved there: random ones first,
     // then (for an image too big for the random range to hold it free)
     // one place after another from the start of the range.
-    let candidates =
-        (0..32u64).map(|_| choose_base(img)).chain((0..4096u64).map(
-            |k| if img.large_address_aware() { IMAGE_HIGH } else { IMAGE_LOW } + k * 0x100_0000,
-        ));
+    let candidates = (0..32u64)
+        .map(|_| choose_base(img))
+        .chain((0..4096u64).map(|k| image_range(img) + k * 0x100_0000));
     let mut placed_at = None;
     for base in candidates {
         if img.relocatable() && overlaps(base, end) {
