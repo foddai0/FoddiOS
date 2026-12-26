@@ -657,6 +657,14 @@ extern "win64" fn connect(s: SOCKET, addr: u64, len: i32) -> i32 {
             // netd does not report the local port of a connection yet;
             // getsockname gives our address with port 0.
             k.local.get_or_insert((unspecified(k.family), 0));
+            // On Windows a non-blocking connect never completes in the
+            // call: it says "would block" and FD_CONNECT (or writability
+            // in select) reports the connection. Programs such as
+            // Chromium count on that, so the finished connection is told
+            // the same way.
+            if k.nonblocking {
+                return fail(wsa::EWOULDBLOCK, SOCKET_ERROR);
+            }
             0
         }
         Err(e) => fail(wsa_error(e), SOCKET_ERROR),

@@ -586,6 +586,8 @@ fn main() -> i32 {
     // The real-programs runner of the Windows programs test (ADR-0086).
     const WINAPPS_EXE: &[u8] = b"/boot/winapps.exe";
     let winapps_exe = text_object(WINAPPS_EXE, 0x5003_4000);
+    // Chromium's network service loads the HTTPS test page through netd.
+    let winapps_net = ipc::cap_mint(netd_ep, rights::SEND | rights::GRANT, 13).expect("init: mint");
     let winaudio_audio =
         ipc::cap_mint(audiod_ep, rights::SEND | rights::GRANT, 2 | audio::MAY_CAPTURE)
             .expect("init: mint");
@@ -1447,8 +1449,13 @@ fn main() -> i32 {
         // tests (the Windows programs test only, see below).
         Service::new(
             "winrun",
-            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(winapps_exe, rights::READ)],
-            [WINAPPS_EXE.len() as u64, 0, 0, 0],
+            &[
+                Grant::only(vfs_ep, WINRUN_VFS),
+                Grant::only(winapps_exe, rights::READ),
+                Grant::only(winapps_net, rights::SEND | rights::GRANT),
+            ],
+            // Bit 62 of argument 3: capability 2 is netd.
+            [WINAPPS_EXE.len() as u64, 0, 0, 1 << 62],
             false,
         ),
         // GDI+: shapes, pictures and text, checked pixel by pixel.

@@ -230,6 +230,8 @@ static int log_line(const char *text, const char *needle, char *out, size_t size
 #define CHROMIUM_DIR "C:\\winapps\\chromium"
 #define CHROMIUM_FLAGS "--no-sandbox --disable-gpu --disable-gpu-compositing --in-process-gpu"
 #define CHROMIUM_PAGE "file:///C:/winapps/chromium/hello.html"
+/* Served by the test's web server; its script closes the window. */
+#define CHROMIUM_WEB_PAGE "https://foddios.test:8443/web/chromium.html"
 
 static const char *chromium_page =
     "<!DOCTYPE html><title>FoddiOS test page</title>"
@@ -346,6 +348,57 @@ static int chromium_alone(void)
     return 1;
 }
 
+/* Over the network: content_shell, again without a window, loads a page
+ * from the test's web server over HTTPS (tools/nethelper.py, reached as
+ * foddios.test). The server's certificate comes from the test's own
+ * root, made for each build, which no browser knows: content_shell is
+ * told to accept it (--ignore-certificate-errors). Public sites chain to
+ * the roots Chromium carries itself. */
+static int chromium_https(void)
+{
+    const char *out = CHROMIUM_DIR "\\https.txt";
+    SECURITY_ATTRIBUTES sa = {sizeof sa, NULL, TRUE};
+    HANDLE log = CreateFileA(out, FILE_APPEND_DATA | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                             &sa, CREATE_ALWAYS, 0, NULL);
+    if (log == INVALID_HANDLE_VALUE) {
+        fail("content_shell: creating its HTTPS log");
+        return 0;
+    }
+    char line[512] = "content_shell.exe " CHROMIUM_FLAGS " --enable-logging=stderr --v=0 --ignore-certificate-errors "
+                     CHROMIUM_WEB_PAGE;
+    STARTUPINFOA si;
+    PROCESS_INFORMATION pi;
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES;
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = log;
+    si.hStdError = log;
+    if (!CreateProcessA(CHROMIUM_DIR "\\content_shell.exe", line, NULL, NULL, TRUE, 0, NULL,
+                        CHROMIUM_DIR, &si, &pi)) {
+        printf("cannot start content_shell: error %lu\n", GetLastError());
+        CloseHandle(log);
+        fail("content_shell over HTTPS");
+        return 0;
+    }
+    CloseHandle(log);
+    char found[512];
+    int loaded = wait_for_log(out, pi.hProcess, "FoddiOS page over HTTPS", 180, found, sizeof found);
+    if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, 1);
+        WaitForSingleObject(pi.hProcess, INFINITE);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    if (!loaded) {
+        fail("content_shell: the HTTPS page's console line is not in its log");
+        return 0;
+    }
+    printf("content_shell logged: %s\n", found);
+    printf("content_shell loaded the test page over HTTPS\n");
+    return 1;
+}
+
 /* On the desktop: a Start menu shortcut, which the test opens. */
 static void chromium_on_desktop(void)
 {
@@ -410,8 +463,10 @@ static void chromium_tests(void)
     }
     WriteFile(f, chromium_page, (DWORD)strlen(chromium_page), &n, NULL);
     CloseHandle(f);
-    if (chromium_alone())
+    if (chromium_alone()) {
+        chromium_https();
         chromium_on_desktop();
+    }
 }
 
 int main(void)

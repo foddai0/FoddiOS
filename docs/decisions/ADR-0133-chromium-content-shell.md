@@ -311,3 +311,33 @@ glyph run analysis' alpha textures; the test checks three of its pixels
 on the screenshot. The renderer in its own process still draws blank
 (BACKLOG), so the headless run checks only that the page runs.
 
+## Day 49: a page over HTTPS
+
+content_shell now loads a page from the test's web server
+(`https://foddios.test:8443/web/chromium.html`, served by
+`tools/nethelper.py`) and runs its script. Chromium does not use WinHTTP:
+its network service has its own HTTP and TLS stack (BoringSSL) over
+Winsock. Two things were missing:
+
+1. **The network.** The Windows programs runner had no capability for
+   netd, so every socket failed with `WSAENETDOWN`. init now gives it one
+   (its own badge), and `make test-winapps` runs with QEMU's user network
+   and the helper servers, as the other network tests do.
+2. **Non-blocking connect.** Chromium selects `FD_CONNECT` on a socket,
+   calls `connect` and treats a call that succeeds at once as impossible
+   (on Windows a non-blocking connect always reports `WSAEWOULDBLOCK`
+   first). winrun's `connect` still waits for netd's answer, but on a
+   non-blocking socket it now reports `WSAEWOULDBLOCK` and the finished
+   (or failed) connection arrives as `FD_CONNECT`.
+
+Names: Chromium resolves `foddios.test` through `getaddrinfo`, which
+winrun sends to the test network's DNS server for names under `.test`
+(RFC 6761). Its own DNS client does not start, because it cannot read
+the DNS settings from the registry it expects.
+
+Certificates: the test server's certificate comes from the root made for
+each build (ADR-0030), which no browser carries, so the test starts
+content_shell with `--ignore-certificate-errors`. Public sites chain to
+the root store Chromium carries itself, which does not depend on
+FoddiOS; checking a real site is part of the work on the real Chrome.
+

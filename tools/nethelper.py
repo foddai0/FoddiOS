@@ -358,6 +358,15 @@ WEB["/foddicam.xml"] = ("text/xml", b"""<?xml version="1.0"?>
 <friendlyName>Telecamera &amp; citofono</friendlyName>
 <manufacturer>FoddiCam</manufacturer><modelName>Porta 2</modelName></device></root>""")
 WEB["/feeds/kev.json"] = ("application/json", kev_catalog())
+# The page Chromium's content_shell loads over HTTPS in the Windows programs
+# test (ADR-0133): its console line shows it arrived, then it closes.
+WEB["/web/chromium.html"] = ("text/html", b"""<!DOCTYPE html><title>FoddiOS over HTTPS</title>
+<p>FoddiOS web page</p>
+<script>
+console.log('FoddiOS page ' + 'over HTTPS from ' + location.host);
+setTimeout(() => window.close(), 500);
+</script>
+""")
 
 
 # A stand-in for Open-Meteo's geocoding and forecast APIs (weather app,

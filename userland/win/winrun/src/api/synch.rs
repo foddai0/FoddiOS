@@ -1044,7 +1044,7 @@ extern "win64" fn DuplicateHandle(
                 let kind = super::ntdll::kind_name(handle).unwrap_or("unknown");
                 let pid = child_pid(target_process);
                 libfoddi::println!(
-                    "winrun: DuplicateHandle of a {kind} handle into process {pid:?} failed (error {e})"
+                    "winrun: DuplicateHandle of a {kind} handle into process {pid:?} failed (error {e}, access {access:#x}, options {options:#x})"
                 );
             }
             fail(e, FALSE)
