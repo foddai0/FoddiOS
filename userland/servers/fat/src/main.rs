@@ -238,6 +238,10 @@ fn main() -> i32 {
     let mut clients = Clients::new(CLIENTS_BASE);
     let open = open_files();
     let mut crypt = Converter::default();
+    // The last entry each recent directory listing got: (client, handle,
+    // index asked for, its slot). See FS_READDIR.
+    let mut listing: [Option<(u64, u64, u64, dir::Slot)>; 8] = [None; 8];
+    let mut listing_next = 0usize;
     let timer = ipc::notify_create().and_then(|n| ipc::notify_bind(ENDPOINT, n).map(|_| n)).ok();
     let mut armed = false;
     let mut msg = Message::new(0);
@@ -330,12 +334,52 @@ fn main() -> i32 {
                     if !node.is_dir {
                         return Err(ENOTDIR);
                     }
-                    let mut index = msg.data[1];
-                    let found = dir::scan_dir(vol, node.cluster, |_| {
-                        let hit = index == 0;
-                        index = index.wrapping_sub(1);
-                        hit
-                    })?;
+                    let (handle, want) = (msg.data[0], msg.data[1]);
+                    // A listing asks for entry 0, 1, 2, ... Counting live
+                    // entries from the start each time would skip one when
+                    // another program removes an earlier entry meanwhile, so
+                    // the next entry is the first one after the slot of the
+                    // previous answer. Counting is the fallback when that
+                    // slot is unknown or its cluster has no entry left.
+                    let previous = listing
+                        .iter()
+                        .flatten()
+                        .find(|l| l.0 == badge && l.1 == handle && l.2.wrapping_add(1) == want)
+                        .map(|l| l.3);
+                    let mut found = None;
+                    if let Some(prev) = previous {
+                        let mut seen = false;
+                        found = dir::scan_dir(vol, node.cluster, |f| {
+                            let at = f.node.entry.unwrap_or(f.first);
+                            if at.cluster == prev.cluster {
+                                seen = true;
+                                return at.index > prev.index;
+                            }
+                            seen
+                        })?;
+                        if found.is_none() && seen {
+                            return Ok(()); // the end of the directory
+                        }
+                    }
+                    if found.is_none() {
+                        let mut index = want;
+                        found = dir::scan_dir(vol, node.cluster, |_| {
+                            let hit = index == 0;
+                            index = index.wrapping_sub(1);
+                            hit
+                        })?;
+                    }
+                    if let Some(f) = &found {
+                        let at = f.node.entry.unwrap_or(f.first);
+                        let i = listing
+                            .iter()
+                            .position(|l| l.is_some_and(|l| l.0 == badge && l.1 == handle))
+                            .unwrap_or(listing_next % listing.len());
+                        if listing[i].is_none_or(|l| l.0 != badge || l.1 != handle) {
+                            listing_next += 1;
+                        }
+                        listing[i] = Some((badge, handle, want, at));
+                    }
                     if let Some(f) = found {
                         let n = f.name_len.min(fs::NAME_MAX).min(buf.len());
                         buf[..n].copy_from_slice(&f.name[..n]);

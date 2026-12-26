@@ -2357,7 +2357,7 @@ test-boot-vms: test-deps
 	  python3 tools/check-screen.py build/screen-server-session-$$fw.ppm has=6383c6 || exit 1; \
 	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  grep -q "Processors: 4 of 4 started" build/test/selftest-$$fw.log || { echo "FAIL: the other processors did not start"; exit 1; }; \
-	  grep -q "Processors: 4 of 4 started; the others wait (smp turns them on)" build/test/selftest-$$fw.log || { echo "FAIL: the other processors run threads without smp"; exit 1; }; \
+	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-$$fw.log || { echo "FAIL: the other processors run no threads by default"; exit 1; }; \
 	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-smp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
 	  grep -q "Processors: 4 of 4 started, all of them run threads" build/test/selftest-smp-$$fw.log || { echo "FAIL: the other processors run no threads"; exit 1; }; \
 	  QEMU_SMP=4 tools/qemu-test.sh build/test/selftest-nosmp.iso $$fw pass "ALL TESTS PASSED" || exit 1; \
