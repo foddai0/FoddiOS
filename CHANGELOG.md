@@ -62,6 +62,7 @@ release moves it under its version when `develop` is merged into `main`.
   folder made in the first boot was missing from fs-check's listing in the
   second, though it was on the disk); fs-check now removes a listed file in
   the middle of a listing and checks that none is skipped.
+- Windows programs: a 32-bit program marked large address aware (Chrome's installer is one) is placed below 4 GiB; it was placed above and refused.
 - `tools/chromium.sh` unpacks Chromium's content_shell with Python's
   zipfile module, so the Windows programs test needs no `unzip` program on
   the build machine.

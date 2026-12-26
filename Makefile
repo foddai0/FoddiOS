@@ -211,9 +211,11 @@ build/win/x86/%.lib: userland/win/fixtures/x86/%.def
 	mkdir -p build/win/x86
 	llvm-dlltool -m i386 -k -d $< -l $@
 
+# Large address aware, as many real 32-bit programs (Chrome's installer)
+# are: it must still be placed below 4 GiB.
 build/win/seh32.exe: userland/win/fixtures/seh.c build/win/x86/kernel32.lib build/win/x86/msvcrt.lib
 	clang --target=i686-pc-windows-msvc -O2 -ffreestanding -fno-stack-protector -Wall -Werror -c $< -o build/win/seh32.obj
-	lld-link /nologo /machine:x86 /entry:start /subsystem:console /nodefaultlib /dynamicbase /out:$@ build/win/seh32.obj build/win/x86/kernel32.lib build/win/x86/msvcrt.lib
+	lld-link /nologo /machine:x86 /entry:start /subsystem:console /nodefaultlib /dynamicbase /largeaddressaware /out:$@ build/win/seh32.obj build/win/x86/kernel32.lib build/win/x86/msvcrt.lib
 
 # The C++ exception test of vcxx.exe, built for x86 (__CxxFrameHandler3
 # and _CxxThrowException of 32-bit vcruntime140.dll).
