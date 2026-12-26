@@ -1,6 +1,6 @@
 # ADR-0141: Several processors (SMP), in steps
 
-- Status: accepted (2026-12-24); steps 1 to 6 done; on by default (off for part of 2026-12-25, on again on 2026-12-26, see step 5); `nosmp` keeps the extra processors waiting; while a process drives a virtual machine it stays on processor 0 and the others run no threads
+- Status: accepted (2026-12-24); steps 1 to 6 done; off by default (taken back on 2026-12-25, see step 5): `smp` turns it on, `nosmp` keeps it off; with `smp`, while a process drives a virtual machine it stays on processor 0 and the others run only their idle and pinned threads
 
 ## Context
 FoddiOS has run on one processor since M0: the scheduler, the `syscall`
@@ -127,6 +127,17 @@ The work comes in steps, each one tested in QEMU:
    runs of the Linux guest passed, against 4 of 113 failing with only
    the VM process pinned (below); a small sample, and the cause is
    still unknown. Everything else uses every processor.
+   The default stayed off after all: on 2026-12-26 the full `make test`
+   with every processor on by default passed in this environment (BIOS
+   and UEFI, no target re-run), but on the build PC, whose emulated
+   processors (TCG, two) run slower, 9 of 33 parts failed: clicks landed
+   about 200 pixels from where they were sent or produced nothing
+   (Settings, Disks, the app list), mail and cloud checks waited for
+   answers that never came, the four-processor self-test with `smp` hung
+   after its bad-system-call process, and in the Bochs run a disk device
+   disappeared (`open /disk: -19`). None of these has been explained, so
+   `smp` stays opt-in until they are; the VM rule above and the
+   folder-listing fix found on the way stay.
 6. **What programs see (done).** The kernel keeps idle and kernel-thread
    time for each processor. The performance record (`sys_perf`) has one
    entry per processor that runs threads, so the Task Manager draws a

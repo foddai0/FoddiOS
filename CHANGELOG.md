@@ -11,11 +11,14 @@ release moves it under its version when `develop` is merged into `main`.
 ### Added
 - A virtual machine that stops with a triple fault leaves the guest's
   registers in the kernel log (AMD-V), for the bug report.
-- The kernel uses every processor of the machine (ADR-0141): each gets
-  its own descriptor tables, interrupt stacks and data block and runs
-  threads, with TLB flushes between processors over NMI; `nosmp` on the
-  kernel command line leaves the others waiting, as one processor did
-  everything before (`smp` is still accepted). A process that creates a
+- The kernel can use every processor of the machine (ADR-0141): each gets
+  its own descriptor tables, interrupt stacks and data block, and with
+  `smp` on the kernel command line runs threads, with TLB flushes between
+  processors over NMI. It stays off by default for now: without `smp` (or
+  with `nosmp`) the others wait, as one processor did everything before.
+  `smp` is experimental: a full test run on a slower emulated machine lost
+  or moved pointer clicks, waited forever for mail and cloud answers and
+  hung once with it (ADR-0141). With `smp`, a process that creates a
   virtual machine or runs a virtual processor keeps all its threads on the
   first processor, and while one exists the other processors run only
   their idle threads and threads pinned to them: guests under
@@ -24,7 +27,7 @@ release moves it under its version when `develop` is merged into `main`.
   processors three ways (default, `smp`, `nosmp`), checks that SSE
   registers follow threads between processors and logs the speed-up of
   parallel work (about 3x with four under QEMU); every test machine now
-  has two processors, and the R710 test machine starts sixteen.
+  has two processors (the second waits unless `smp` is set), and the R710 test machine starts sixteen.
 - Containers (V7, ADR-0056, step 5c): named volumes keep a container's
   folder from one run to the next (`containers run -v data:/data`,
   `containers volumes`, `containers rmvol`).
