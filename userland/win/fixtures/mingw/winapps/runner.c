@@ -353,7 +353,7 @@ static int chromium_alone(void)
  * foddios.test). The server's certificate comes from the test's own
  * root, made for each build, which no browser knows: content_shell is
  * told to accept it (--ignore-certificate-errors). Public sites chain to
- * the roots Chromium carries itself. */
+ * the roots Chromium carries itself (plus any added to the system store). */
 static int chromium_https(void)
 {
     const char *out = CHROMIUM_DIR "\\https.txt";

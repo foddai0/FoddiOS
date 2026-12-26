@@ -338,6 +338,6 @@ the DNS settings from the registry it expects.
 Certificates: the test server's certificate comes from the root made for
 each build (ADR-0030), which no browser carries, so the test starts
 content_shell with `--ignore-certificate-errors`. Public sites chain to
-the root store Chromium carries itself, which does not depend on
-FoddiOS; checking a real site is part of the work on the real Chrome.
+the root store Chromium carries itself (it may also read roots added
+to the Windows certificate store, which winrun's crypt32 provides); checking a real site is part of the work on the real Chrome.
 
