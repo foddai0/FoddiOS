@@ -19,8 +19,9 @@ pub struct WinApp {
     /// The target's Windows path.
     win: [u8; 256],
     win_len: usize,
-    /// The arguments the shortcut passes, after the target.
-    args: [u8; 512],
+    /// The arguments the shortcut passes, after the target (Windows lets a
+    /// shortcut hold 1024 characters of them; browsers use several hundred).
+    args: [u8; 2048],
     args_len: usize,
 }
 
@@ -82,14 +83,22 @@ pub fn scan(disk: &mut Option<Mount>, apps: &mut [Option<WinApp>; MAX]) -> usize
             path_len: 0,
             win: [0; 256],
             win_len: 0,
-            args: [0; 512],
+            args: [0; 2048],
             args_len: 0,
         };
         let Some(win_len) = foddi_winapps::link_target(&file[..len], &mut app.win) else {
             continue;
         };
         app.win_len = win_len;
-        app.args_len = foddi_winapps::link_arguments(&file[..len], &mut app.args).unwrap_or(0);
+        app.args_len = match foddi_winapps::link_arguments(&file[..len], &mut app.args) {
+            Some(n) => n,
+            None => {
+                libfoddi::println!(
+                    "shell: the shortcut '{stem}' has arguments it cannot read; started without them"
+                );
+                0
+            }
+        };
         let win = core::str::from_utf8(&app.win[..win_len]).unwrap_or("");
         let Some(path_len) = foddi_winapps::foddi_path(win, &mut app.path) else { continue };
         app.path_len = path_len;

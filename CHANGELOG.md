@@ -38,6 +38,7 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs: text in content_shell's pages. DirectWrite maps Windows font names (Arial, Segoe UI, Courier New...) to the bundled fonts, builds font collections from font files a program hands it, and gives the bitmap fonts OpenType tables and glyph outlines; the boot image carries the bundled font faces as files (day 48c).
 - Windows programs: Chromium's content_shell loads pages over HTTPS through its own network stack; a non-blocking `connect` reports the connection through `FD_CONNECT`, as on Windows (day 49).
 - Windows programs: Chromium's full browser (chrome.exe, open source) loads a page headless and runs its script, in one process (day 50): about 250 more functions that it loads late, version resources for the built-in DLLs, events and semaphores inherited by child processes, directory handles, `ReplaceFile` with a backup; winrun reports an exception before the program's own crash handler ends it. The kernel allows memory objects up to 1 GiB.
+- Windows programs: chrome.exe opens its window on the desktop from a Start menu shortcut and runs the page's script (day 51); the page is not drawn in the window yet.
 
 ### Changed
 - The Chrome 160 and Spotify installer sums used by `tools/fetch-winapp.sh`
@@ -62,6 +63,8 @@ release moves it under its version when `develop` is merged into `main`.
   folder made in the first boot was missing from fs-check's listing in the
   second, though it was on the disk); fs-check now removes a listed file in
   the middle of a listing and checks that none is skipped.
+- The shell kept only 512 bytes of a Windows shortcut's arguments and started the program without any when they were longer; it now keeps 2048 (Windows allows 1024 characters) and logs a shortcut it cannot read.
+- winrun: a built-in DLL's module handle pointed at no memory, so programs that read the DLL's PE headers crashed (chrome.exe, started a second time); each built-in DLL now has a page of PE headers there, and ntdll.dll's export directory lists `NtMapViewOfSection`.
 - Windows programs: a 32-bit program marked large address aware (Chrome's installer is one) is placed below 4 GiB; it was placed above and refused.
 - `tools/chromium.sh` unpacks Chromium's content_shell with Python's
   zipfile module, so the Windows programs test needs no `unzip` program on

@@ -229,6 +229,15 @@ static int log_line(const char *text, const char *needle, char *out, size_t size
  * blank so far (ADR-0133). */
 #define CHROMIUM_DIR "C:\\winapps\\chromium"
 #define CHROME_DIR "C:\\winapps\\chrome"
+/* chrome.exe's switches in both tests (see chrome_headless). Each test
+ * has a profile of its own: started on a profile the headless run left,
+ * the browser does not open the page it is given. */
+#define CHROME_FLAGS                                                                              \
+    CHROMIUM_FLAGS " --no-first-run --disable-gpu-shader-disk-cache"                                \
+                   " --single-process --disable-extensions --disable-component-update"     \
+                   " --disable-background-networking --disable-sync --disable-default-apps"        \
+                   " --disable-features=SpareRendererForSitePerProcess,OptimizationHints,MediaRouter" \
+                   " --disable-crash-on-webui-js-error"
 #define CHROMIUM_FLAGS "--no-sandbox --disable-gpu --disable-gpu-compositing --in-process-gpu"
 #define CHROMIUM_PAGE "file:///C:/winapps/chromium/hello.html"
 /* Served by the test's web server; its script closes the window. */
@@ -424,12 +433,8 @@ static int chrome_headless(void)
         fail("chrome: creating its log");
         return 0;
     }
-    char line[1024] = "chrome.exe --headless --dump-dom " CHROMIUM_FLAGS
-                     " --no-first-run --disable-gpu-shader-disk-cache --user-data-dir=" CHROME_DIR "\\profile"
-                     " --single-process --disable-extensions --disable-component-update"
-                     " --disable-background-networking --disable-sync --disable-default-apps"
-                     " --disable-features=SpareRendererForSitePerProcess,OptimizationHints,MediaRouter"
-                     " --disable-crash-on-webui-js-error --enable-logging=stderr --v=0 "
+    char line[1024] = "chrome.exe --headless --dump-dom " CHROME_FLAGS " --user-data-dir=" CHROME_DIR
+                     "\\profile --enable-logging=stderr --v=0 "
                      CHROMIUM_PAGE "?chrome";
     STARTUPINFOA si;
     PROCESS_INFORMATION pi;
@@ -520,6 +525,53 @@ static void chromium_on_desktop(void)
     DeleteFileW(link);
 }
 
+/* chrome.exe on the desktop: started from a Start menu shortcut, as an
+ * installed program (the runner has no display of its own), it opens the
+ * test page in its window. */
+static void chrome_on_desktop(void)
+{
+    const char *out = CHROME_DIR "\\desktop.txt";
+    wchar_t programs[MAX_PATH], link[MAX_PATH];
+    if (SHGetFolderPathW(NULL, CSIDL_COMMON_PROGRAMS, NULL, 0, programs) != S_OK) {
+        fail("chrome: no Start menu folder");
+        return;
+    }
+    swprintf(link, MAX_PATH, L"%ls\\Chromium Browser.lnk", programs);
+    DeleteFileA(out);
+    IShellLinkW *sl;
+    IPersistFile *pf;
+    CoInitialize(NULL);
+    if (CoCreateInstance(&CLSID_ShellLink, NULL, CLSCTX_INPROC_SERVER, &IID_IShellLinkW,
+                         (void **)&sl) != S_OK) {
+        fail("chrome: no ShellLink");
+        return;
+    }
+    sl->lpVtbl->SetPath(sl, L"" CHROME_DIR "\\chrome.exe");
+    sl->lpVtbl->SetArguments(sl, L"" CHROME_FLAGS " --user-data-dir=" CHROME_DIR
+                                 "\\desktop-profile --enable-logging --log-file=" CHROME_DIR
+                                 "\\desktop.txt --v=0 " CHROMIUM_PAGE "?desktop");
+    sl->lpVtbl->SetWorkingDirectory(sl, L"" CHROME_DIR);
+    int saved = sl->lpVtbl->QueryInterface(sl, &IID_IPersistFile, (void **)&pf) == S_OK &&
+                pf->lpVtbl->Save(pf, link, TRUE) == S_OK;
+    if (saved)
+        pf->lpVtbl->Release(pf);
+    sl->lpVtbl->Release(sl);
+    if (!saved) {
+        fail("chrome: cannot save the Start menu shortcut");
+        return;
+    }
+    printf("chrome is in the Start menu as Chromium Browser\n");
+    /* The test opens it; its window appears (the display logs it) and the
+     * page's script runs. The page is not drawn in the window yet
+     * (BACKLOG). */
+    char found[512];
+    if (!wait_for_log(out, NULL, "FoddiOS runs Chromium", 900, found, sizeof found))
+        fail("chrome: not started from the Start menu, or its page did not run");
+    else
+        printf("chrome runs from the Start menu\n");
+    DeleteFileW(link);
+}
+
 static void chromium_tests(void)
 {
     HANDLE f = CreateFileA(CHROMIUM_DIR "\\hello.html", GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0,
@@ -535,6 +587,7 @@ static void chromium_tests(void)
         chromium_https();
         chrome_headless();
         chromium_on_desktop();
+        chrome_on_desktop();
     }
 }
 

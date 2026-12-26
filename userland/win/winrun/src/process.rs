@@ -220,6 +220,7 @@ pub fn early_environment() -> Result<(), i64> {
     // SAFETY: the PEB page was just mapped; the 40 bytes fit in it.
     unsafe { ((lock + 8) as *mut i32).write(-1) };
     write64(PEB + peb::LOADER_LOCK, lock);
+    crate::api::map_module_headers()?;
     crate::threads::init_main()
 }
 

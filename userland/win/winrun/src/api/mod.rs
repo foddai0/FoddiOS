@@ -442,8 +442,11 @@ pub fn dll_name(index: usize) -> &'static str {
     DLLS[index].name
 }
 
-/// Module handles of the built-in DLLs: distinct, never-mapped addresses.
+/// Module handles of the built-in DLLs: distinct addresses, each with a
+/// page of PE headers (`map_module_headers`).
 const MODULE_BASE: u64 = 0x7900_0000_0000;
+/// The writable alias of the built-in DLLs' header pages.
+const MODULE_WRITABLE: u64 = 0x7910_0000_0000;
 
 /// Finds a built-in DLL by the name a program uses for it: any case, with
 /// or without ".dll". The "api-ms-win-core-*" API sets map to kernel32,
@@ -497,6 +500,116 @@ pub fn find(name: &[u8]) -> Option<usize> {
 
 pub fn module_handle(index: usize) -> u64 {
     MODULE_BASE + index as u64 * 0x1_0000
+}
+
+/// Functions listed in a built-in DLL's export directory in memory, for
+/// programs that look them up in the DLL's headers instead of calling
+/// GetProcAddress (chrome_elf.dll does so for NtMapViewOfSection, which
+/// it would patch). Each list is sorted, as export names are.
+const HEADER_EXPORTS: &[(&str, &[&str])] = &[("ntdll.dll", &["NtMapViewOfSection"])];
+
+/// Where the export directory and its tables start in the header page, and
+/// where the jumps to the functions start.
+const EXPORTS_AT: usize = 0x200;
+const JUMPS_AT: usize = 0x800;
+
+/// Maps a page of PE headers at each built-in DLL's module handle, as on
+/// Windows, where a module handle is the address of the DLL's image.
+/// Programs read those headers: chrome_elf.dll looks at ntdll.dll's to
+/// find a function it patches. The headers describe an image with no
+/// sections; the export directory lists the functions in
+/// `HEADER_EXPORTS`, each as a jump to winrun's function in the same page
+/// (export addresses are offsets of 32 bits from the image).
+pub fn map_module_headers() -> Result<(), i64> {
+    for (index, dll) in DLLS.iter().enumerate() {
+        let base = module_handle(index);
+        let writable = MODULE_WRITABLE + (base - MODULE_BASE);
+        crate::memory::map_fresh(
+            base,
+            crate::layout::PAGE,
+            libfoddi::ipc::MAP_EXECUTE,
+            Some(writable),
+        )?;
+        // SAFETY: the page at `writable` was just mapped, writable, as the
+        // alias of the page at `base`; nothing else uses either.
+        let page = unsafe {
+            core::slice::from_raw_parts_mut(writable as *mut u8, crate::layout::PAGE as usize)
+        };
+        let exports =
+            HEADER_EXPORTS.iter().find(|(name, _)| *name == dll.name).map_or(&[][..], |e| e.1);
+        let size = write_exports(page, index, dll.name, exports);
+        write_headers(page, base, size);
+    }
+    Ok(())
+}
+
+/// Writes the export directory (PE/COFF specification, ".edata") at
+/// `EXPORTS_AT` and the jumps at `JUMPS_AT`. Returns the directory's size,
+/// tables and names included.
+fn write_exports(page: &mut [u8], index: usize, dll: &str, names: &[&str]) -> u32 {
+    let put16 = |p: &mut [u8], at: usize, v: u16| p[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 = |p: &mut [u8], at: usize, v: u32| p[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    let n = names.len();
+    let functions = EXPORTS_AT + 40;
+    let name_pointers = functions + 4 * n;
+    let ordinals = name_pointers + 4 * n;
+    let mut text = ordinals + 2 * n;
+    let mut put_text = |p: &mut [u8], s: &str| {
+        let at = text;
+        p[at..at + s.len()].copy_from_slice(s.as_bytes());
+        text += s.len() + 1;
+        at as u32
+    };
+    let name = put_text(page, dll);
+    put32(page, EXPORTS_AT + 12, name);
+    put32(page, EXPORTS_AT + 16, 1); // ordinal base
+    put32(page, EXPORTS_AT + 20, n as u32);
+    put32(page, EXPORTS_AT + 24, n as u32);
+    put32(page, EXPORTS_AT + 28, functions as u32);
+    put32(page, EXPORTS_AT + 32, name_pointers as u32);
+    put32(page, EXPORTS_AT + 36, ordinals as u32);
+    for (i, f) in names.iter().enumerate() {
+        let at = put_text(page, f);
+        put32(page, name_pointers + 4 * i, at);
+        put16(page, ordinals + 2 * i, i as u16);
+        let jump = JUMPS_AT + 16 * i;
+        put32(page, functions + 4 * i, jump as u32);
+        // jmp qword [rip + 0], then the function's address; int3 after.
+        page[jump..jump + 6].copy_from_slice(&[0xff, 0x25, 0, 0, 0, 0]);
+        let target = export(index, f.as_bytes()).unwrap_or(0);
+        page[jump + 6..jump + 14].copy_from_slice(&target.to_le_bytes());
+        page[jump + 14..jump + 16].copy_from_slice(&[0xcc, 0xcc]);
+    }
+    debug_assert!(text <= JUMPS_AT && JUMPS_AT + 16 * n <= page.len());
+    (text - EXPORTS_AT) as u32
+}
+
+/// The DOS header, the PE signature, the file header and a PE32+ optional
+/// header (Microsoft PE/COFF specification) of an x64 DLL at `base` with
+/// no sections, whose export directory has `exports` bytes.
+fn write_headers(page: &mut [u8], base: u64, exports: u32) {
+    const NT: usize = 0x40;
+    const OPTIONAL: usize = NT + 24;
+    let put16 = |p: &mut [u8], at: usize, v: u16| p[at..at + 2].copy_from_slice(&v.to_le_bytes());
+    let put32 = |p: &mut [u8], at: usize, v: u32| p[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    page[..2].copy_from_slice(b"MZ");
+    put32(page, 0x3c, NT as u32);
+    page[NT..NT + 4].copy_from_slice(b"PE\0\0");
+    put16(page, NT + 4, 0x8664); // Machine: x64
+    put16(page, NT + 20, 0xf0); // SizeOfOptionalHeader
+    put16(page, NT + 22, 0x2022); // executable, large address aware, DLL
+    put16(page, OPTIONAL, 0x20b); // PE32+
+    page[OPTIONAL + 24..OPTIONAL + 32].copy_from_slice(&base.to_le_bytes()); // ImageBase
+    put32(page, OPTIONAL + 32, 0x1000); // SectionAlignment
+    put32(page, OPTIONAL + 36, 0x200); // FileAlignment
+    put16(page, OPTIONAL + 40, 6); // MajorOperatingSystemVersion
+    put16(page, OPTIONAL + 48, 6); // MajorSubsystemVersion
+    put32(page, OPTIONAL + 56, 0x1000); // SizeOfImage
+    put32(page, OPTIONAL + 60, 0x200); // SizeOfHeaders
+    put16(page, OPTIONAL + 68, 3); // Subsystem: console
+    put32(page, OPTIONAL + 108, 16); // NumberOfRvaAndSizes
+    put32(page, OPTIONAL + 112, EXPORTS_AT as u32); // the export directory
+    put32(page, OPTIONAL + 116, exports);
 }
 
 pub fn module_index(handle: u64) -> Option<usize> {

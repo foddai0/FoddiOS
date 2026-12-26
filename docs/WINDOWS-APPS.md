@@ -23,7 +23,7 @@ the program's files and shortcuts), **started** (its window appears),
 | Program | Built on | Downloaded | Installed | Started | Usable | Next step |
 |---------|----------|------------|-----------|---------|--------|-----------|
 | Chromium content_shell r1781464 (engine only, zip) | Chromium | yes (test disk) | not needed | loads a local page and runs its script, in its multi-process mode (day 47); opens on the desktop from the Start menu (day 48) and draws the page, with its text, and takes a click in one process (days 48b–48c); loads a page over HTTPS from the test server (day 49) | no | the real Chrome |
-| Chromium browser (chrome.exe) r1781464 (zip) | Chromium | yes (test disk) | not needed | loads the local test page headless and runs its script, in one process (day 50) | no | its window on the desktop; children sharing chrome.dll |
+| Chromium browser (chrome.exe) r1781464 (zip) | Chromium | yes (test disk) | not needed | loads the local test page headless and runs its script, in one process (day 50); opens its window on the desktop from the Start menu and runs the page's script (day 51) | no | drawing the page in its window; children sharing chrome.dll |
 | Google Chrome (offline installer, x64) | Chromium | planned (ADR-0140) | no | no | no | days 50–52 |
 | Spotify (`SpotifySetup.exe`) | Chromium Embedded Framework | planned (ADR-0140) | no | no | no | days 53–55; signing in is Valerio's |
 | Microsoft Edge | Chromium, installed through Windows Installer (MSI) | no | no | no | no | after the MSI engine (day 56) |

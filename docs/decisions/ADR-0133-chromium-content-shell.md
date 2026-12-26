@@ -409,3 +409,37 @@ message to the browser's toolbar page was refused by its script; the
 development build ends on such errors, so the test passes
 `--disable-crash-on-webui-js-error`.
 
+## Day 51: chrome.exe's window on the desktop
+
+`chrome.exe` now opens its own window on the FoddiOS desktop
+("Untitled - Chromium", 1050x708, in the user's language) from a Start
+menu shortcut, and the test page's script runs in it. Started straight
+from the test runner, which has no display connection, its windows had
+only memory behind them and never appeared; started from the Start menu,
+as an installed program is, they get display surfaces.
+
+The shell kept at most 512 bytes of a shortcut's arguments and, when they
+were longer, started the program with none; chrome.exe then ran with its
+sandbox and crashed setting it up. The shell now keeps 2048 bytes
+(Windows lets a shortcut hold 1024 characters of arguments) and logs a
+shortcut whose arguments it cannot read.
+
+Started a second time, chrome_elf.dll looks up `NtMapViewOfSection` in
+ntdll.dll's PE headers (it patches that function to watch which DLLs
+load). On Windows a module handle is the address of the DLL's image;
+winrun's built-in DLLs had handles that pointed at nothing, so the lookup
+crashed. Each built-in DLL now has a page of PE headers at its handle:
+an image with no sections whose export directory lists the functions in
+`HEADER_EXPORTS` (for now only ntdll.dll's `NtMapViewOfSection`), each as
+a jump to winrun's function in the same page, since an export address is
+a 32-bit offset from the image. Chrome then sees that the function is not
+a system-call stub and leaves it alone. The test gives each chrome.exe
+run a profile of its own: started on the profile the headless run left,
+the browser did not open the page it was given.
+
+Not done yet (BACKLOG): the page is not drawn in the window (its
+`requestAnimationFrame` callbacks never run), and Chromium shows a
+"profile error" dialog, most likely from the SQLite failures of day 50.
+The real Chrome installer, a 32-bit program, comes first now: it needs
+about 320 more 32-bit functions.
+
