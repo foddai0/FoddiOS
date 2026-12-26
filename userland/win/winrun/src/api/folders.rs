@@ -447,6 +447,11 @@ fn put_path<T: Unit>(path: &str, out: *mut T) -> HRESULT {
     S_OK
 }
 
+/// The path of the folder `csidl` names (created with CSIDL_FLAG_CREATE).
+pub(super) fn csidl_path(csidl: i32) -> Option<String> {
+    by_csidl(csidl).map(|k| resolve(k, csidl & CSIDL_FLAG_CREATE != 0))
+}
+
 fn folder_path<T: Unit>(csidl: i32, out: *mut T) -> HRESULT {
     match by_csidl(csidl) {
         Some(k) => put_path(&resolve(k, csidl & CSIDL_FLAG_CREATE != 0), out),

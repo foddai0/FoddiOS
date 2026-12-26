@@ -43,7 +43,9 @@ pub fn shell32(name: &[u8]) -> Option<usize> {
 }
 
 pub fn userenv(name: &[u8]) -> Option<usize> {
-    super::folders::userenv::lookup(name).or_else(|| userenvx::lookup(name))
+    super::folders::userenv::lookup(name)
+        .or_else(|| userenvx::lookup(name))
+        .or_else(|| super::browserdlls::userenv::lookup(name))
 }
 
 pub fn dwmapi(name: &[u8]) -> Option<usize> {
@@ -55,11 +57,15 @@ pub fn uxtheme(name: &[u8]) -> Option<usize> {
 }
 
 pub fn iphlpapi(name: &[u8]) -> Option<usize> {
-    super::iphlpapi::lookup(name).or_else(|| iphlpapix::lookup(name))
+    super::iphlpapi::lookup(name)
+        .or_else(|| iphlpapix::lookup(name))
+        .or_else(|| super::browserdlls::iphlpapi::lookup(name))
 }
 
 pub fn winhttp(name: &[u8]) -> Option<usize> {
-    super::winhttp::lookup(name).or_else(|| winhttpx::lookup(name))
+    super::winhttp::lookup(name)
+        .or_else(|| winhttpx::lookup(name))
+        .or_else(|| super::browserdlls::winhttp::lookup(name))
 }
 
 pub fn urlmon(name: &[u8]) -> Option<usize> {
@@ -261,7 +267,20 @@ mod shell32x {
 mod userenvx {
     use super::*;
 
-    exports! { CreateEnvironmentBlock, DestroyEnvironmentBlock, DeriveAppContainerSidFromAppContainerName }
+    exports! {
+        CreateEnvironmentBlock, DestroyEnvironmentBlock, DeriveAppContainerSidFromAppContainerName,
+        RegisterGPNotification, UnregisterGPNotification,
+    }
+
+    /// Group policy never changes on FoddiOS, so the event is never set;
+    /// registering succeeds.
+    extern "win64" fn RegisterGPNotification(_event: u64, _machine: BOOL) -> BOOL {
+        TRUE
+    }
+
+    extern "win64" fn UnregisterGPNotification(_event: u64) -> BOOL {
+        TRUE
+    }
 
     /// The environment of the one user: the process's own (`inherit` or
     /// not, winrun has no separate system environment).
@@ -308,10 +327,30 @@ mod dwmapix {
     }
 }
 
-mod uxthemex {
+pub mod uxthemex {
     use super::*;
 
-    exports! { GetThemeBackgroundContentRect }
+    exports! { DrawThemeBackgroundEx, GetThemeBackgroundContentRect }
+
+    /// UXTHEME's functions that programs import by ordinal:
+    /// `DrawThemeBackgroundEx` is 47. The number comes from chrome.dll's
+    /// own import table: the code calling that slot passes a `DTBGOPTS`.
+    pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
+        (n == 47).then_some(b"DrawThemeBackgroundEx".as_slice())
+    }
+
+    /// Like `DrawThemeBackground` with options: there is no theme to draw
+    /// with (`OpenThemeData` returns none).
+    extern "win64" fn DrawThemeBackgroundEx(
+        _theme: u64,
+        _dc: u64,
+        _part: i32,
+        _state: i32,
+        _rect: u64,
+        _options: u64,
+    ) -> HRESULT {
+        E_INVALIDARG
+    }
 
     /// Visual styles are not provided (OpenThemeData already returns none).
     extern "win64" fn GetThemeBackgroundContentRect(
@@ -399,7 +438,28 @@ mod urlmonx {
 pub mod shlwapi {
     use super::*;
 
-    exports! { PathFindExtensionW, PathFindFileNameW, PathMatchSpecW, PathRemoveExtensionW }
+    exports! { IsOS, PathFindExtensionW, PathFindFileNameW, PathMatchSpecW, PathRemoveExtensionW }
+
+    /// The functions SHLWAPI also exports by ordinal, as older Windows
+    /// did only by ordinal: `SHCreateMemStream` 12, `QISearch` 219, `IsOS`
+    /// 437 (the numbers Microsoft's documentation of each function gives).
+    pub fn by_ordinal(n: u16) -> Option<&'static [u8]> {
+        Some(match n {
+            12 => b"SHCreateMemStream",
+            219 => b"QISearch",
+            437 => b"IsOS",
+            _ => return None,
+        })
+    }
+
+    /// `IsOS`: FoddiOS presents itself as a Windows NT workstation, not
+    /// in a domain, not a server, not 32-bit code on a 64-bit system.
+    extern "win64" fn IsOS(os: u32) -> i32 {
+        const OS_NT: u32 = 1;
+        const OS_WIN2000ORGREATER: u32 = 7;
+        const OS_XPORGREATER: u32 = 18;
+        matches!(os, OS_NT | OS_WIN2000ORGREATER | OS_XPORGREATER) as i32
+    }
 
     /// The units of a NUL-terminated string at `p`.
     fn units<'a>(p: *const u16) -> &'a [u16] {
@@ -695,7 +755,22 @@ pub mod dbghelp {
     exports! {
         StackWalk64, SymCleanup, SymFromAddr, SymFunctionTableAccess64, SymGetLineFromAddr64,
         SymGetModuleBase64, SymGetModuleInfo64, SymGetSearchPathW, SymInitialize, SymSetOptions,
-        SymSetSearchPathW, SymSrvGetFileIndexInfo, SymGetOptions,
+        SymSetSearchPathW, SymSrvGetFileIndexInfo, SymGetOptions, MiniDumpWriteDump,
+    }
+
+    /// Minidumps are not written: the crash report has winrun's own
+    /// account of the exception instead.
+    #[allow(clippy::too_many_arguments)]
+    extern "win64" fn MiniDumpWriteDump(
+        _process: u64,
+        _pid: u32,
+        _file: u64,
+        _kind: u32,
+        _exception: u64,
+        _user: u64,
+        _callback: u64,
+    ) -> BOOL {
+        fail(ERROR_NOT_SUPPORTED, FALSE)
     }
 
     const ERROR_NOT_SUPPORTED: u32 = 50;

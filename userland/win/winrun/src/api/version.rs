@@ -279,9 +279,58 @@ fn version_resource(path: &str) -> Result<Vec<u8>, u32> {
     if let Some(base) = base {
         return from(base).ok_or(ERROR_RESOURCE_TYPE_NOT_FOUND);
     }
-    let file = crate::files::read_all(&full)?;
+    let file = match crate::files::read_all(&full) {
+        Ok(f) => f,
+        Err(e) => return builtin_version(path).ok_or(e),
+    };
     let image = crate::loader::as_data(&file).ok_or(ERROR_RESOURCE_TYPE_NOT_FOUND)?;
     from(image.as_ptr() as u64).ok_or(ERROR_RESOURCE_TYPE_NOT_FOUND)
+}
+
+/// The version resource of a DLL winrun provides itself (`kernel32.dll`,
+/// named alone or in the system folder), which has no file: the Windows
+/// version FoddiOS answers as (`MAJOR.MINOR.BUILD`), as `VS_VERSIONINFO`
+/// with a `VS_FIXEDFILEINFO` and no strings.
+fn builtin_version(path: &str) -> Option<Vec<u8>> {
+    let lower = path.to_ascii_lowercase();
+    let name = lower.strip_prefix("c:\\windows\\system32\\").unwrap_or(&lower);
+    if name.contains('\\') || name.contains('/') || super::find(name.as_bytes()).is_none() {
+        return None;
+    }
+    let ms = (MAJOR << 16) | MINOR;
+    let ls = BUILD << 16;
+    let mut fixed = Vec::new();
+    for v in [0xFEEF_04BD_u32, 0x0001_0000, ms, ls, ms, ls, 0x3f, 0, 0x0004_0004, 2, 0, 0, 0] {
+        fixed.extend_from_slice(&v.to_le_bytes());
+    }
+    // US English, Unicode: the language and code page of the (absent)
+    // strings, which readers look up first.
+    let translation = version_block("Translation", &[0x09, 0x04, 0xb0, 0x04], 0, &[]);
+    let var_info = version_block("VarFileInfo", &[], 1, &translation);
+    Some(version_block("VS_VERSION_INFO", &fixed, 0, &var_info))
+}
+
+/// One block of a version resource: its length, value length and type,
+/// its key, then its value and its children, each aligned to 4 bytes.
+fn version_block(key: &str, value: &[u8], kind: u16, children: &[u8]) -> Vec<u8> {
+    let mut b: Vec<u8> = alloc::vec![0; 6];
+    for u in key.encode_utf16().chain([0]) {
+        b.extend_from_slice(&u.to_le_bytes());
+    }
+    while !b.len().is_multiple_of(4) {
+        b.push(0);
+    }
+    b.extend_from_slice(value);
+    while !b.len().is_multiple_of(4) {
+        b.push(0);
+    }
+    b.extend_from_slice(children);
+    let len = b.len() as u16;
+    b[0..2].copy_from_slice(&len.to_le_bytes());
+    // A binary value's length is in bytes (a text one's would be in units).
+    b[2..4].copy_from_slice(&(value.len() as u16).to_le_bytes());
+    b[4..6].copy_from_slice(&kind.to_le_bytes());
+    b
 }
 
 /// The block `GetFileVersionInfo` hands out: the resource, then as much

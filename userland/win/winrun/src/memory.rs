@@ -16,15 +16,43 @@ pub fn map_fresh(addr: u64, size: u64, flags: u64, alias: Option<u64>) -> Result
     let mut done = 0;
     while done < size {
         let n = (size - done).min(MAX_OBJECT);
-        let mem = ipc::mem_create(n)?;
-        if let Some(a) = alias {
-            ipc::mem_map(mem, a + done)?;
-        }
-        ipc::mem_map_with(mem, addr + done, flags)?;
+        let mem = match ipc::mem_create(n) {
+            Ok(m) => m,
+            Err(e) => {
+                unmap_fresh(addr, done, alias);
+                return Err(e);
+            }
+        };
+        let at_alias = alias.map_or(Ok(()), |a| ipc::mem_map(mem, a + done).map(|_| ()));
+        let mapped = at_alias.and_then(|()| {
+            ipc::mem_map_with(mem, addr + done, flags).map(|_| ()).inspect_err(|_| {
+                if let Some(a) = alias {
+                    let _ = ipc::mem_unmap(a + done);
+                }
+            })
+        });
         let _ = ipc::cap_close(mem);
+        if let Err(e) = mapped {
+            // Only the pieces mapped here are undone, never what was there.
+            unmap_fresh(addr, done, alias);
+            return Err(e);
+        }
         done += n;
     }
     Ok(())
+}
+
+/// Unmaps what [`map_fresh`] mapped at `[addr, + size)` (and at its alias).
+pub fn unmap_fresh(addr: u64, size: u64, alias: Option<u64>) {
+    let size = page_up(size);
+    let mut done = 0;
+    while done < size {
+        let _ = ipc::mem_unmap(addr + done);
+        if let Some(a) = alias {
+            let _ = ipc::mem_unmap(a + done);
+        }
+        done += (size - done).min(MAX_OBJECT);
+    }
 }
 
 /// Block header: the block size (header included) and, while allocated,
@@ -767,7 +795,12 @@ pub fn fault(addr: u64, execute: bool) -> bool {
         })
     };
     match state {
-        Some(s) if s.committed && s.protect == PAGE_EXECUTE_READWRITE && s.executing != execute => {
+        Some(s) if s.committed && s.protect == PAGE_EXECUTE_READWRITE => {
+            if s.executing == execute {
+                // Another thread faulted on the same page the same way and
+                // switched it first: the access works now.
+                return true;
+            }
             s.executing = execute;
             syscall::mem_protect(page, PAGE, kernel_flags(s.protect, execute)) == 0
         }

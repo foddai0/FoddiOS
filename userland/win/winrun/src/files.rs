@@ -421,6 +421,20 @@ pub fn open_shared(
     disposition: u32,
     share: Option<(u64, u64)>,
 ) -> Result<(u64, bool), u32> {
+    open_shared_dir(path, read, write, disposition, share, false)
+}
+
+/// [`open_shared`], and with `dir_ok` (`FILE_FLAG_BACKUP_SEMANTICS`) an
+/// existing folder opens too: a handle to ask about, flush or watch, which
+/// cannot be read or written.
+pub fn open_shared_dir(
+    path: &str,
+    read: bool,
+    write: bool,
+    disposition: u32,
+    share: Option<(u64, u64)>,
+    dir_ok: bool,
+) -> Result<(u64, bool), u32> {
     let r = resolve(path)?;
     if r.path.is_empty() {
         return Err(werr::ACCESS_DENIED);
@@ -447,11 +461,12 @@ pub fn open_shared(
         (Err(ENOENT), OPEN_EXISTING | TRUNCATE_EXISTING) => return Err(werr::FILE_NOT_FOUND),
         (Err(e), _) => return Err(win_error(e)),
     };
-    if info.is_dir {
+    let folder = info.is_dir && dir_ok && !write && existed;
+    if info.is_dir && !folder {
         m.close(info);
         return Err(werr::ACCESS_DENIED);
     }
-    if let Some((access, others)) = share {
+    if let Some((access, others)) = share.filter(|_| !folder) {
         match m.share(&info, access, others) {
             Ok(()) | Err(EINVAL) => {}
             Err(e) => {
@@ -480,11 +495,12 @@ pub fn open_shared(
     Ok((insert(Object::File(f)), existed))
 }
 
-/// Reads a whole file (a DLL or program) of at most 256 MiB.
+/// Reads a whole file (a DLL or program) of at most 1 GiB, the largest
+/// image the loader maps (Chromium's chrome.dll is about 350 MB).
 pub fn read_all(path: &str) -> Result<Vec<u8>, u32> {
     let (handle, _) = open(path, true, false, OPEN_EXISTING)?;
     let f = file(handle).ok_or(werr::INVALID_HANDLE)?;
-    if f.info.size > 256 << 20 {
+    if f.info.size > 1 << 30 {
         close(handle);
         return Err(crate::api::error::NOT_ENOUGH_MEMORY);
     }

@@ -837,20 +837,61 @@ extern "win64" fn MakeSelfRelativeSD(sd: *const u8, out: *mut u8, size: *mut u32
     TRUE
 }
 
-/// Building descriptors from trustee lists is not provided.
+/// `BuildSecurityDescriptorW`: a new self-relative descriptor from `old`
+/// (if any), with the owner and group trustees given and its DACL changed
+/// by the access entries, as `SetEntriesInAcl` changes an ACL. Audit
+/// entries (the SACL) are not provided. The result is freed with
+/// `LocalFree`.
 #[allow(clippy::too_many_arguments)]
 extern "win64" fn BuildSecurityDescriptorW(
-    _owner: u64,
-    _group: u64,
-    _access_count: u32,
-    _access: u64,
-    _audit_count: u32,
+    owner: u64,
+    group: u64,
+    access_count: u32,
+    access: u64,
+    audit_count: u32,
     _audit: u64,
-    _old: u64,
-    _size: *mut u32,
-    _out: *mut u64,
+    old: u64,
+    size: *mut u32,
+    out: *mut u64,
 ) -> u32 {
-    ERROR_CALL_NOT_IMPLEMENTED
+    if out.is_null() || size.is_null() || (access_count != 0 && access == 0) {
+        return error::INVALID_PARAMETER;
+    }
+    if audit_count != 0 {
+        return ERROR_CALL_NOT_IMPLEMENTED;
+    }
+    let mut d = if old == 0 {
+        Descriptor::default()
+    } else {
+        match Descriptor::read(old as *const u8) {
+            Some(d) => d,
+            None => return ERROR_INVALID_SECURITY_DESCR,
+        }
+    };
+    // TRUSTEE_W: TrusteeForm at 12, ptstrName at 24.
+    for (trustee, part) in [(owner, &mut d.owner), (group, &mut d.group)] {
+        if trustee != 0 {
+            let t = trustee as *const u8;
+            match trustee_sid(rd32(t, 12), rd64(t, 24)) {
+                Some(sid) => *part = Some(sid),
+                None => return ERROR_NONE_MAPPED,
+            }
+        }
+    }
+    if access_count != 0 || d.dacl.is_none() {
+        match entries_acl(access_count, access as *const u8, d.dacl.as_deref()) {
+            Ok(acl) => d.dacl = Some(acl),
+            Err(e) => return e,
+        }
+    }
+    let bytes = d.relative();
+    let block = local(&bytes);
+    if block.is_null() {
+        return error::NOT_ENOUGH_MEMORY;
+    }
+    put(size, bytes.len() as u32);
+    put(out, block as u64);
+    ERROR_SUCCESS
 }
 
 /// Access checks against a descriptor are not made by winrun (FoddiOS's
@@ -950,14 +991,30 @@ extern "win64" fn SetEntriesInAclW(
     if out.is_null() || (count != 0 && entries.is_null()) {
         return error::INVALID_PARAMETER;
     }
-    let old_aces = if old.is_null() {
-        Vec::new()
+    let old_acl = if old.is_null() {
+        None
     } else {
         match read_acl(old) {
-            Some(acl) => aces_of(&acl),
+            Some(acl) => Some(acl),
             None => return ERROR_INVALID_ACL,
         }
     };
+    let acl = match entries_acl(count, entries, old_acl.as_deref()) {
+        Ok(acl) => acl,
+        Err(e) => return e,
+    };
+    let block = local(&acl);
+    if block.is_null() {
+        return error::NOT_ENOUGH_MEMORY;
+    }
+    put(out, block as u64);
+    ERROR_SUCCESS
+}
+
+/// The ACL of `old` (if any) changed by `count` EXPLICIT_ACCESS entries,
+/// as `SetEntriesInAcl` makes it.
+fn entries_acl(count: u32, entries: *const u8, old: Option<&[u8]>) -> Result<Vec<u8>, u32> {
+    let old_aces = old.map(aces_of).unwrap_or_default();
     let mut denied = Vec::new();
     let mut allowed = Vec::new();
     let mut drop: Vec<Sid> = Vec::new();
@@ -965,7 +1022,9 @@ extern "win64" fn SetEntriesInAclW(
         // SAFETY: the program's array of `count` entries.
         let e = unsafe { entries.add(i * EXPLICIT_ACCESS_SIZE) };
         let (mask, mode, inherit) = (rd32(e, 0), rd32(e, 4), rd32(e, 8));
-        let Some(sid) = trustee_sid(rd32(e, 28), rd64(e, 40)) else { return ERROR_NONE_MAPPED };
+        let Some(sid) = trustee_sid(rd32(e, 28), rd64(e, 40)) else {
+            return Err(ERROR_NONE_MAPPED);
+        };
         let flags = (inherit as u8)
             & (OBJECT_INHERIT_ACE
                 | CONTAINER_INHERIT_ACE
@@ -983,7 +1042,7 @@ extern "win64" fn SetEntriesInAclW(
                 denied.push(Ace { kind: ACCESS_DENIED_ACE_TYPE, flags, mask, sid }.bytes())
             }
             REVOKE_ACCESS => drop.push(sid),
-            _ => return error::INVALID_PARAMETER,
+            _ => return Err(error::INVALID_PARAMETER),
         }
     }
     // Denials first, then the old entries not replaced, then grants.
@@ -998,13 +1057,7 @@ extern "win64" fn SetEntriesInAclW(
         }
     }
     aces.extend(allowed);
-    let acl = make_acl(ACL_REVISION, &aces);
-    let block = local(&acl);
-    if block.is_null() {
-        return error::NOT_ENOUGH_MEMORY;
-    }
-    put(out, block as u64);
-    ERROR_SUCCESS
+    Ok(make_acl(ACL_REVISION, &aces))
 }
 
 // ---- SDDL ---------------------------------------------------------------------

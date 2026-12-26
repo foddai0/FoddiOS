@@ -122,6 +122,40 @@ pub fn find_any(base: u64, kind: &Id) -> Option<u64> {
     find_in(base, kind, None, None)
 }
 
+/// The names of the resources of type `kind` in the image at `base`, in
+/// directory order: numbers, or names as UTF-16 units.
+pub fn names(base: u64, kind: &Id) -> Option<alloc::vec::Vec<Result<u16, alloc::vec::Vec<u16>>>> {
+    let (root, size) = directory(base)?;
+    let (types, sub) = entry(root, size, 0, Some(kind))?;
+    if !sub || types as u64 + 16 > size as u64 {
+        return None;
+    }
+    let d = root + types as u64;
+    let count = rd16(d + 12) as u64 + rd16(d + 14) as u64;
+    let mut out = alloc::vec::Vec::new();
+    for i in 0..count {
+        let e = d + 16 + i * 8;
+        if e + 8 > root + size as u64 {
+            break;
+        }
+        let name = rd32(e);
+        if name & 0x8000_0000 == 0 {
+            out.push(Ok(name as u16));
+        } else {
+            let at = root + (name & 0x7fff_ffff) as u64;
+            if at + 2 > root + size as u64 {
+                break;
+            }
+            let len = (rd16(at) as u64).min((root + size as u64 - at - 2) / 2);
+            // SAFETY: the counted UTF-16 name, inside the section.
+            let units =
+                unsafe { core::slice::from_raw_parts((at + 2) as *const u16, len as usize) };
+            out.push(Err(units.to_vec()));
+        }
+    }
+    Some(out)
+}
+
 fn find_in(base: u64, kind: &Id, name: Option<&Id>, lang: Option<u16>) -> Option<u64> {
     let (root, size) = directory(base)?;
     let (types, sub) = entry(root, size, 0, Some(kind))?;

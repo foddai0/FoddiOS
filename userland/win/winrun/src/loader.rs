@@ -7,6 +7,7 @@ use crate::memory::{ImagePages, map_fresh};
 use crate::process;
 use alloc::string::String;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering};
 use foddi_pe::{self as pe, Image, ImportName};
 use libfoddi::ipc::{MAP_EXECUTE, MAP_READ_ONLY};
 use libfoddi::{println, syscall};
@@ -63,6 +64,8 @@ const MAX_IMAGE: u64 = 1 << 30;
 /// Stubs for imports FoddiOS does not provide.
 const STUB_SIZE: u64 = 32;
 const STUB_AREA: u64 = 128 << 10;
+/// Whether the stub area of missing imports is mapped.
+static STUBS_MAPPED: AtomicBool = AtomicBool::new(false);
 
 fn random_slot() -> u64 {
     let mut b = [0u8; 8];
@@ -97,6 +100,22 @@ fn overlaps(base: u64, size: u64) -> bool {
     clash(p.image_base, p.image_size) || p.dlls.iter().any(|m| clash(m.base, m.size))
 }
 
+/// Maps the regions of an image at `base`, and writable at `alias`.
+fn map_regions(base: u64, alias: u64, regions: &[(u64, u64, u64)]) -> Result<(), i64> {
+    for (i, &(start, stop, flags)) in regions.iter().enumerate() {
+        if stop > start
+            && let Err(e) = map_fresh(base + start, stop - start, flags, Some(alias + start))
+        {
+            // `map_fresh` undid its own part; undo the regions before it.
+            for &(s, t, _) in &regions[..i] {
+                crate::memory::unmap_fresh(base + s, t - s, Some(alias + s));
+            }
+            return Err(e);
+        }
+    }
+    Ok(())
+}
+
 /// Maps the image's sections at a base address with their own protection
 /// (and writable at `alias`), copies them in and applies relocations.
 fn place(img: &Image, alias: u64, name: &str) -> Result<Placed, LoadError> {
@@ -114,21 +133,6 @@ fn place(img: &Image, alias: u64, name: &str) -> Result<Placed, LoadError> {
     }
     if end > MAX_IMAGE {
         return Err(LoadError::TooBig);
-    }
-    let mut base = choose_base(img);
-    // A relocatable image tries other random places if this one is taken.
-    for _ in 0..32 {
-        if !img.relocatable() || !overlaps(base, end) {
-            break;
-        }
-        base = choose_base(img);
-    }
-    if !base.is_multiple_of(0x1_0000)
-        || base < IMAGE_LOW
-        || base.checked_add(end).is_none_or(|e| e > 0x7000_0000_0000)
-        || overlaps(base, end)
-    {
-        return Err(LoadError::AddressInUse(base));
     }
     let mut regions: alloc::vec::Vec<(u64, u64, u64)> = alloc::vec::Vec::new();
     let first = sections.first().map_or(end, |s| s.virtual_address as u64);
@@ -150,17 +154,37 @@ fn place(img: &Image, alias: u64, name: &str) -> Result<Placed, LoadError> {
         };
         regions.push((start, stop, flags));
     }
-    for &(start, stop, flags) in &regions {
-        if stop > start {
-            map_fresh(base + start, stop - start, flags, Some(alias + start)).map_err(|e| {
-                if e == libfoddi::syscall::EEXIST {
-                    LoadError::AddressInUse(base)
-                } else {
-                    LoadError::Memory(e)
-                }
-            })?;
+    // A relocatable image tries other places when one is taken, by another
+    // image or by memory the program reserved there: random ones first,
+    // then (for an image too big for the random range to hold it free)
+    // one place after another from the start of the range.
+    let candidates =
+        (0..32u64).map(|_| choose_base(img)).chain((0..4096u64).map(
+            |k| if img.large_address_aware() { IMAGE_HIGH } else { IMAGE_LOW } + k * 0x100_0000,
+        ));
+    let mut placed_at = None;
+    for base in candidates {
+        if img.relocatable() && overlaps(base, end) {
+            continue;
+        }
+        if !base.is_multiple_of(0x1_0000)
+            || base < IMAGE_LOW
+            || base.checked_add(end).is_none_or(|e| e > 0x7000_0000_0000)
+            || overlaps(base, end)
+        {
+            return Err(LoadError::AddressInUse(base));
+        }
+        match map_regions(base, alias, &regions) {
+            Ok(()) => {
+                placed_at = Some(base);
+                break;
+            }
+            Err(e) if e == libfoddi::syscall::EEXIST && img.relocatable() => {}
+            Err(e) if e == libfoddi::syscall::EEXIST => return Err(LoadError::AddressInUse(base)),
+            Err(e) => return Err(LoadError::Memory(e)),
         }
     }
+    let Some(base) = placed_at else { return Err(LoadError::AddressInUse(choose_base(img))) };
     // SAFETY: [alias, + end) was just mapped writable, and only the loader
     // uses it.
     let image = unsafe { core::slice::from_raw_parts_mut(alias as *mut u8, end as usize) };
@@ -361,7 +385,6 @@ fn resolve_imports(image: &mut [u8], img: &Image, name: &str) -> Result<(), Load
     let dir = img.directory(pe::DIR_IMPORT);
     // Collect first: the import tables live in the image being patched.
     let mut slots: alloc::vec::Vec<(u32, u64)> = alloc::vec::Vec::new();
-    let mut stubs_mapped = false;
     let mut provided = 0;
     let missing_before = process::get().missing.len();
     for dll in pe::imports(image, dir) {
@@ -381,10 +404,12 @@ fn resolve_imports(image: &mut [u8], img: &Image, name: &str) -> Result<(), Load
                     a
                 }
                 None => {
-                    if !stubs_mapped {
+                    // One stub area for the process: an earlier image
+                    // with missing imports may have mapped it already.
+                    if !STUBS_MAPPED.load(Ordering::Relaxed) {
                         map_fresh(STUBS, STUB_AREA, MAP_EXECUTE, Some(STUBS_WRITABLE))
                             .map_err(LoadError::Memory)?;
-                        stubs_mapped = true;
+                        STUBS_MAPPED.store(true, Ordering::Relaxed);
                     }
                     let name = match f.name {
                         ImportName::Name { name, .. } => String::from_utf8_lossy(name).into_owned(),

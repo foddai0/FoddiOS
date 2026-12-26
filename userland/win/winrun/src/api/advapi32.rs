@@ -146,7 +146,7 @@ extern "win64" fn RegOpenKeyExA(
     open(hkey, subkey, out, false)
 }
 
-extern "win64" fn RegOpenKeyExW(
+pub(super) extern "win64" fn RegOpenKeyExW(
     hkey: u64,
     subkey: *const u16,
     _o: u32,
@@ -202,7 +202,7 @@ extern "win64" fn RegCreateKeyExA(
     create(hkey, subkey, out, disposition, false)
 }
 
-extern "win64" fn RegCreateKeyExW(
+pub(super) extern "win64" fn RegCreateKeyExW(
     hkey: u64,
     subkey: *const u16,
     _reserved: u32,
@@ -301,7 +301,7 @@ extern "win64" fn RegQueryValueExA(
     query(hkey, name, kind, data, size, false)
 }
 
-extern "win64" fn RegQueryValueExW(
+pub(super) extern "win64" fn RegQueryValueExW(
     hkey: u64,
     name: *const u16,
     _reserved: u64,
@@ -412,7 +412,7 @@ extern "win64" fn RegSetValueExA(
     set(hkey, name, kind, data, size, false)
 }
 
-extern "win64" fn RegSetValueExW(
+pub(super) extern "win64" fn RegSetValueExW(
     hkey: u64,
     name: *const u16,
     _reserved: u32,
@@ -461,6 +461,15 @@ fn delete_key(hkey: u64, subkey: *const u8, tree: bool, wide: bool) -> LSTATUS {
         return r.err().unwrap_or(SUCCESS);
     }
     registry::delete_key(hive, &path, tree).err().unwrap_or(SUCCESS)
+}
+
+/// `NtDeleteKey`: deletes the open key `hkey` itself, which must have no
+/// subkeys.
+pub(super) fn delete_open_key(hkey: u64) -> LSTATUS {
+    match key_of(hkey) {
+        Ok((hive, path)) => registry::delete_key(hive, &path, false).err().unwrap_or(SUCCESS),
+        Err(e) => e,
+    }
 }
 
 extern "win64" fn RegDeleteKeyA(hkey: u64, subkey: *const u8) -> LSTATUS {

@@ -985,6 +985,29 @@ fn dispatch(record: &mut ExceptionRecord, ctx: &mut Context) {
 fn unhandled(record: &mut ExceptionRecord, ctx: &mut Context) {
     let filter = FILTER.load(Ordering::Relaxed);
     if filter != 0 {
+        // The program's filter often ends the process itself (crash
+        // reporters do): say what happened first.
+        libfoddi::println!(
+            "winrun: {}: exception {:#x} at {:#x} ({}) went to the program's unhandled-exception filter",
+            process::get().name,
+            record.code,
+            record.address,
+            place(record.address)
+        );
+        if record.code == STATUS_ACCESS_VIOLATION && record.count >= 2 {
+            let what = match record.info[0] {
+                0 => "reading",
+                1 => "writing",
+                _ => "running code",
+            };
+            libfoddi::println!(
+                "winrun: {}: the access was {what} at {:#x} ({})",
+                process::get().name,
+                record.info[1],
+                describe_memory(record.info[1])
+            );
+        }
+        call_chain(ctx);
         let mut pointers = ExceptionPointers { record, context: ctx };
         // SAFETY: the filter the program set with SetUnhandledExceptionFilter.
         let filter: extern "win64" fn(*mut ExceptionPointers) -> i32 =
@@ -1000,8 +1023,28 @@ fn unhandled(record: &mut ExceptionRecord, ctx: &mut Context) {
     fatal(record.code, record.address)
 }
 
-/// Prints the image offsets of the frames above an unhandled exception,
+/// Prints the module and offset of the frames above an unhandled exception,
 /// walked with the program's unwind information, for its bug report.
+/// What a program's memory is at `addr`, for a report: reserved by
+/// VirtualAlloc (and its state), an image, a file mapping, or nothing.
+fn describe_memory(addr: u64) -> alloc::string::String {
+    if crate::modules::image_at(addr).is_some() {
+        return alloc::format!("in {}", place(addr));
+    }
+    if let Some((_, _, writable)) = crate::mapping::query(addr) {
+        return alloc::string::String::from(if writable {
+            "a writable file mapping"
+        } else {
+            "a read-only file mapping"
+        });
+    }
+    match process::get().virt.query(addr) {
+        Some((s, _)) if s.committed => alloc::format!("committed, protection {:#x}", s.protect),
+        Some(_) => alloc::string::String::from("reserved, not committed"),
+        None => alloc::string::String::from("not allocated"),
+    }
+}
+
 fn call_chain(ctx: &Context) {
     let p = process::get();
     let mut cur = ctx.clone();
@@ -1018,13 +1061,23 @@ fn call_chain(ctx: &Context) {
         if !on_stack(frame) || !in_image(cur.rip()) {
             break;
         }
-        let _ = core::fmt::Write::write_fmt(
-            &mut line,
-            format_args!(" {:#x}", cur.rip() - p.image_base),
-        );
+        let _ = core::fmt::Write::write_fmt(&mut line, format_args!(" {}", place(cur.rip())));
     }
     if !line.is_empty() {
-        libfoddi::println!("winrun: {}: called from (image offsets){line}", p.name);
+        libfoddi::println!("winrun: {}: called from{line}", p.name);
+    }
+}
+
+/// `module+0xoffset` for a code address, so that a report names the DLL
+/// it is in (the program's own image has its name too).
+fn place(addr: u64) -> alloc::string::String {
+    let p = process::get();
+    if addr >= p.image_base && addr < p.image_base + p.image_size {
+        return alloc::format!("{}+{:#x}", p.name, addr - p.image_base);
+    }
+    match p.dlls.iter().find(|m| addr >= m.base && addr < m.base + m.size) {
+        Some(m) => alloc::format!("{}+{:#x}", m.name, addr - m.base),
+        None => alloc::format!("{addr:#x}"),
     }
 }
 
@@ -1076,10 +1129,10 @@ fn delay_load_report(record: &ExceptionRecord) {
 
 fn fatal(code: u32, address: u64) -> ! {
     let p = process::get();
-    let rva = address.wrapping_sub(p.image_base);
     libfoddi::println!(
-        "winrun: {}: unhandled exception {code:#010x} at {address:#x} (image offset {rva:#x})",
-        p.name
+        "winrun: {}: unhandled exception {code:#010x} at {address:#x} ({})",
+        p.name,
+        place(address)
     );
     process::exit(code)
 }

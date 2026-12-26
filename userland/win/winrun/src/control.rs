@@ -55,6 +55,11 @@ const OP_EXPORT: u64 = 11;
 /// parent keeps (`image`): `data[0]` its size, `data[1]` the index of the
 /// chunk whose memory object is in `cap`.
 const OP_IMAGE: u64 = 12;
+/// An inherited process handle: data[0] the process id, data[1] the
+/// handle value, with the kernel's process handle when there is one.
+const OP_PROCESS: u64 = 13;
+/// An event or semaphore, by the private name `sync::publish` gave it.
+const OP_SYNC: u64 = 14;
 
 /// Reply labels.
 const OK: u64 = 0;
@@ -467,6 +472,26 @@ fn give_object(pid: u32, object: &Object, want: Option<u64>) -> Result<u64, u32>
             msg.data[3] = want;
             request(pid, msg)
         }
+        Object::Waitable(w) => match *w.kind() {
+            crate::sync::Kind::Process { process, pid: target, .. } => {
+                let mut msg = Message::new(OP_PROCESS);
+                msg.data[0] = target as u64;
+                msg.data[1] = want;
+                if crate::sync::has_kernel_handle(process) {
+                    msg.cap = copy_cap(process)? as u64;
+                }
+                request(pid, msg)
+            }
+            _ => {
+                let (name, kind) = crate::sync::publish(w)?;
+                let mut msg = Message::new(OP_SYNC);
+                msg.data[0] = name.len() as u64;
+                msg.data[1] = kind;
+                msg.data[2] = want;
+                msg.cap = text_page(name.as_bytes())? as u64;
+                request(pid, msg)
+            }
+        },
         _ => Err(crate::api::error::NOT_SUPPORTED),
     }
 }
@@ -600,7 +625,14 @@ pub fn pass_inherited(pid: u32, list: Option<&[u64]>) {
         let Some(object) = files::get(h) else { continue };
         // Anonymous pipe ends reach a child as its standard handles
         // (`adopt_std_handles`), so they are not passed twice here.
-        if !matches!(object, Object::Mapping(_) | Object::File(_) | Object::NamedPipe(_)) {
+        use crate::sync::Kind;
+        let waitable = matches!(object, Object::Waitable(w) if matches!(
+            w.kind(),
+            Kind::Process { .. } | Kind::Event { .. } | Kind::Semaphore { .. } | Kind::Named { public: Some(_), .. }
+        ));
+        if !waitable
+            && !matches!(object, Object::Mapping(_) | Object::File(_) | Object::NamedPipe(_))
+        {
             other += 1;
             continue;
         }
@@ -826,6 +858,32 @@ fn serve(msg: &Message) -> Result<u64, u32> {
                 .ok_or(crate::api::error::INVALID_PARAMETER)?;
             crate::security::set_thread_token(main, Some(crate::security::impersonation(t)));
             Ok(0)
+        }
+        OP_PROCESS => {
+            let process = cap.unwrap_or(crate::sync::OTHER_PROCESS);
+            let w = Arc::new(crate::sync::Waitable::new(crate::sync::Kind::Process {
+                process,
+                pid: msg.data[0] as u32,
+                code: None,
+            }));
+            let h = place(Object::Waitable(w), msg.data[1]);
+            files::set_inheritable(h, true);
+            Ok(h)
+        }
+        OP_SYNC => {
+            let mem = cap.ok_or(crate::api::error::INVALID_PARAMETER)?;
+            let name = read_page(mem, msg.data[0] as usize);
+            let kind = msg.data[1];
+            let found =
+                crate::named::open(kind, &name).map_err(|_| crate::api::error::INVALID_HANDLE)?;
+            let w = Arc::new(crate::sync::Waitable::new(crate::sync::Kind::Named {
+                id: found.id,
+                kind,
+                public: Some(name),
+            }));
+            let h = place(Object::Waitable(w), msg.data[2]);
+            files::set_inheritable(h, true);
+            Ok(h)
         }
         OP_RESUME => Ok(0),
         _ => Err(crate::api::error::INVALID_PARAMETER),

@@ -341,3 +341,71 @@ content_shell with `--ignore-certificate-errors`. Public sites chain to
 the root store Chromium carries itself (it may also read roots added
 to the Windows certificate store, which winrun's crypt32 provides); checking a real site is part of the work on the real Chrome.
 
+## Day 50: the browser itself, headless
+
+Chromium's full browser (`chrome.exe` with `chrome.dll`, from the
+`chrome-win` snapshot at the same revision r1781464, fetched by
+`tools/chromium-browser.sh` and checked by SHA-256, never committed) now
+loads the local test page headless and runs its script:
+`chrome.exe --headless --dump-dom --single-process ...` prints the
+document, and the test finds the mark the script sets
+(`data-foddios="scriptran"`). This is the open-source browser, not
+Google Chrome; the real Chrome installer is tried separately
+(ADR-0140).
+
+What it needed:
+
+1. **Delay-loaded functions.** chrome.dll loads about 800 functions late
+   (delay imports). A missing one is fatal: Chromium's delay-load
+   failure hook ends the browser, which is how it stopped after about a
+   minute until `SHCreateAssociationRegistration` (SHELL32) was added.
+   About 250 functions were added across 20 DLLs, among them new DLLs
+   (SECUR32, NETAPI32, SETUPAPI, CFGMGR32, HID, WINTRUST, NCRYPT, TBS,
+   PDH, WEVTAPI) and exports by ordinal only (SHLWAPI 12, 219, 437;
+   OLEAUT32 3, 5, 149, 150; SHELL32 2, 4, 155, 190, 680; UxTheme 47, which
+   is `DrawThemeBackgroundEx`). Most answer as a Windows machine without
+   that hardware or service would (no Bluetooth, no smart cards, no
+   performance counters).
+2. **Versions of built-in DLLs.** The browser reads kernel32.dll's
+   version resource; winrun now builds a `VS_VERSIONINFO` (10.0.19045,
+   language 0409, code page 04B0) for its built-in DLLs.
+3. **Large memory objects.** `resources.pak` and other files are mapped
+   whole; the kernel's limit on one memory object goes from 16 MiB to
+   1 GiB.
+4. **Inherited events and semaphores.** The crash handler (Crashpad) gets
+   events from the browser by inheritance. Events and semaphores now
+   honour `SECURITY_ATTRIBUTES.bInheritHandle`; an anonymous one that a
+   child inherits is published as a named object (`\FoddiOS\Passed\...`)
+   and the child opens it (`OP_SYNC`), so both share it.
+5. **The loader** tries other bases when the chosen one is taken by
+   memory mapped meanwhile, and no longer copies an image to an unmapped
+   view when every candidate failed.
+6. **Files.** `FILE_FLAG_BACKUP_SEMANTICS` opens a directory as a handle
+   (read only); `ReplaceFile` with a backup name works, so LevelDB's
+   renames on the profile succeed; `FILE_NAME_INFO` for named pipes.
+7. **Reports.** An exception that reaches the program's unhandled
+   exception filter is printed first (with the kind and address of an
+   access violation), because crash reporters end the process
+   themselves.
+
+Why one process: every child process (renderer, utilities) reads and
+relocates its own copy of chrome.dll (345 MB, 982,890 relocations). The
+browser starts seven children; in the test VM, which has no hardware
+virtualization in the cloud, they do not finish loading in time. Sharing
+the relocated image between processes, as Windows does with image
+sections at one base per boot, is the fix (BACKLOG). content_shell
+already checks the multi-process path. The test also turns off
+extensions, sync, component updates and other background work.
+
+Known problems (BACKLOG): the GPU disk cache is turned off
+(`--disable-gpu-shader-disk-cache`) because its SQLite database fails
+to open; other SQLite databases fail the same way (token service, BTM);
+once, the browser crashed in V8 patching baseline code
+(`Runtime_PatchLoadICUninitializedBaseline`). A likely cause is fixed:
+when two threads fault on the same writable-and-executable page, the
+second finds it already switched (see `memory::fault`) and must retry
+the access instead of reporting an access violation. Once, a Mojo
+message to the browser's toolbar page was refused by its script; the
+development build ends on such errors, so the test passes
+`--disable-crash-on-webui-js-error`.
+

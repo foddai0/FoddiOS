@@ -380,6 +380,35 @@ fn initialized() -> bool {
     apartments().iter().any(|e| e.0 == me || !e.2)
 }
 
+/// `CoGetApartmentType`: the apartment the calling thread is in. A thread
+/// that did not enter one is in the implicit multi-threaded apartment
+/// when another thread made it.
+pub(super) extern "win64" fn CoGetApartmentType(kind: *mut i32, qualifier: *mut i32) -> HRESULT {
+    const APTTYPE_STA: i32 = 0;
+    const APTTYPE_MTA: i32 = 1;
+    const APTTYPEQUALIFIER_NONE: i32 = 0;
+    const APTTYPEQUALIFIER_IMPLICIT_MTA: i32 = 1;
+    const CO_E_NOTINITIALIZED: HRESULT = 0x8004_01F0_u32 as HRESULT;
+    if kind.is_null() || qualifier.is_null() {
+        return 0x8007_0057_u32 as HRESULT; // E_INVALIDARG
+    }
+    let me = threads::current_id();
+    let list = apartments();
+    let (k, q) = if let Some(e) = list.iter().find(|e| e.0 == me) {
+        (if e.2 { APTTYPE_STA } else { APTTYPE_MTA }, APTTYPEQUALIFIER_NONE)
+    } else if list.iter().any(|e| !e.2) {
+        (APTTYPE_MTA, APTTYPEQUALIFIER_IMPLICIT_MTA)
+    } else {
+        return CO_E_NOTINITIALIZED;
+    };
+    // SAFETY: the program passed two pointers to ints.
+    unsafe {
+        kind.write_unaligned(k);
+        qualifier.write_unaligned(q);
+    }
+    S_OK
+}
+
 extern "win64" fn CoInitializeEx(_reserved: u64, flags: u32) -> HRESULT {
     init(flags)
 }
@@ -705,7 +734,7 @@ static MALLOC_VTABLE: VTable<9> = VTable([
 
 static MALLOC: Static = Static { vtable: &MALLOC_VTABLE as *const VTable<9> as *const () };
 
-extern "win64" fn CoGetMalloc(context: u32, out: *mut u64) -> HRESULT {
+pub(super) extern "win64" fn CoGetMalloc(context: u32, out: *mut u64) -> HRESULT {
     if context != 1 {
         return E_INVALIDARG; // only MEMCTX_TASK
     }

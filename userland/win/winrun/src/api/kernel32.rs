@@ -709,7 +709,7 @@ pub(super) extern "win64" fn VirtualProtect(
 }
 
 /// Describes the memory at `addr` (`MEMORY_BASIC_INFORMATION`, 48 bytes).
-extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
+pub(super) extern "win64" fn VirtualQuery(addr: u64, info: *mut u8, len: usize) -> usize {
     if info.is_null() || len < 48 {
         return fail(error::INSUFFICIENT_BUFFER, 0);
     }
