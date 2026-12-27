@@ -162,6 +162,9 @@ pub(super) extern "win64" fn CreateFileW(
     super::kernel32::inheriting(sec, open(w(path), access, share, disp, flags))
 }
 
+/// Reading at or past the end of a file, with an OVERLAPPED.
+const ERROR_HANDLE_EOF: u32 = 38;
+
 pub(super) extern "win64" fn ReadFile(
     handle: u64,
     buf: *mut u8,
@@ -212,14 +215,37 @@ pub(super) extern "win64" fn ReadFile(
         mapping::before_read(&path);
     }
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
+    if overlapped != 0 {
+        f.pos = crate::aio::file_offset(overlapped);
+        crate::aio::begin(overlapped);
+    }
     // SAFETY: the program passed a buffer of `size` bytes.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, size as usize) };
-    match f.read(out) {
+    let r = match f.read(out) {
+        // An overlapped read at or past the end fails, as on Windows.
+        Ok(0) if overlapped != 0 => Err(ERROR_HANDLE_EOF),
+        r => r,
+    };
+    disk_done(handle, overlapped, &r);
+    match r {
         Ok(n) => {
             store(read, n as u32);
             TRUE
         }
         Err(e) => fail(e, FALSE),
+    }
+}
+
+/// Ends an overlapped read or write of a disk file, which winrun does in
+/// the call itself: the OVERLAPPED gets the result, its event is set and
+/// a completion port bound to the handle gets a packet.
+fn disk_done(handle: u64, overlapped: u64, r: &Result<usize, u32>) {
+    if overlapped == 0 {
+        return;
+    }
+    match *r {
+        Ok(n) => crate::aio::finish(handle, overlapped, n as u64, 0, true),
+        Err(e) => crate::aio::finish(handle, overlapped, 0, e, true),
     }
 }
 
@@ -261,7 +287,13 @@ pub(super) extern "win64" fn WriteFile(
         };
     }
     let Some(f) = files::file(handle) else { return fail(werr::INVALID_HANDLE, FALSE) };
-    match f.write(bytes) {
+    if overlapped != 0 {
+        f.pos = crate::aio::file_offset(overlapped);
+        crate::aio::begin(overlapped);
+    }
+    let r = f.write(bytes);
+    disk_done(handle, overlapped, &r);
+    match r {
         Ok(n) => {
             store(written, n as u32);
             if mapping::active() {

@@ -63,6 +63,9 @@ const HEAP_LOW: u64 = 0x2400_0000;
 const HEAP_LOW_LIMIT: u64 = 0x6000_0000;
 const VIRTUAL_LOW: u64 = 0x6000_0000;
 const VIRTUAL_LOW_LIMIT: u64 = 0xa000_0000;
+/// Views of file mappings for a 32-bit program.
+const VIEWS_LOW: u64 = 0xa000_0000;
+const VIEWS_LOW_LIMIT: u64 = 0xe000_0000;
 /// Module handles of the built-in DLLs, as 32-bit programs see them:
 /// distinct, never-mapped addresses below 4 GiB.
 const MODULES32: u64 = 0xf000_0000;
@@ -158,7 +161,7 @@ pub fn active() -> bool {
 }
 
 /// Prepares the process for a 32-bit program, before its image is placed:
-/// moves the heap and `VirtualAlloc` below 4 GiB, maps the thunk area and
+/// moves the heap, `VirtualAlloc` and file views below 4 GiB, maps the thunk area and
 /// writes the code in it, and makes the 32-bit TEB and PEB, with FS
 /// pointing at the TEB.
 pub fn init() -> Result<(), i64> {
@@ -166,6 +169,7 @@ pub fn init() -> Result<(), i64> {
     HEAP.move_low(HEAP_LOW, HEAP_LOW_LIMIT);
     let p = process::get();
     p.virt.move_low(VIRTUAL_LOW, VIRTUAL_LOW_LIMIT);
+    crate::mapping::move_low(VIEWS_LOW, VIEWS_LOW_LIMIT);
     // What the program reads in place must move below 4 GiB too.
     p.command_line = p.command_line.clone();
     p.command_line_w = p.command_line_w.clone();
@@ -196,6 +200,17 @@ fn write64(at: u64, v: u64) {
 }
 
 /// The running thread's 32-bit TEB.
+/// The current thread's 32-bit stack: (`StackLimit`, `StackBase`).
+pub fn stack_limits() -> (u32, u32) {
+    let teb = teb32();
+    (read32(teb + teb::STACK_LIMIT), read32(teb + teb::STACK_BASE))
+}
+
+/// The address of the 32-bit PEB.
+pub fn peb32() -> u32 {
+    PEB32 as u32
+}
+
 fn teb32() -> u64 {
     // SAFETY: GS points at the thread's 64-bit TEB, mapped while it runs.
     let v =
@@ -681,8 +696,12 @@ extern "win64" fn dispatch(number: u32, args: *const u32, caller: *const Caller)
     let r = match e.target {
         Target::Win64 { address, args: sig, ret, .. } => {
             let mut v = [0u64; 16];
+            // Out parameters of pointer size: winrun's function writes 8
+            // bytes into `wide`, and the low 4 go to the program's slot.
+            let mut wide = [0u64; 16];
+            let mut out_at = [0u32; 16];
             let mut at = args;
-            for (slot, &c) in v.iter_mut().zip(sig) {
+            for (k, (slot, &c)) in v.iter_mut().zip(sig).enumerate() {
                 let mut next = || {
                     // SAFETY: the 32-bit caller pushed the arguments its
                     // signature lists.
@@ -700,18 +719,51 @@ extern "win64" fn dispatch(number: u32, args: *const u32, caller: *const Caller)
                     }
                     // The variadic rest: a pointer to it (a va_list).
                     b'.' => at as u64,
+                    b'H' | b'P' | b'M' | b'Z' => match next() {
+                        0 => 0,
+                        to => {
+                            out_at[k] = to;
+                            // `Z` is read too: an in-out size.
+                            wide[k] = if c == b'Z' { read32(to as u64) as u64 } else { 0 };
+                            &raw mut wide[k] as u64
+                        }
+                    },
                     _ => next() as u64,
                 };
             }
             // SAFETY: `address` is winrun's function for this import,
             // whose parameters the signature describes.
             let r = unsafe { call64(address, &v) };
+            for (k, &c) in sig.iter().enumerate() {
+                let to = out_at.get(k).copied().unwrap_or(0);
+                if to == 0 {
+                    continue;
+                }
+                let x = wide[k];
+                let narrow = match c {
+                    b'M' => module32(x),
+                    b'P' if x >> 32 != 0 => {
+                        let p = process::get();
+                        p.console.finish();
+                        println!(
+                            "winrun: {}: {} gave an address above 4 GiB ({x:#x})",
+                            p.name, e.name
+                        );
+                        process::exit(0xc000_0005)
+                    }
+                    _ => x as u32,
+                };
+                write32(to as u64, narrow);
+            }
             match ret {
                 b'm' => module32(r) as u64,
                 b'p' if r >> 32 != 0 => {
                     let p = process::get();
                     p.console.finish();
-                    println!("winrun: {}: {} returned an address above 4 GiB", p.name, e.name);
+                    println!(
+                        "winrun: {}: {} returned an address above 4 GiB ({r:#x})",
+                        p.name, e.name
+                    );
                     process::exit(0xc000_0005)
                 }
                 _ => r,

@@ -74,6 +74,7 @@ pub mod smalldlls;
 pub mod synch;
 pub mod sysinfo;
 pub mod thunk32;
+pub mod thunk32ext;
 pub mod timeapi;
 pub mod ucrt;
 pub mod urlmon;

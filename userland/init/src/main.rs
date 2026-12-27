@@ -580,6 +580,10 @@ fn main() -> i32 {
     let sandbox_exe = text_object(SANDBOX_EXE, 0x5004_1000);
     const NPIPE_EXE: &[u8] = b"/boot/npipe.exe";
     let npipe_exe = text_object(NPIPE_EXE, 0x5004_2000);
+    const NPIPE32_EXE: &[u8] = b"/boot/npipe32.exe";
+    let npipe32_exe = text_object(NPIPE32_EXE, 0x5004_3000);
+    const INST32_EXE: &[u8] = b"/boot/inst32.exe";
+    let inst32_exe = text_object(INST32_EXE, 0x5004_4000);
     // The Windows sound fixture of the sound test (its own audiod badge).
     const WINAUDIO_EXE: &[u8] = b"/boot/winaudio.exe";
     let winaudio_exe = text_object(WINAUDIO_EXE, 0x5003_2000);
@@ -1561,6 +1565,20 @@ fn main() -> i32 {
             "winrun",
             &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(npipe_exe, rights::READ)],
             [NPIPE_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // The same, as a 32-bit program (32-bit OVERLAPPED structures).
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(npipe32_exe, rights::READ)],
+            [NPIPE32_EXE.len() as u64, 0, 0, 0],
+            false,
+        ),
+        // What a 32-bit installer calls whose structures change size.
+        Service::new(
+            "winrun",
+            &[Grant::only(vfs_ep, WINRUN_VFS), Grant::only(inst32_exe, rights::READ)],
+            [INST32_EXE.len() as u64, 0, 0, 0],
             false,
         ),
         // winmm and WASAPI: a tone through each API, then recording (the

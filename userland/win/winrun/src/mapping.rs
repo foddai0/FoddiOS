@@ -70,6 +70,9 @@ struct State {
     /// Every mapping still alive, to find those of a file or a name.
     all: Vec<Weak<Mapping>>,
     next: u64,
+    /// Where the window for views starts and ends.
+    start: u64,
+    limit: u64,
     free: Vec<(u64, u64)>,
 }
 
@@ -82,6 +85,8 @@ static STATE: Shared = Shared(UnsafeCell::new(State {
     views: Vec::new(),
     all: Vec::new(),
     next: VIEWS,
+    start: VIEWS,
+    limit: VIEWS_LIMIT,
     free: Vec::new(),
 }));
 
@@ -273,6 +278,17 @@ fn store(m: &Mapping, from: u64, to: u64) -> Result<(), u32> {
     r?
 }
 
+/// Makes later views come from `[base, limit)` (below 4 GiB for a 32-bit
+/// program). Called before the program's views exist. Space in the old
+/// window, such as that of the image winrun read before, is not reused.
+pub fn move_low(base: u64, limit: u64) {
+    let s = state();
+    s.next = base;
+    s.start = base;
+    s.limit = limit;
+    s.free.clear();
+}
+
 /// Address space for a view (whole granules).
 pub(crate) fn take_space(size: u64) -> Option<u64> {
     let size = size.checked_add(GRANULE - 1)? & !(GRANULE - 1);
@@ -286,7 +302,7 @@ pub(crate) fn take_space(size: u64) -> Option<u64> {
         }
         return Some(base);
     }
-    if s.next.checked_add(size)? > VIEWS_LIMIT {
+    if s.next.checked_add(size)? > s.limit {
         return None;
     }
     let base = s.next;
@@ -296,7 +312,11 @@ pub(crate) fn take_space(size: u64) -> Option<u64> {
 
 pub(crate) fn give_back(base: u64, size: u64) {
     let size = (size + GRANULE - 1) & !(GRANULE - 1);
-    state().free.push((base, size));
+    let s = state();
+    // Space outside the window (from before `move_low`) stays unused.
+    if base >= s.start && base < s.limit {
+        s.free.push((base, size));
+    }
 }
 
 /// Maps a view of `len` bytes (0: to the end) from `offset`; returns the

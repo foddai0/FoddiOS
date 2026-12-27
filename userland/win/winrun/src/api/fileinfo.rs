@@ -94,16 +94,9 @@ fn split(low: u32, high: u32) -> u64 {
     ((high as u64) << 32) | low as u64
 }
 
-/// The offset in an OVERLAPPED (`Offset` at 16, `OffsetHigh` at 20).
+/// The offset an OVERLAPPED asks for.
 fn overlapped_offset(ov: *const u8) -> Option<u64> {
-    if ov.is_null() {
-        return None;
-    }
-    // SAFETY: the program passed an OVERLAPPED (32 bytes).
-    let (low, high) = unsafe {
-        ((ov.add(16) as *const u32).read_unaligned(), (ov.add(20) as *const u32).read_unaligned())
-    };
-    Some(split(low, high))
+    (!ov.is_null()).then(|| crate::aio::file_offset(ov as u64))
 }
 
 extern "win64" fn LockFile(

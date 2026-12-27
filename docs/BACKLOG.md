@@ -308,5 +308,12 @@ Virtual machines, after V6: close a machine's switch port when it stops, and sen
 - The GPU process fails to make a shared context ("Failed to create shared context for virtualization") and the browser draws in software.
 - chrome.exe on the desktop (day 51): its window appears and the page's script usually runs (in one of four full runs it never did: the browser's threads sat waiting, with its UI thread in `MsgWaitForMultipleObjectsEx`, so the test only reports whether the script ran), but the page is not drawn in the window (`requestAnimationFrame` callbacks never run, so the test page never logs "ready"), and Chromium shows a "profile error" dialog, most likely the SQLite failures above.
 
+## 32-bit Windows programs (day 52, ADR-0142)
+- 32-bit callbacks are not thunked: a program's window procedure, thread start or completion routine handed to a 64-bit winrun function that calls it back only works where winrun already has a 32-bit path (window procedures, threads). Timer, APC and enumeration callbacks still need one.
+- COM for 32-bit programs: `CoCreateInstance` answers `REGDB_E_CLASSNOTREG` and logs the class; no 32-bit vtables, `VARIANT` or `BSTR` layout yet.
+- `UpdateProcThreadAttribute` keeps the widened handle list it makes for each call (a small leak per child process).
+- Overlapped disk file I/O completes in the call; a read or write that would take long blocks the thread, as winrun has no disk I/O in the background.
+
 ## Later Windows programs (legal review of day 46)
 - LAWYER: before days 50-57, check the EULAs of Google Chrome, Spotify and Microsoft Edge for automated download and testing (limits on automated use, Spotify's terms against circumvention, Widevine).
+  - 2026-12-26: Valerio read and accepted by hand the Google Terms of Service, the Google Chrome Additional Terms and the Spotify Terms of Use. The installers are fetched at test time, run only inside FoddiOS in a test VM, and are never committed or redistributed. Still open for a lawyer: the automated-use limits in those terms, the Spotify User Guidelines (not read yet, so Spotify does not run), Microsoft Edge's terms and Widevine.

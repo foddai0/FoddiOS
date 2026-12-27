@@ -9,6 +9,14 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- Windows programs, day 52: about 290 more functions for 32-bit programs,
+  with adapters for the structures whose layout differs (start-up and
+  process information, system and processor information, job limits,
+  token groups, ACL entries, shell execution, the 32-bit SLIST and
+  OVERLAPPED), as Chrome's real installer needs them (ADR-0142). Handles,
+  pointers and sizes a function returns through a pointer come back in 4
+  bytes, and file views of a 32-bit program lie below 4 GiB. New test
+  programs `inst32.exe` and `npipe32.exe` (32-bit) run in the desktop test.
 - A virtual machine that stops with a triple fault leaves the guest's
   registers in the kernel log (AMD-V), for the bug report.
 - The kernel can use every processor of the machine (ADR-0141): each gets
@@ -55,6 +63,11 @@ release moves it under its version when `develop` is merged into `main`.
   checks that it finishes.
 
 ### Fixed
+- Windows programs: `ReadFile` and `WriteFile` on a disk file with an
+  OVERLAPPED now read and write at the OVERLAPPED's offset and complete it
+  (result, event, completion port); they used the file position and left
+  it untouched. An overlapped read at the end fails with
+  `ERROR_HANDLE_EOF`, as on Windows.
 - Listing a folder on a FAT disk no longer skips an entry when another
   program removes an earlier entry of the same folder meanwhile: each step
   of a listing now continues after the slot of the previous answer instead

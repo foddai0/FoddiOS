@@ -29,13 +29,16 @@ pub const POLL_MS: u64 = 5;
 
 /// Win32 errors an operation ends with, and the NTSTATUS `Internal`
 /// carries for each.
-const STATUSES: [(u32, u64); 6] = [
+const STATUSES: [(u32, u64); 9] = [
     (ERROR_OPERATION_ABORTED, 0xC000_0120),
     (109, 0xC000_014B), // ERROR_BROKEN_PIPE, STATUS_PIPE_BROKEN
     (232, 0xC000_00B1), // ERROR_NO_DATA, STATUS_PIPE_CLOSING
     (233, 0xC000_00B0), // ERROR_PIPE_NOT_CONNECTED, STATUS_PIPE_DISCONNECTED
     (536, 0xC000_00B3), // ERROR_PIPE_LISTENING, STATUS_PIPE_LISTENING
     (6, 0xC000_0008),   // ERROR_INVALID_HANDLE, STATUS_INVALID_HANDLE
+    (38, 0xC000_0011),  // ERROR_HANDLE_EOF, STATUS_END_OF_FILE
+    (5, 0xC000_0022),   // ERROR_ACCESS_DENIED, STATUS_ACCESS_DENIED
+    (112, 0xC000_007F), // ERROR_DISK_FULL, STATUS_DISK_FULL
 ];
 const STATUS_UNSUCCESSFUL: u64 = 0xC000_0001;
 /// ERROR_GEN_FAILURE, for a status not in the list.
@@ -94,23 +97,73 @@ fn state() -> &'static mut State {
     unsafe { &mut *core::ptr::addr_of_mut!(STATE) }
 }
 
-fn read64(overlapped: u64, at: u64) -> u64 {
-    // SAFETY: the program passed an OVERLAPPED of 32 bytes.
-    unsafe { ((overlapped + at) as *const u64).read_unaligned() }
+/// The fields of an `OVERLAPPED` winrun reads and writes. `Internal`,
+/// `InternalHigh` and `hEvent` have the size of a pointer, so a 32-bit
+/// program's structure has them at other offsets (`Offset` and
+/// `OffsetHigh` follow the first two, `hEvent` comes last).
+#[derive(Clone, Copy)]
+enum Field {
+    Internal,
+    InternalHigh,
+    Offset,
+    Event,
 }
 
-fn write64(overlapped: u64, at: u64, v: u64) {
-    // SAFETY: as in `read64`; the program keeps it until the end.
-    unsafe { ((overlapped + at) as *mut u64).write_unaligned(v) }
+fn offset_of(field: Field) -> u64 {
+    let w = if crate::win32::active() { 4 } else { 8 };
+    match field {
+        Field::Internal => 0,
+        Field::InternalHigh => w,
+        Field::Offset => 2 * w,
+        Field::Event => 2 * w + 8,
+    }
+}
+
+fn read_field(overlapped: u64, field: Field) -> u64 {
+    let at = overlapped + offset_of(field);
+    // SAFETY: the program passed an OVERLAPPED (20 bytes for a 32-bit
+    // program, 32 otherwise).
+    unsafe {
+        match (field, crate::win32::active()) {
+            (Field::Offset, _) => (at as *const u64).read_unaligned(),
+            // A 32-bit handle is sign-extended, as the thunks do.
+            (Field::Event, true) => (at as *const i32).read_unaligned() as i64 as u64,
+            (_, true) => (at as *const u32).read_unaligned() as u64,
+            (_, false) => (at as *const u64).read_unaligned(),
+        }
+    }
+}
+
+fn write_field(overlapped: u64, field: Field, v: u64) {
+    let at = overlapped + offset_of(field);
+    // SAFETY: as in `read_field`; the program keeps it until the end.
+    unsafe {
+        if crate::win32::active() {
+            (at as *mut u32).write_unaligned(v as u32)
+        } else {
+            (at as *mut u64).write_unaligned(v)
+        }
+    }
 }
 
 /// The status and the byte count of an `OVERLAPPED`.
 pub fn result(overlapped: u64) -> (u64, u64) {
-    (read64(overlapped, 0), read64(overlapped, 8))
+    (read_field(overlapped, Field::Internal), read_field(overlapped, Field::InternalHigh))
+}
+
+/// Stores a status and a byte count in an `OVERLAPPED`.
+pub fn store_result(overlapped: u64, status: u64, bytes: u64) {
+    write_field(overlapped, Field::InternalHigh, bytes);
+    write_field(overlapped, Field::Internal, status);
+}
+
+/// The file offset an `OVERLAPPED` asks for (`Offset`, `OffsetHigh`).
+pub fn file_offset(overlapped: u64) -> u64 {
+    read_field(overlapped, Field::Offset)
 }
 
 pub fn event(overlapped: u64) -> u64 {
-    read64(overlapped, 24)
+    read_field(overlapped, Field::Event)
 }
 
 fn set_event(overlapped: u64, on: bool) {
@@ -140,8 +193,8 @@ pub fn set_skip_on_success(handle: u64, on: bool) {
 
 /// An operation starts: `Internal` says pending, the event is reset.
 pub fn begin(overlapped: u64) {
-    write64(overlapped, 0, STATUS_PENDING);
-    write64(overlapped, 8, 0);
+    write_field(overlapped, Field::Internal, STATUS_PENDING);
+    write_field(overlapped, Field::InternalHigh, 0);
     set_event(overlapped, false);
 }
 
@@ -149,8 +202,7 @@ pub fn begin(overlapped: u64) {
 /// success) after `bytes` bytes. `at_once`: it ended in the call that
 /// started it, which then returns its result itself.
 pub fn finish(handle: u64, overlapped: u64, bytes: u64, error: u32, at_once: bool) {
-    write64(overlapped, 8, bytes);
-    write64(overlapped, 0, ntstatus(error));
+    store_result(overlapped, ntstatus(error), bytes);
     set_event(overlapped, true);
     // A call that fails at once posts nothing; one that succeeds at once
     // posts unless the handle asked not to.

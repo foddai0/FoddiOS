@@ -1438,14 +1438,13 @@ fn store_u32(p: *mut u32, v: u32) {
 }
 
 /// Finishes an `OVERLAPPED` call at once: Internal = 0 (success),
-/// InternalHigh = bytes, and the event at offset 24 set.
+/// InternalHigh = bytes, and its event set.
 fn complete(overlapped: u64, n: u32) {
     if overlapped == 0 {
         return;
     }
-    wr64(overlapped, 0, 0);
-    wr64(overlapped, 8, n as u64);
-    let event = rd64(overlapped, 24);
+    crate::aio::store_result(overlapped, 0, n as u64);
+    let event = crate::aio::event(overlapped);
     if event != 0 {
         super::synch::SetEvent(event);
     }
@@ -1582,7 +1581,7 @@ extern "win64" fn WSAGetOverlappedResult(
     if overlapped == 0 {
         return fail(wsa::EFAULT, 0);
     }
-    store_u32(bytes_done, rd64(overlapped, 8) as u32);
+    store_u32(bytes_done, crate::aio::result(overlapped).1 as u32);
     store_u32(flags, 0);
     1
 }

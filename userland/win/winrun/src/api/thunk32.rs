@@ -11,7 +11,10 @@
 //! integer, `BOOL` or flags, `p` a pointer, `h` a handle (sign-extended,
 //! so that `INVALID_HANDLE_VALUE` stays -1), `m` a module handle, `q` a
 //! 64-bit integer and `d` a `double` (two slots each), `.` the variadic
-//! rest (passed as a pointer to it, a `va_list`). Result letters: `v`
+//! rest (passed as a pointer to it, a `va_list`); out parameters of
+//! pointer size, which winrun's function writes 8 bytes of: `H` a handle,
+//! `P` a pointer (which must be below 4 GiB), `M` a module handle and `Z`
+//! an in-out `SIZE_T` or `ULONG_PTR`. Result letters: `v`
 //! none, `i`/`u` 32 bits in EAX, `q` 64 bits in EDX:EAX, `p` a pointer
 //! (which must be below 4 GiB), `h` a handle, `m` a module handle.
 
@@ -19,6 +22,8 @@ use super::msvcrt::{self, _iob32, EXIT_FUNCTIONS, EXIT32, Lconv};
 use super::{cstr, error};
 use crate::win32::{self, NATIVE_LONGJMP, NATIVE_SETJMP, call32};
 use alloc::vec::Vec;
+
+use super::thunk32ext as ext;
 
 /// How a 32-bit import is implemented.
 #[derive(Clone, Copy)]
@@ -293,6 +298,22 @@ const VCRUNTIME140: &[Fn32] = &[
 /// the functions.
 const DLLS: &[(&str, bool, &[Fn32])] = &[
     ("kernel32.dll", true, KERNEL32),
+    ("kernel32.dll", true, ext::KERNEL32),
+    ("advapi32.dll", true, ext::ADVAPI32),
+    ("ntdll.dll", true, ext::NTDLL),
+    ("user32.dll", true, ext::USER32),
+    ("gdi32.dll", true, ext::GDI32),
+    ("shell32.dll", true, ext::SHELL32),
+    ("ole32.dll", true, ext::OLE32),
+    ("oleaut32.dll", true, ext::OLEAUT32),
+    ("dbghelp.dll", true, ext::DBGHELP),
+    ("wtsapi32.dll", true, ext::WTSAPI32),
+    ("userenv.dll", true, ext::USERENV),
+    ("winhttp.dll", true, ext::WINHTTP),
+    ("shlwapi.dll", true, ext::SHLWAPI),
+    ("winmm.dll", true, ext::WINMM),
+    ("bcryptprimitives.dll", true, ext::BCRYPTPRIMITIVES),
+    ("secur32.dll", true, ext::SECUR32),
     ("msvcrt.dll", false, MSVCRT),
     ("vcruntime140.dll", false, VCRUNTIME140),
     ("user32.dll", true, crate::gui32::USER32),
@@ -307,9 +328,23 @@ const DLLS: &[(&str, bool, &[Fn32])] = &[
 pub fn find(dll: &str, function: &str) -> Option<(usize, bool, &'static Fn32)> {
     let index = super::find(dll.as_bytes())?;
     let canonical = super::dll_name(index);
-    let &(_, stdcall, list) = DLLS.iter().find(|(n, ..)| *n == canonical)?;
-    let f = list.iter().find(|f| f.name == function)?;
-    Some((index, stdcall, f))
+    // An import by ordinal ("#N") of a function these DLLs also export by
+    // name.
+    let function = match function.strip_prefix('#').and_then(|n| n.parse::<u16>().ok()) {
+        Some(n) => {
+            let name = match canonical {
+                "oleaut32.dll" => super::oleaut32::by_ordinal(n),
+                "shlwapi.dll" => super::smalldlls::shlwapi::by_ordinal(n),
+                "shell32.dll" => super::browserdlls::shell32::by_ordinal(n),
+                _ => None,
+            }?;
+            core::str::from_utf8(name).ok()?
+        }
+        None => function,
+    };
+    DLLS.iter().filter(|(n, ..)| *n == canonical).find_map(|&(_, stdcall, list)| {
+        list.iter().find(|f| f.name == function).map(|f| (index, stdcall, f))
+    })
 }
 
 /// Reads argument `i` of a 32-bit call.
@@ -337,7 +372,7 @@ pub(crate) fn call_export(dll: &str, name: &str, a: &[u64]) -> u64 {
 
 /// A 32-bit `CRITICAL_SECTION` is 24 bytes; winrun's lock words sit at
 /// offsets 8, 12 and 16, inside it (`synch`).
-fn initialize_critical_section(a: *const u32) -> u64 {
+pub(crate) fn initialize_critical_section(a: *const u32) -> u64 {
     // SAFETY: the program passed room for a critical section.
     unsafe { core::ptr::write_bytes(arg(a, 0) as usize as *mut u8, 0, 24) };
     1
@@ -349,13 +384,19 @@ fn delete_critical_section(_a: *const u32) -> u64 {
 
 /// `STARTUPINFOA` is 68 bytes for 32-bit programs, 104 for x64 ones.
 fn get_startup_info_a(a: *const u32) -> u64 {
-    let out = arg(a, 0) as u64;
+    startup_info32(arg(a, 0) as u64, "GetStartupInfoA");
+    0
+}
+
+/// Fills the 32-bit `STARTUPINFOA` or `STARTUPINFOW` at `out` (68 bytes)
+/// from winrun's `name` function.
+pub(crate) fn startup_info32(out: u64, name: &str) {
     if out == 0 {
-        return 0;
+        return;
     }
     let mut info = [0u64; 13];
     let b = info.as_mut_ptr() as u64;
-    call_export("kernel32.dll", "GetStartupInfoA", &[b]);
+    call_export("kernel32.dll", name, &[b]);
     let rd = |o: u64| {
         // SAFETY: inside `info`.
         unsafe { ((b + o) as *const u32).read_unaligned() }
@@ -372,9 +413,8 @@ fn get_startup_info_a(a: *const u32) -> u64 {
     for i in 0..3 {
         s[14 + i] = rd(80 + 8 * i as u64);
     }
-    // SAFETY: the program's STARTUPINFOA, 68 bytes.
+    // SAFETY: the program's STARTUPINFO, 68 bytes.
     unsafe { core::ptr::copy_nonoverlapping(s.as_ptr(), out as usize as *mut u32, 17) };
-    0
 }
 
 /// Functions of the built-in DLLs come back as 32-bit thunks; the

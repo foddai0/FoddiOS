@@ -48,7 +48,7 @@ MINGW_CXX_FIXTURES := build/win/cxx.exe build/win/cxxthreads.exe
 MINGW_UCRT_FIXTURES := build/win/ucrt.exe
 # DLL files and a program that uses them (userland/win/fixtures/mingw/dll).
 DLL_FIXTURES := build/win/mathlib.dll build/win/plugin.dll build/win/dlls.exe build/win/comserver.dll build/win/com.exe
-WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
+WIN_FIXTURES := build/win/hello.exe build/win/calc32.exe build/win/hello32.exe build/win/crt32.exe build/win/seh32.exe build/win/threads32.exe build/win/inst32.exe build/win/npipe32.exe build/win/cxx32.exe build/win/gui32.exe build/win/xnote32.exe build/win/dialogs32.exe build/win/menus32.exe build/win/comctl32.exe build/win/views32.exe build/win/fnsetup.exe build/win/installcheck.exe build/win/missing.exe build/win/seh.exe build/win/vcxx.exe build/win/vcxx4.exe $(MINGW_FIXTURES) $(MINGW_GUI_FIXTURES) $(RESOURCE_FIXTURES) $(MINGW_CXX_FIXTURES) $(MINGW_UCRT_FIXTURES) $(DLL_FIXTURES)
 
 .PHONY: real-apps-disk test-lowmem test-accounts force-headless remote-client release-iso test-release test-keys release all iso test-isos test-install test-install-disks test-nics test-r710 test-readonly test-foddifs test-foddifs-5g disk kernel userland initrd limine run run-uefi test lint clean distclean docker-image docker-% test-deps test-host test-boot test-boot-desktop test-boot-devices test-boot-online test-boot-health test-boot-vms llm-fixtures speech-fixtures test-winapps test-audio test-sound test-vmx test-backup-cloud test-agents test-quick test-music test-wifi test-install-alongside test-beside-uefi test-beside-bios test-beside-fail test-beside-refused test-ntfs test-mcp test-containers fuzz-frd
 
@@ -275,6 +275,15 @@ build/win/gui32.exe: userland/win/fixtures/mingw/gui.c
 build/win/threads32.exe: userland/win/fixtures/mingw/threads.c
 	mkdir -p build/win
 	i686-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -lsynchronization -ladvapi32
+
+# The functions a 32-bit installer calls whose structures change size
+# (ADR-0142), and the named pipe test built for x86 (32-bit OVERLAPPED).
+build/win/inst32.exe: userland/win/fixtures/mingw/inst32.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@ -ladvapi32 -lshell32 -lpsapi
+build/win/npipe32.exe: userland/win/fixtures/mingw/npipe.c
+	mkdir -p build/win
+	i686-w64-mingw32-gcc -O2 -s -Wall -Werror $< -o $@
 
 build/win/crt32.exe: userland/win/fixtures/mingw/crt.c
 	mkdir -p build/win
@@ -1758,8 +1767,18 @@ test-boot-desktop: test-deps
 	      "npipe.exe: npipe.exe: the server and the child exchanged messages through the port" \
 	      "npipe.exe: npipe.exe: the child's end closing broke the pipe" \
 	      "npipe.exe: npipe.exe: a second client, events, cancelling and skipping the port work" \
-	      "npipe.exe: npipe.exe: All named pipe checks passed" "winrun: npipe.exe exited with code 86" || exit 1; \
-	  ! grep -aq "npipe.exe: FAILED\|sandbox.exe: FAILED\|jobs.exe: FAILED\|sections.exe: FAILED\|ntquery.exe: FAILED\|ime.exe: FAILED\|usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
+	      "npipe.exe: npipe.exe: All named pipe checks passed" "winrun: npipe.exe exited with code 86" \
+	      "winrun: npipe32.exe: a 32-bit x86 program" \
+	      "npipe32.exe: npipe.exe: the server and the child exchanged messages through the port" \
+	      "npipe32.exe: npipe.exe: a second client, events, cancelling and skipping the port work" \
+	      "npipe32.exe: npipe.exe: All named pipe checks passed" "winrun: npipe32.exe exited with code 86" \
+	      "winrun: inst32.exe: a 32-bit x86 program" "inst32.exe: x86 on x64 under WOW64" \
+	      "inst32.exe: MulDiv, pointers and the SLIST work" "inst32.exe: out handles and pointers come back in 4 bytes" \
+	      "inst32.exe: registry keys come back as 32-bit handles" "inst32.exe: the token's user SID reads in 32-bit layout" \
+	      "inst32.exe: a file view and overlapped reads at an offset work" \
+	      "inst32.exe: NtQueryInformationProcess answers in 32-bit layout" \
+	      "inst32.exe: All 32-bit installer checks passed" "winrun: inst32.exe exited with code 34" || exit 1; \
+	  ! grep -aq "inst32.exe: FAILED\|npipe.exe: FAILED\|sandbox.exe: FAILED\|jobs.exe: FAILED\|sections.exe: FAILED\|ntquery.exe: FAILED\|ime.exe: FAILED\|usp10.exe: FAILED\|dwlayout.exe: FAILED\|dwrite.exe: FAILED\|d2d.exe: FAILED\|d3d11tex.exe: FAILED\|d3d11draw.exe: FAILED\|d3d11res.exe: FAILED\|dxgi.exe: FAILED\|gdiplus.exe: FAILED\|winsock.exe: FAILED\|winhttp.exe: FAILED\|crypto.exe: FAILED\|seh.exe: FAILED\|vcxx.exe: FAILED\|cxx.exe: FAILED\|ucrt.exe: FAILED\|threads.exe: FAILED\|memory.exe: FAILED\|cxxthreads.exe: FAILED\|procs.exe: FAILED\|dlls.exe: FAILED\|registry.exe: FAILED\|gui.exe: FAILED\|dialogs.exe: FAILED\|menus.exe: FAILED\|lists.exe: FAILED\|filedlg.exe: FAILED\|console.exe: FAILED\|conin.exe: FAILED\|vcxx4.exe: FAILED\|envs.exe: FAILED\|filemap.exe: FAILED\|named.exe: FAILED\|osver.exe: FAILED\|locales.exe: FAILED\|sysinfo.exe: FAILED\|com.exe: FAILED\|comctl.exe: FAILED\|views.exe: FAILED\|winpos.exe: FAILED\|icons.exe: FAILED\|fonts.exe: FAILED\|shell.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "files.exe: FAILED" build/foddios-$$fw.log || exit 1; \
 	  ! grep -aq "sys-check: FAILED" build/foddios-$$fw.log || exit 1; \
 	  mtype -i build/disk-$$fw.img ::/WinTest/copia.txt | grep -q "^Riga 2" || exit 1; \
