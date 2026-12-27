@@ -1,6 +1,6 @@
 # ADR-0076: TCP loss recovery in netd
 
-- Status: accepted (2026-12-18; backlog item NET2, first step)
+- Status: accepted (2026-12-18; backlog item NET2, first step; step 2 on 2026-12-19, step 3 on 2026-12-27)
 
 ## Context
 netd's TCP (ADR-0007) accepted data only in order and recovered from a lost segment only by its retransmission timer, with a fixed starting timeout of 500 ms. On the real internet, where a small share of segments is lost or reordered, this meant:
@@ -27,6 +27,13 @@ These rules come from RFC 5681.
 - **Timeout (3.1).** `cwnd` becomes one segment. `ssthresh` becomes half of the data in flight (at least two segments) only at the first timeout of a segment, not again when the same segment times out once more.
 - **Restart after idle (4.1).** When nothing is in flight and nothing was sent for longer than the retransmission timeout, `cwnd` goes back to at most the initial window.
 - **Test.** The loss test prints the first cut of a congestion window and, when an uploading connection with at least 1,000,000 acknowledged bytes ends, how often its window was cut by fast retransmit and by timeout and its peak. The network boot test expects both lines for the 4,000,000-byte upload, which still arrives intact.
+
+## Step 3: keep-alive (2026-12-27)
+- **Off unless asked (RFC 1122 4.2.3.6).** A program turns keep-alive on or off per connection with `TCP_KEEPALIVE` (`Net::tcp_keepalive`); the RFC wants it off by default and a probe never sooner than after two hours of silence.
+- **Times.** After 2 hours without a segment from the peer, and only when nothing waits to be sent or acknowledged (retransmission covers that case), netd sends a probe: an acknowledgement with no data and the sequence number one below the oldest unacknowledged byte. A live peer sees an old segment and acknowledges it. Then one probe every 75 s; after 9 unanswered probes the connection ends with `ETIMEDOUT`. Any segment from the peer resets the count.
+- **Answering the peer's probes.** netd now acknowledges a segment without data whose sequence number is below the next expected one (RFC 9293 3.10.7.4), so a peer's keep-alive probe gets its answer. Before, such a segment was dropped in silence, and a peer with keep-alive could end a healthy idle connection.
+- **Test.** In the `nettest` boot only, connections to port 8099 of the host helper probe after 1 s and then every second. `net-check` opens one to the helper's quiet server, turns keep-alive on, waits 3.5 s and sends a line; the server answers PONG. The boot test expects netd's report that a probe was answered and the PONG. The ending after unanswered probes is not tested in a boot: QEMU's user network always answers.
+- SACK and window scaling stay for later: with a 16 KiB receive buffer the window fits 16 bits, so scaling only pays once the buffers grow.
 
 ## Test
 - The network boot test runs a loss test. Only on the `nettest` image, init sets bit 0 of netd's start argument.

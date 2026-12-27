@@ -11,6 +11,9 @@ QEMU user networking at 10.0.2.2 (the host's loopback):
   pattern with a period of 1 MiB; "PUT n" reads n bytes, checks them
   against the same pattern and answers "OK n" or "BAD k" (the first wrong
   byte). netd's loss test drops segments of these connections.
+- Quiet TCP on 127.0.0.1:8099 (backlog NET2): says nothing until a line
+  arrives, then answers PONG; the guest idles first so that netd's
+  keep-alive probes go out.
 - HTTPS on TCP 127.0.0.1:8443 and 8444: the same page over TLS 1.3 for
   "foddios.test", with certificates from build/test-keys (made by
   tools/mktestkeys.sh; an ECDSA server key on 8443, an RSA one on 8444). "/big" serves 100,000 bytes and
@@ -1819,6 +1822,37 @@ def bulk_server():
 
 
 threading.Thread(target=bulk_server, daemon=True).start()
+
+
+def quiet_client(conn):
+    """Keep-alive test (backlog NET2): stays silent until the guest sends a
+    line, which it answers with PONG. netd's probes are answered by QEMU's
+    user network meanwhile."""
+    with conn:
+        conn.settimeout(60)
+        data = b""
+        try:
+            while b"\n" not in data:
+                piece = conn.recv(64)
+                if not piece:
+                    return
+                data += piece
+            conn.sendall(b"PONG\n")
+        except OSError:
+            pass
+
+
+def quiet_server():
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 8099))
+    srv.listen(4)
+    while True:
+        conn, _ = srv.accept()
+        threading.Thread(target=quiet_client, args=(conn,), daemon=True).start()
+
+
+threading.Thread(target=quiet_server, daemon=True).start()
 
 
 # A stand-in container registry on 8456 (ADR-0056), speaking the OCI
