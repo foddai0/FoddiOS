@@ -37,12 +37,13 @@ with his own account to hear music.
 - Spotify Terms of Use (UK version, updated 2025-08-26; US version, updated
   2026-09-04): https://spotify.com/uk/legal/end-user-agreement/ and
   https://www.spotify.com/us/legal/end-user-agreement/
-- Spotify User Guidelines, part of the Spotify agreements:
-  https://www.spotify.com/legal/user-guidelines
+- Spotify User Guidelines, part of the Spotify agreements (the Italian
+  version, read and accepted by the developer on 2026-12-27; the page shows
+  no version date): https://www.spotify.com/it/legal/user-guidelines
 
-The Italian/EU version of the Spotify terms was not read word for word; the
-UK and US versions and the guidelines say the same on the points below. Check
-the Italian version when this review is next updated.
+The Italian/EU version of the Spotify Terms of Use was not read word for word
+by this review; the UK and US versions and the guidelines say the same on the
+points below. Check it when this review is next updated.
 
 What the terms say, in short:
 
@@ -59,7 +60,10 @@ What the terms say, in short:
   the guidelines forbid copying, "ripping", recording, reverse-engineering,
   decompiling, disassembling, modifying the software and circumventing any
   technology used by Spotify, "except where such restriction is expressly
-  prohibited by applicable law"; Spotify may suspend access at any time;
+  prohibited by applicable law"; the Italian guidelines also forbid crawling
+  or scraping the service, by hand or by automated means, and using the
+  service or its content to train or feed a machine-learning or AI model;
+  Spotify may suspend access at any time;
   "Under applicable law, you may have certain rights that can't be limited by
   a contract."
 
@@ -250,7 +254,9 @@ themselves change this, but tell the legal reviewer before accepting any.
    other streamed content. Automated audio tests use the project's own sound
    files, never Spotify content. Screenshots for the tests or the website
    show no album art, track names, account names or other content beyond what
-   is needed to show that the app started.
+   is needed to show that the app started. AI sessions never receive Spotify
+   content (tracks, art, lyrics, metadata) beyond the app's first window, in
+   line with the User Guidelines' ban on feeding Spotify content to AI models.
 7. **Be kind to the servers.** Automated runs are offline. The fetch runs only
    when the pinned file is missing. Network inside the VM only for single
    manual runs, never in a loop, never as a load or scraping test, never to
