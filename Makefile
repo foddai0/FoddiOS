@@ -2901,7 +2901,7 @@ test-winapps: $(WIN_APPS) $(CHROMIUM) $(CHROMIUM_BROWSER) $(DISK)
 	  mcopy -i $$img build/win-apps/src/zlib/LICENSE ::/winapps/zlib/LICENSE.txt; \
 	  mcopy -i $$img build/win-apps/src/bzip2/LICENSE ::/winapps/bzip2/LICENSE.txt; \
 	  QEMU_IDLE_TIMEOUT=1800 QEMU_MEM=8G QEMU_NET=1 QEMU_DISK=$$img QEMU_DISK_RW=1 \
-	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready until900:is_in_the_Start_menu_as_Chromium app:chromium until900:runs_from_the_Start_menu until300:shows_the_test_page_on_the_desktop wait:3 dump:build/screen-chromium-$$fw.ppm move:-2000,-2000 move:100,180 press release until:got_a_click_on_the_red_square until900:is_in_the_Start_menu_as_Chromium_Browser app:chromium until1600:chrome_started_from_the_Start_menu" \
+	    QEMU_KEYS_AFTER="shell: ready" QEMU_KEYS="wait:1 $(SETUP_DISK_KEYS) until:shell:_desktop_ready until1500:is_in_the_Start_menu_as_Chromium app:chromium until900:runs_from_the_Start_menu until300:shows_the_test_page_on_the_desktop wait:3 dump:build/screen-chromium-$$fw.ppm move:-2000,-2000 move:100,180 press release until:got_a_click_on_the_red_square until900:is_in_the_Start_menu_as_Chromium_Browser app:chromium until1600:chrome_started_from_the_Start_menu" \
 	    tools/qemu-test.sh build/test/winappstest.iso $$fw timeout \
 	    "winrun: running winapps.exe" "winapps.exe: running real programs from C:\\winapps" \
 	    "Lua 5.4 passed 19 of 19 selected test files from its own suite" \

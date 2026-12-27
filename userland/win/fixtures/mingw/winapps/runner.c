@@ -327,9 +327,10 @@ static int chromium_alone(void)
     }
     CloseHandle(log);
     char found[512];
-    /* The multi-process page draws within a minute or not at all
-     * (ADR-0133), so the wait is short. */
-    int ready = wait_for_log(out, pi.hProcess, "FoddiOS page ready", 180, found, sizeof found);
+    /* The multi-process page usually draws within a minute or not at all
+     * (ADR-0133), but an emulated machine without KVM is sometimes much
+     * slower, so the wait allows seven minutes. */
+    int ready = wait_for_log(out, pi.hProcess, "FoddiOS page ready", 420, found, sizeof found);
     DWORD code = 0;
     if (ready) {
         printf("content_shell drew the test page without a window\n");
@@ -394,7 +395,9 @@ static int chromium_https(void)
     }
     CloseHandle(log);
     char found[512];
-    int loaded = wait_for_log(out, pi.hProcess, "FoddiOS page over HTTPS", 180, found, sizeof found);
+    /* Seven minutes: under emulation without KVM, three were sometimes not
+     * enough. */
+    int loaded = wait_for_log(out, pi.hProcess, "FoddiOS page over HTTPS", 420, found, sizeof found);
     if (WaitForSingleObject(pi.hProcess, 60000) == WAIT_TIMEOUT) {
         TerminateProcess(pi.hProcess, 1);
         WaitForSingleObject(pi.hProcess, INFINITE);

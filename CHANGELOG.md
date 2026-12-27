@@ -71,6 +71,10 @@ release moves it under its version when `develop` is merged into `main`.
 - Boot tests: after moving the pointer to the top left corner, the click
   scripts wait until QEMU has sent all of that motion, so it is no longer
   taken off the next move and the click lands where it should.
+- The Windows programs test waits up to seven minutes, not three, for
+  content_shell's page and HTTPS page: under emulation without KVM the
+  short wait failed about one run in two, and the run passed again
+  unchanged.
 - Windows programs: `ReadFile` and `WriteFile` on a disk file with an
   OVERLAPPED now read and write at the OVERLAPPED's offset and complete it
   (result, event, completion port); they used the file position and left
