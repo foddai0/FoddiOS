@@ -437,7 +437,7 @@ a system-call stub and leaves it alone. The test gives each chrome.exe
 run a profile of its own: started on the profile the headless run left,
 the browser did not open the page it was given.
 
-Not done yet (BACKLOG): the page is not drawn in the window (its
+Not done yet (BACKLOG): the page's script runs on most runs but not all (once the browser's threads sat waiting for 15 minutes), so the test requires the window and only reports the script; the page is not drawn in the window (its
 `requestAnimationFrame` callbacks never run), and Chromium shows a
 "profile error" dialog, most likely from the SQLite failures of day 50.
 The real Chrome installer, a 32-bit program, comes first now: it needs

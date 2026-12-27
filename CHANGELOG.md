@@ -38,7 +38,7 @@ release moves it under its version when `develop` is merged into `main`.
 - Windows programs: text in content_shell's pages. DirectWrite maps Windows font names (Arial, Segoe UI, Courier New...) to the bundled fonts, builds font collections from font files a program hands it, and gives the bitmap fonts OpenType tables and glyph outlines; the boot image carries the bundled font faces as files (day 48c).
 - Windows programs: Chromium's content_shell loads pages over HTTPS through its own network stack; a non-blocking `connect` reports the connection through `FD_CONNECT`, as on Windows (day 49).
 - Windows programs: Chromium's full browser (chrome.exe, open source) loads a page headless and runs its script, in one process (day 50): about 250 more functions that it loads late, version resources for the built-in DLLs, events and semaphores inherited by child processes, directory handles, `ReplaceFile` with a backup; winrun reports an exception before the program's own crash handler ends it. The kernel allows memory objects up to 1 GiB.
-- Windows programs: chrome.exe opens its window on the desktop from a Start menu shortcut and runs the page's script (day 51); the page is not drawn in the window yet.
+- Windows programs: chrome.exe opens its window on the desktop from a Start menu shortcut and usually runs the page's script (day 51); the page is not drawn in the window yet.
 
 ### Changed
 - The Chrome 160 and Spotify installer sums used by `tools/fetch-winapp.sh`
