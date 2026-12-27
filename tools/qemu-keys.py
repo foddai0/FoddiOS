@@ -277,6 +277,25 @@ def run(action):
                 monitor("mouse_move 0 0", 0.2)
             else:
                 print("qemu-keys: the pointer did not report the top left corner", file=sys.stderr)
+            # The line comes as soon as the pointer first reaches the
+            # corner, while QEMU may still hold part of the reset's motion;
+            # that part would then be taken off the next move. Step out by
+            # one and back: the line comes again only once nothing older is
+            # left in front of this probe.
+            deadline = time.time() + CORNER_SECONDS
+            while time.time() < deadline:
+                probe_from = len(read_log())
+                monitor("mouse_move 1 1", 0.1)
+                monitor("mouse_move -2 -2", 0.1)
+                for _ in range(2):
+                    monitor("mouse_move 0 0", 0.1)
+                end = time.time() + 2
+                while time.time() < end and read_log().find(CORNER_LINE, probe_from) < 0:
+                    time.sleep(0.1)
+                if read_log().find(CORNER_LINE, probe_from) >= 0:
+                    break
+            else:
+                print("qemu-keys: motion from the reset was still arriving", file=sys.stderr)
     elif action.startswith("wheel:"):
         # One monitor command is one wheel step, whatever its size, and a
         # positive value turns the wheel away from the user (up).

@@ -63,6 +63,9 @@ release moves it under its version when `develop` is merged into `main`.
   checks that it finishes.
 
 ### Fixed
+- Boot tests: after moving the pointer to the top left corner, the click
+  scripts wait until QEMU has sent all of that motion, so it is no longer
+  taken off the next move and the click lands where it should.
 - Windows programs: `ReadFile` and `WriteFile` on a disk file with an
   OVERLAPPED now read and write at the OVERLAPPED's offset and complete it
   (result, event, completion port); they used the file position and left
