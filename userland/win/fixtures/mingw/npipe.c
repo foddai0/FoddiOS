@@ -22,7 +22,13 @@ static int failures;
         }                                                 \
     } while (0)
 
+/* The 32-bit build runs at the same time as the 64-bit one in the boot
+   test, so each has a pipe name of its own. */
+#ifdef _WIN64
 #define PIPE_NAME L"\\\\.\\pipe\\foddi_npipe_test"
+#else
+#define PIPE_NAME L"\\\\.\\pipe\\foddi_npipe_test32"
+#endif
 #define KEY 0x45
 static const char CHILD_SAYS[] = "hello from the child";
 static const char BROKER_SAYS[] = "hello from the broker";
