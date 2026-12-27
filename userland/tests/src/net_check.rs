@@ -244,6 +244,29 @@ fn bulk_check(net: &mut Net) -> Result<(), i64> {
     Ok(())
 }
 
+/// Keep-alive (backlog NET2): a connection to the quiet server idles for
+/// 3.5 s with keep-alive on (netd's test times: a probe after 1 s, then
+/// one a second), then must still carry a request and its answer.
+fn keepalive_check(net: &mut Net) -> Result<(), i64> {
+    let sock = net.tcp_connect(HOST, 8099)?;
+    net.tcp_keepalive(sock, true)?;
+    libfoddi::syscall::sleep_ms(3500);
+    net.tcp_send(sock, b"PING\n")?;
+    let mut answer = [0u8; 16];
+    let mut len = 0;
+    loop {
+        let got = net.tcp_recv(sock, &mut answer[len..])?;
+        len += got;
+        if got == 0 || len == answer.len() || answer[..len].contains(&b'\n') {
+            break;
+        }
+    }
+    net.tcp_close(sock);
+    let text = core::str::from_utf8(&answer[..len]).unwrap_or("").trim();
+    println!("net-check: keep-alive: idle connection still answers: {text}");
+    Ok(())
+}
+
 /// Writes `word` and `n` and a newline into `out`; returns the length.
 fn fmt_line(out: &mut [u8], word: &[u8], n: u64) -> usize {
     out[..word.len()].copy_from_slice(word);
@@ -560,6 +583,9 @@ fn main() -> i32 {
         match bulk_check(&mut net) {
             Ok(()) => {}
             Err(e) => println!("net-check: bulk: FAILED: error {e}"),
+        }
+        if let Err(e) = keepalive_check(&mut net) {
+            println!("net-check: keep-alive: FAILED: error {e}");
         }
         // A server that only offers TLS_AES_128_GCM_SHA256.
         https_get(&mut net, HOST, 8446, "foddios.test", "/", TEST_ROOT, "https-aes");

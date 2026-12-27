@@ -2115,6 +2115,7 @@ test-boot-health: test-deps
 	      "netd: loss test: dropping data segments to and from port 8098" "net-check: bulk: 20000000 bytes received intact" \
 	      "net-check: bulk: upload of 4000000 bytes: server says OK 4000000" \
 	      "netd: loss test: congestion window cut to " "netd: loss test: 4000012 bytes sent and acknowledged, congestion window cut " \
+	      "netd: keep-alive test: probe 1 answered" "net-check: keep-alive: idle connection still answers: PONG" \
 	      "net-check: https-ecdsa: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-ecdsa: body: Ciao dall'host!" \
 	      "net-check: https-rsa: TLS 1.3 handshake ok, certificate valid for www.foddios.test" "net-check: https-rsa: HTTP 200 with 100000 bytes" \
 	      "net-check: https-aes: TLS 1.3 handshake ok, certificate valid for foddios.test" "net-check: https-aes: HTTP 200 with" \

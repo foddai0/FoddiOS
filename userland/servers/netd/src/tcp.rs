@@ -61,6 +61,20 @@ const LOSS_OUT: u32 = 50;
 /// Set by `main` from its start argument in the network test.
 pub static LOSS_TEST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 const MAX_RETRIES: u32 = 8;
+/// Keep-alive (RFC 1122 4.2.3.6), off unless the program turns it on for
+/// a connection: after `KA_IDLE` ms without a segment from the peer and
+/// with nothing to send, netd sends a probe (one sequence number below the
+/// oldest unacknowledged one, no data), which a live peer answers with an
+/// acknowledgement; then one every `KA_INTERVAL` ms, and the connection is
+/// dropped when `KA_PROBES` go unanswered.
+const KA_IDLE: u64 = 2 * 60 * 60 * 1000;
+const KA_INTERVAL: u64 = 75_000;
+const KA_PROBES: u32 = 9;
+/// The keep-alive test (`nettest` boots only): connections to this port of
+/// the host's helper send their first probe after 1 s and the next ones
+/// every second.
+pub const KEEPALIVE_PORT: u16 = 8099;
+static KA_ANSWER_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Connections waiting to be accepted, per listener.
 const MAX_BACKLOG: usize = 8;
 
@@ -163,6 +177,12 @@ struct Socket {
     fast_cuts: u32,
     timeout_cuts: u32,
     cwnd_peak: u32,
+    /// Keep-alive: turned on by the owner; when a segment last came from
+    /// the peer; probes sent since; when the last one went out.
+    keepalive: bool,
+    heard: u64,
+    ka_probes: u32,
+    ka_sent: u64,
     /// A connect call waiting for the handshake, or (listeners) an accept
     /// call waiting for a connection.
     connect: Option<Pending>,
@@ -217,6 +237,10 @@ impl Socket {
             fast_cuts: 0,
             timeout_cuts: 0,
             cwnd_peak: 0,
+            keepalive: false,
+            heard: 0,
+            ka_probes: 0,
+            ka_sent: 0,
             connect: None,
             waiting: None,
         }
@@ -268,6 +292,10 @@ impl Socket {
         self.fast_cuts = 0;
         self.timeout_cuts = 0;
         self.cwnd_peak = 0;
+        self.keepalive = false;
+        self.heard = 0;
+        self.ka_probes = 0;
+        self.ka_sent = 0;
         self.connect = None;
         self.waiting = None;
     }
@@ -484,6 +512,16 @@ fn segment(st: &mut Stack, i: usize, seq: u32, flags: u8, data_from: usize, data
         }
     }
     st.send_l4(&dst, PROTO_TCP, &mut p[..len], 16);
+}
+
+/// The keep-alive idle time and probe interval for a connection with
+/// `remote_port`: short for the keep-alive test.
+fn keepalive_times(remote_port: u16) -> (u64, u64) {
+    if remote_port == KEEPALIVE_PORT && LOSS_TEST.load(core::sync::atomic::Ordering::Relaxed) {
+        (1000, 1000)
+    } else {
+        (KA_IDLE, KA_INTERVAL)
+    }
 }
 
 /// True when the loss test applies to a connection with `remote_port`.
@@ -817,6 +855,16 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
         }
     }
     let now = libfoddi::syscall::uptime_ms();
+    let s = &mut st.tcp.list[i];
+    s.heard = now;
+    if s.ka_probes > 0 {
+        if keepalive_times(s.remote_port).0 < KA_IDLE
+            && !KA_ANSWER_SEEN.swap(true, core::sync::atomic::Ordering::Relaxed)
+        {
+            println!("netd: keep-alive test: probe {} answered", s.ka_probes);
+        }
+        s.ka_probes = 0;
+    }
     if flags & RST != 0 {
         let refused = st.tcp.list[i].state == State::SynSent;
         release(st, i, if refused { ECONNREFUSED } else { EPIPE });
@@ -946,6 +994,11 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
     let mut must_ack = false;
     let s = &mut st.tcp.list[i];
     let mut accepted_all = true;
+    // An old segment without data, like the peer's keep-alive probe, is
+    // answered with an acknowledgement (RFC 9293 3.10.7.4).
+    if data.is_empty() && flags & (SYN | FIN) == 0 && seq_lt(seq, s.rcv_nxt) {
+        must_ack = true;
+    }
     if !data.is_empty() {
         must_ack = true;
         let (mut at, mut part) = (seq, data);
@@ -1007,6 +1060,26 @@ pub fn tick(st: &mut Stack, now: u64) {
         if s.state == State::SynSent && now >= s.connect_deadline {
             release(st, i, ETIMEDOUT);
             continue;
+        }
+        if s.keepalive
+            && matches!(s.state, State::Established | State::CloseWait)
+            && s.retransmit_at == 0
+            && s.tx_len == 0
+            && s.heard != 0
+        {
+            let (idle, every) = keepalive_times(s.remote_port);
+            let due = if s.ka_probes == 0 { s.heard + idle } else { s.ka_sent + every };
+            if now >= due {
+                if s.ka_probes >= KA_PROBES {
+                    release(st, i, ETIMEDOUT);
+                    continue;
+                }
+                s.ka_probes += 1;
+                s.ka_sent = now;
+                let seq = s.snd_una.wrapping_sub(1);
+                segment(st, i, seq, ACK, 0, 0);
+                continue;
+            }
         }
         if matches!(s.state, State::Closed | State::Listen)
             || s.retransmit_at == 0
@@ -1164,6 +1237,15 @@ pub fn send(st: &mut Stack, pending: Pending, id: u64, data: &[u8]) {
     s.tx_len += n;
     reply_ok(pending, &[n as u64]);
     output(st, i, libfoddi::syscall::uptime_ms());
+}
+
+/// Turns keep-alive on or off for connection `id`.
+pub fn keepalive(st: &mut Stack, pending: Pending, id: u64, on: bool) {
+    let Some(i) = owned(st, id, pending.badge) else { return reply_err(pending, EBADF) };
+    let s = &mut st.tcp.list[i];
+    s.keepalive = on;
+    s.ka_probes = 0;
+    reply_ok(pending, &[]);
 }
 
 pub fn recv(

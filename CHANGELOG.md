@@ -9,6 +9,11 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- TCP keep-alive (RFC 1122): a program can turn it on for a connection
+  (`Net::tcp_keepalive`); after two hours of silence netd checks that the
+  other side is still there and ends the connection if nine checks in a row
+  go unanswered. netd now also answers the other side's keep-alive checks
+  (ADR-0076, step 3).
 - A virtual machine that stops with a triple fault leaves the guest's
   registers in the kernel log (AMD-V), for the bug report.
 - The kernel can use every processor of the machine (ADR-0141): each gets

@@ -252,6 +252,11 @@ pub const UDP_SENDTO: u64 = 25;
 pub const UDP_RECVFROM: u64 = 26;
 /// netd: closes UDP socket `data[0]`.
 pub const UDP_CLOSE: u64 = 27;
+/// netd: turn keep-alive on (`data[1]` = 1) or off (0) for connection
+/// `data[0]`: when the peer has been silent for two hours, netd checks
+/// that it is still there and ends the connection with `ETIMEDOUT` if it
+/// does not answer (RFC 1122 4.2.3.6).
+pub const TCP_KEEPALIVE: u64 = 28;
 /// Largest datagram payload a UDP socket sends or keeps.
 pub const UDP_MAX: usize = 1472;
 /// Largest datagram of a `UDP_EXCHANGE`.
@@ -990,6 +995,15 @@ impl Net {
         msg.data[1] = ms;
         call(self.server, &mut msg)?;
         Ok((msg.data[0], msg.data[1]))
+    }
+
+    /// Turns keep-alive on or off for `socket` ([`TCP_KEEPALIVE`]).
+    pub fn tcp_keepalive(&mut self, socket: u64, on: bool) -> Result<(), i64> {
+        let mut msg = Message::new(TCP_KEEPALIVE);
+        msg.data[0] = socket;
+        msg.data[1] = on as u64;
+        call(self.server, &mut msg)?;
+        Ok(())
     }
 
     pub fn tcp_close(&mut self, socket: u64) {

@@ -1525,6 +1525,7 @@ impl Stack {
                 tcp::recv(self, pending, msg.data[0], msg.data[1] as usize, nowait, buf)
             }
             proto::TCP_CLOSE => tcp::close(self, pending, msg.data[0]),
+            proto::TCP_KEEPALIVE => tcp::keepalive(self, pending, msg.data[0], msg.data[1] != 0),
             proto::TCP_LISTEN => {
                 let local = msg.data[1] & proto::LISTEN_LOCAL != 0;
                 tcp::listen(self, pending, msg.data[0] as u16, local)
