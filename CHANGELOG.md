@@ -8,6 +8,15 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+## [1.3.0] — 2026-12-28
+
+Windows programs go much further: Chromium's content_shell, and in a first
+form its full browser, run and open from the Start menu (Chromium is fetched
+for the test and is not part of FoddiOS), and 32-bit programs get many more
+functions. TCP gets keep-alive, window scaling and bigger buffers, and the
+kernel can use every processor with `smp` (off by default, experimental).
+Installed systems pick it up at their next update check.
+
 ### Added
 - Windows programs, day 52: about 290 more functions for 32-bit programs,
   with adapters for the structures whose layout differs (start-up and
