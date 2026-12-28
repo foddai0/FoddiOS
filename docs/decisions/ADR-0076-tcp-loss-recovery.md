@@ -1,6 +1,6 @@
 # ADR-0076: TCP loss recovery in netd
 
-- Status: accepted (2026-12-18; backlog item NET2, first step; step 2 on 2026-12-19, step 3 on 2026-12-27, step 4 on 2026-12-28)
+- Status: accepted (2026-12-18; backlog item NET2, first step; step 2 on 2026-12-19, step 3 on 2026-12-27, step 4 and step 5 on 2026-12-28)
 
 ## Context
 netd's TCP (ADR-0007) accepted data only in order and recovered from a lost segment only by its retransmission timer, with a fixed starting timeout of 500 ms. On the real internet, where a small share of segments is lost or reordered, this meant:
@@ -40,6 +40,12 @@ These rules come from RFC 5681.
 - **Window scaling (RFC 7323 2).** Every SYN netd sends to open a connection carries the window scale option with shift 2; a SYN-ACK carries it only when the peer's SYN did. Scaling is on only when both SYNs carried it: then the window field of every later segment counts 4-byte units each way (the peer's shift for what it sends, capped at 14). The window of a SYN is never scaled. Without the option the window field stays at most 65,535 bytes, which still lets four times more data in flight than before.
 - The send side is unchanged: a 16 KiB send buffer and at most eight segments in flight.
 - **Test.** `net-check` sends 1,000,000 bytes of the bulk pattern to itself over 127.0.0.1 (netd on both ends, so both SYNs offer the option) and checks every byte; the network boot expects netd's report that a connection agreed on scaling (shift 2 each way, 128 KiB buffer). The 20 MB download and the loss test run with the larger window too.
+
+## Step 5: a larger send side (2026-12-28)
+- **Send ring of 64 KiB** per connection instead of a 16 KiB linear buffer (2 MiB of zero-filled statics in netd). The buffer is now a ring like the receive side: an acknowledgement moves its start instead of copying the rest of the buffer down, so a full buffer no longer costs a 64 KiB copy per acknowledgement.
+- **In flight up to the whole ring.** The fixed limit of eight segments is gone: what may be in flight is the smallest of the peer's (scaled) window, the congestion window and the 64 KiB ring. Congestion control (step 2) still starts every connection at the initial window and grows it by slow start, so a lossy path is not flooded.
+- **Test.** In the network boot netd reports once when a connection has more than 16 KiB in flight, which the old buffer made impossible; the loopback transfer of step 4 reaches it. The 4 MB upload of the loss test runs with the larger flight too and must still arrive intact.
+- SACK stays for later.
 
 ## Test
 - The network boot test runs a loss test. Only on the `nettest` image, init sets bit 0 of netd's start argument.

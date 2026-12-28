@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- TCP connections can have up to 64 KiB of data on the way instead of at
+  most eight segments, from a 64 KiB send buffer instead of 16 KiB, so
+  uploads wait less for each round trip (ADR-0076, step 5).
 - TCP connections receive up to 128 KiB at a time instead of 16 KiB, with
   window scaling (RFC 7323) when the other side offers it too, so
   downloads wait less for each round trip (ADR-0076, step 4).
