@@ -28,7 +28,9 @@ use libfoddi::println;
 use libfoddi::syscall::{EAGAIN, EBADF, EEXIST, EINVAL, ENOMEM, EPIPE};
 
 pub const MAX_SOCKETS: usize = 32;
-const BUF: usize = 16 * 1024;
+/// The send ring of each connection: what the program wrote and the
+/// peer has not acknowledged yet.
+const TX_BUF: usize = 64 * 1024;
 /// The receive ring of each connection. Larger than 64 KiB needs window
 /// scaling (RFC 7323), which netd offers with `RCV_SHIFT`.
 const RX_BUF: usize = 128 * 1024;
@@ -54,8 +56,12 @@ const DUP_ACKS: u32 = 3;
 /// Upper bound of the congestion window: it only has to stay above what
 /// the send buffer and `MAX_FLIGHT` allow.
 const CWND_MAX: u32 = 1 << 20;
-/// Most bytes in flight, whatever the windows allow.
-const MAX_FLIGHT: usize = 8 * MSS;
+/// Most bytes in flight, whatever the windows allow: the whole send ring,
+/// so the congestion and peer windows are the real limits.
+const MAX_FLIGHT: usize = TX_BUF;
+/// The send side's in-flight size the test reports once it is passed:
+/// the old send buffer, which no connection could exceed before.
+const FLIGHT_NOTE: u32 = 16 * 1024;
 /// Ranges of early data kept per connection.
 const MAX_ISLANDS: usize = 4;
 /// The loss test (`nettest` boots only): data segments of connections to
@@ -146,6 +152,7 @@ struct Socket {
     snd_shift: u8,
     rcv_shift: u8,
     rcv_nxt: u32,
+    tx_start: usize,
     tx_len: usize,
     tx_seq: u32,
     rx_start: usize,
@@ -222,6 +229,7 @@ impl Socket {
             snd_shift: 0,
             rcv_shift: 0,
             rcv_nxt: 0,
+            tx_start: 0,
             tx_len: 0,
             tx_seq: 0,
             rx_start: 0,
@@ -280,6 +288,7 @@ impl Socket {
         self.snd_shift = 0;
         self.rcv_shift = 0;
         self.rcv_nxt = 0;
+        self.tx_start = 0;
         self.tx_len = 0;
         self.tx_seq = 0;
         self.rx_start = 0;
@@ -487,13 +496,13 @@ impl Sockets {
 }
 
 /// An initial sequence number: random, as RFC 6528 asks.
-/// The sockets' send and receive buffers (`tx_len` bytes from `tx_seq`;
-/// a ring of `rx_len` bytes from `rx_start`): zero-filled statics, so
+/// The sockets' send and receive rings (`tx_len` bytes from `tx_start`,
+/// the first one numbered `tx_seq`; `rx_len` bytes from `rx_start`): zero-filled statics, so
 /// they take no room in the program file.
-static mut TX: [[u8; BUF]; MAX_SOCKETS] = [[0; BUF]; MAX_SOCKETS];
+static mut TX: [[u8; TX_BUF]; MAX_SOCKETS] = [[0; TX_BUF]; MAX_SOCKETS];
 static mut RX: [[u8; RX_BUF]; MAX_SOCKETS] = [[0; RX_BUF]; MAX_SOCKETS];
 
-fn tx(i: usize) -> &'static mut [u8; BUF] {
+fn tx(i: usize) -> &'static mut [u8; TX_BUF] {
     // SAFETY: netd is single-threaded and each use of a buffer ends before
     // the next call, so no two references to one buffer are alive at once.
     unsafe { &mut (*core::ptr::addr_of_mut!(TX))[i] }
@@ -540,7 +549,10 @@ fn segment(st: &mut Stack, i: usize, seq: u32, flags: u8, data_from: usize, data
         // A no-operation, then the window scale option (kind 3).
         p[24..28].copy_from_slice(&[1, 3, 3, RCV_SHIFT]);
     }
-    p[header..header + data_len].copy_from_slice(&tx(i)[data_from..data_from + data_len]);
+    let ring = tx(i);
+    for (k, b) in p[header..header + data_len].iter_mut().enumerate() {
+        *b = ring[(s.tx_start + data_from + k) % TX_BUF];
+    }
     let len = header + data_len;
     let dst = s.remote_ip;
     if data_len > 0 && lossy(s.remote_port) {
@@ -639,6 +651,7 @@ fn output(st: &mut Stack, i: usize, now: u64) {
                 let s = &mut st.tcp.list[i];
                 s.snd_nxt = seq.wrapping_add(n as u32);
                 s.last_send = now;
+                flight_note(s);
                 // Time one segment of new data at a time.
                 if !s.rtt_timing && !seq_lt(seq, s.snd_max) {
                     s.rtt_timing = true;
@@ -826,6 +839,22 @@ fn scale_note(s: &Socket) {
 }
 static SCALE_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The test's report, once: a connection had more than the old send
+/// buffer in flight.
+fn flight_note(s: &Socket) {
+    if s.in_flight() > FLIGHT_NOTE
+        && LOSS_TEST.load(core::sync::atomic::Ordering::Relaxed)
+        && !FLIGHT_SEEN.swap(true, core::sync::atomic::Ordering::Relaxed)
+    {
+        println!(
+            "netd: send side: more than {} KiB in flight on one connection (send buffer {} KiB)",
+            FLIGHT_NOTE / 1024,
+            TX_BUF / 1024
+        );
+    }
+}
+static FLIGHT_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 /// A SYN for listening socket `l`: starts a connection (SYN-RECEIVED).
 fn passive_open(st: &mut Stack, l: usize, src: &Addr, seg: &[u8], header: usize) {
     let backlog = st.tcp.list.iter().filter(|s| s.listener == Some(l)).count();
@@ -1006,7 +1035,7 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
         let s = &mut st.tcp.list[i];
         if seq_lt(s.snd_una, ack) && seq_le(ack, s.snd_max) {
             let data_acked = (ack.wrapping_sub(s.tx_seq) as usize).min(s.tx_len);
-            tx(i).copy_within(data_acked..s.tx_len, 0);
+            s.tx_start = (s.tx_start + data_acked) % TX_BUF;
             s.tx_len -= data_acked;
             s.tx_seq = s.tx_seq.wrapping_add(data_acked as u32);
             let newly = ack.wrapping_sub(s.snd_una);
@@ -1312,8 +1341,11 @@ pub fn send(st: &mut Stack, pending: Pending, id: u64, data: &[u8]) {
     if s.close_requested || !matches!(s.state, State::Established | State::CloseWait) {
         return reply_err(pending, EPIPE);
     }
-    let n = data.len().min(BUF - s.tx_len);
-    tx(i)[s.tx_len..s.tx_len + n].copy_from_slice(&data[..n]);
+    let n = data.len().min(TX_BUF - s.tx_len);
+    let ring = tx(i);
+    for (k, &b) in data[..n].iter().enumerate() {
+        ring[(s.tx_start + s.tx_len + k) % TX_BUF] = b;
+    }
     s.tx_len += n;
     reply_ok(pending, &[n as u64]);
     output(st, i, libfoddi::syscall::uptime_ms());
@@ -1408,7 +1440,7 @@ pub fn ready(st: &Stack, badge: u64, want_write: u64) -> (u64, u64) {
             r |= bit;
         }
         let writable = match s.state {
-            State::Established | State::CloseWait => BUF - s.tx_len >= MSS,
+            State::Established | State::CloseWait => TX_BUF - s.tx_len >= MSS,
             State::Closed => true,
             _ => false,
         };
