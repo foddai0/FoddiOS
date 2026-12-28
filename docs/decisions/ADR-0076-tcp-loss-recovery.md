@@ -1,6 +1,6 @@
 # ADR-0076: TCP loss recovery in netd
 
-- Status: accepted (2026-12-18; backlog item NET2, first step; step 2 on 2026-12-19, step 3 on 2026-12-27)
+- Status: accepted (2026-12-18; backlog item NET2, first step; step 2 on 2026-12-19, step 3 on 2026-12-27, step 4 on 2026-12-28)
 
 ## Context
 netd's TCP (ADR-0007) accepted data only in order and recovered from a lost segment only by its retransmission timer, with a fixed starting timeout of 500 ms. On the real internet, where a small share of segments is lost or reordered, this meant:
@@ -34,6 +34,12 @@ These rules come from RFC 5681.
 - **Answering the peer's probes.** netd now acknowledges a segment without data whose sequence number is below the next expected one (RFC 9293 3.10.7.4), so a peer's keep-alive probe gets its answer. Before, such a segment was dropped in silence, and a peer with keep-alive could end a healthy idle connection.
 - **Test.** In the `nettest` boot only, connections to port 8099 of the host helper probe after 1 s and then every second. `net-check` opens one to the helper's quiet server, turns keep-alive on, waits 3.5 s and sends a line; the server answers PONG. The boot test expects netd's report that a probe was answered and the PONG. The ending after unanswered probes is not tested in a boot: QEMU's user network always answers.
 - SACK and window scaling stay for later: with a 16 KiB receive buffer the window fits 16 bits, so scaling only pays once the buffers grow.
+
+## Step 4: a larger receive window (2026-12-28)
+- **Receive ring of 128 KiB** per connection instead of 16 KiB (32 connections, 4 MiB of zero-filled statics in netd). A peer may now have up to 128 KiB in flight towards us, so a download is no longer held to 16 KiB per round trip.
+- **Window scaling (RFC 7323 2).** Every SYN netd sends to open a connection carries the window scale option with shift 2; a SYN-ACK carries it only when the peer's SYN did. Scaling is on only when both SYNs carried it: then the window field of every later segment counts 4-byte units each way (the peer's shift for what it sends, capped at 14). The window of a SYN is never scaled. Without the option the window field stays at most 65,535 bytes, which still lets four times more data in flight than before.
+- The send side is unchanged: a 16 KiB send buffer and at most eight segments in flight.
+- **Test.** `net-check` sends 1,000,000 bytes of the bulk pattern to itself over 127.0.0.1 (netd on both ends, so both SYNs offer the option) and checks every byte; the network boot expects netd's report that a connection agreed on scaling (shift 2 each way, 128 KiB buffer). The 20 MB download and the loss test run with the larger window too.
 
 ## Test
 - The network boot test runs a loss test. Only on the `nettest` image, init sets bit 0 of netd's start argument.

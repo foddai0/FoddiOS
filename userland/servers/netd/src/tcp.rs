@@ -29,6 +29,14 @@ use libfoddi::syscall::{EAGAIN, EBADF, EEXIST, EINVAL, ENOMEM, EPIPE};
 
 pub const MAX_SOCKETS: usize = 32;
 const BUF: usize = 16 * 1024;
+/// The receive ring of each connection. Larger than 64 KiB needs window
+/// scaling (RFC 7323), which netd offers with `RCV_SHIFT`.
+const RX_BUF: usize = 128 * 1024;
+/// Our window scale: the window field counts units of 4 bytes once both
+/// sides offered the option in their SYN.
+const RCV_SHIFT: u8 = 2;
+/// The largest shift RFC 7323 2.3 allows.
+const MAX_SHIFT: u8 = 14;
 const MSS: usize = 1460;
 /// The segment size a peer may send when it does not say (RFC 9293 3.7.1).
 const DEFAULT_MSS: usize = 536;
@@ -132,6 +140,11 @@ struct Socket {
     /// Next sequence number to send.
     snd_nxt: u32,
     snd_wnd: u32,
+    /// Window scaling (RFC 7323): the peer's shift for the windows it
+    /// sends, ours for the windows we send; both 0 unless both SYNs
+    /// carried the option.
+    snd_shift: u8,
+    rcv_shift: u8,
     rcv_nxt: u32,
     tx_len: usize,
     tx_seq: u32,
@@ -206,6 +219,8 @@ impl Socket {
             snd_una: 0,
             snd_nxt: 0,
             snd_wnd: 0,
+            snd_shift: 0,
+            rcv_shift: 0,
             rcv_nxt: 0,
             tx_len: 0,
             tx_seq: 0,
@@ -262,6 +277,8 @@ impl Socket {
         self.snd_una = 0;
         self.snd_nxt = 0;
         self.snd_wnd = 0;
+        self.snd_shift = 0;
+        self.rcv_shift = 0;
         self.rcv_nxt = 0;
         self.tx_len = 0;
         self.tx_seq = 0;
@@ -435,8 +452,16 @@ impl Socket {
         self.state != State::Closed || self.server_side
     }
 
-    fn window(&self) -> u16 {
-        (BUF - self.rx_len).min(u16::MAX as usize) as u16
+    /// Free room in the receive ring, in bytes.
+    fn window(&self) -> usize {
+        RX_BUF - self.rx_len
+    }
+
+    /// The window field of a segment: never scaled in a SYN (RFC 7323
+    /// 2.2), and at most what 16 bits carry.
+    fn window_field(&self, syn: bool) -> u16 {
+        let shift = if syn { 0 } else { self.rcv_shift };
+        (self.window() >> shift).min(u16::MAX as usize) as u16
     }
 
     /// Bytes sent but not yet acknowledged (counting SYN and FIN).
@@ -466,7 +491,7 @@ impl Sockets {
 /// a ring of `rx_len` bytes from `rx_start`): zero-filled statics, so
 /// they take no room in the program file.
 static mut TX: [[u8; BUF]; MAX_SOCKETS] = [[0; BUF]; MAX_SOCKETS];
-static mut RX: [[u8; BUF]; MAX_SOCKETS] = [[0; BUF]; MAX_SOCKETS];
+static mut RX: [[u8; RX_BUF]; MAX_SOCKETS] = [[0; RX_BUF]; MAX_SOCKETS];
 
 fn tx(i: usize) -> &'static mut [u8; BUF] {
     // SAFETY: netd is single-threaded and each use of a buffer ends before
@@ -474,7 +499,7 @@ fn tx(i: usize) -> &'static mut [u8; BUF] {
     unsafe { &mut (*core::ptr::addr_of_mut!(TX))[i] }
 }
 
-fn rx(i: usize) -> &'static mut [u8; BUF] {
+fn rx(i: usize) -> &'static mut [u8; RX_BUF] {
     // SAFETY: as in `tx`.
     unsafe { &mut (*core::ptr::addr_of_mut!(RX))[i] }
 }
@@ -485,21 +510,35 @@ fn new_iss() -> u32 {
     u32::from_le_bytes(b)
 }
 
-/// Sends one segment of socket `i`. SYN segments carry our MSS option.
+/// Sends one segment of socket `i`. SYN segments carry our MSS option
+/// and, when we open the connection or the peer offered it, our window
+/// scale.
 fn segment(st: &mut Stack, i: usize, seq: u32, flags: u8, data_from: usize, data_len: usize) {
     let s = &st.tcp.list[i];
-    let mut p = [0u8; HEADER + 4 + MSS];
-    let header = if flags & SYN != 0 { HEADER + 4 } else { HEADER };
+    let mut p = [0u8; HEADER + 8 + MSS];
+    let syn = flags & SYN != 0;
+    let scale = syn && (s.state == State::SynSent || s.rcv_shift > 0);
+    let header = if scale {
+        HEADER + 8
+    } else if syn {
+        HEADER + 4
+    } else {
+        HEADER
+    };
     put16(&mut p, 0, s.local_port);
     put16(&mut p, 2, s.remote_port);
     put32(&mut p, 4, seq);
     put32(&mut p, 8, if flags & ACK != 0 { s.rcv_nxt } else { 0 });
     p[12] = ((header / 4) as u8) << 4;
     p[13] = flags;
-    put16(&mut p, 14, s.window());
-    if flags & SYN != 0 {
+    put16(&mut p, 14, s.window_field(syn));
+    if syn {
         let ours = path_mss(st, &s.remote_ip);
         p[20..24].copy_from_slice(&[2, 4, (ours >> 8) as u8, ours as u8]);
+    }
+    if scale {
+        // A no-operation, then the window scale option (kind 3).
+        p[24..28].copy_from_slice(&[1, 3, 3, RCV_SHIFT]);
     }
     p[header..header + data_len].copy_from_slice(&tx(i)[data_from..data_from + data_len]);
     let len = header + data_len;
@@ -706,9 +745,9 @@ fn take(s: &mut Socket, i: usize, buf: *mut u8, max: usize) -> usize {
     // netd, and `max` is within its length.
     let out = unsafe { core::slice::from_raw_parts_mut(buf, n) };
     for (k, b) in out.iter_mut().enumerate() {
-        *b = rx(i)[(s.rx_start + k) % BUF];
+        *b = rx(i)[(s.rx_start + k) % RX_BUF];
     }
-    s.rx_start = (s.rx_start + n) % BUF;
+    s.rx_start = (s.rx_start + n) % RX_BUF;
     s.rx_len -= n;
     n
 }
@@ -719,7 +758,7 @@ fn take(s: &mut Socket, i: usize, buf: *mut u8, max: usize) -> usize {
 /// their persist timer.
 fn window_update(st: &mut Stack, i: usize, n: usize) {
     let s = &st.tcp.list[i];
-    let after = s.window() as usize;
+    let after = s.window();
     let before = after - n.min(after);
     if before < 2 * MSS && after >= 2 * MSS && s.state != State::Closed {
         send_ack(st, i);
@@ -739,18 +778,30 @@ pub fn owns(st: &Stack, src: &Addr, sport: u16, dport: u16) -> bool {
 
 /// The MSS option of a SYN segment, if present.
 fn mss_option(seg: &[u8], header: usize) -> Option<usize> {
+    find_option(seg, header, 2, 4).map(|o| be16(seg, o) as usize)
+}
+
+/// The window scale option of a SYN segment, if present (RFC 7323 2.2);
+/// a shift above 14 counts as 14 (2.3).
+fn scale_option(seg: &[u8], header: usize) -> Option<u8> {
+    find_option(seg, header, 3, 3).map(|o| seg[o].min(MAX_SHIFT))
+}
+
+/// Where the value of option `kind` with length `want` starts in the
+/// options of `seg`, if present.
+fn find_option(seg: &[u8], header: usize, kind: u8, want: usize) -> Option<usize> {
     let mut o = HEADER;
     while o < header {
         match seg[o] {
             0 => return None,
             1 => o += 1,
-            kind => {
+            k => {
                 let len = *seg.get(o + 1)? as usize;
                 if len < 2 || o + len > header {
                     return None;
                 }
-                if kind == 2 && len == 4 {
-                    return Some(be16(seg, o + 2) as usize);
+                if k == kind && len == want {
+                    return Some(o + 2);
                 }
                 o += len;
             }
@@ -758,6 +809,22 @@ fn mss_option(seg: &[u8], header: usize) -> Option<usize> {
     }
     None
 }
+
+/// The test's report, once: a connection agreed on window scaling.
+fn scale_note(s: &Socket) {
+    if s.rcv_shift > 0
+        && LOSS_TEST.load(core::sync::atomic::Ordering::Relaxed)
+        && !SCALE_SEEN.swap(true, core::sync::atomic::Ordering::Relaxed)
+    {
+        println!(
+            "netd: window scaling on: peer shift {}, ours {} (receive buffer {} KiB)",
+            s.snd_shift,
+            s.rcv_shift,
+            RX_BUF / 1024
+        );
+    }
+}
+static SCALE_SEEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// A SYN for listening socket `l`: starts a connection (SYN-RECEIVED).
 fn passive_open(st: &mut Stack, l: usize, src: &Addr, seg: &[u8], header: usize) {
@@ -780,6 +847,10 @@ fn passive_open(st: &mut Stack, l: usize, src: &Addr, seg: &[u8], header: usize)
     let path = path_mss(st, src);
     let s = &mut st.tcp.list[i];
     s.mss = mss_option(seg, header).unwrap_or(DEFAULT_MSS).clamp(64, path);
+    if let Some(shift) = scale_option(seg, header) {
+        s.snd_shift = shift;
+        s.rcv_shift = RCV_SHIFT;
+    }
     s.iss = iss;
     s.snd_una = iss;
     s.snd_nxt = iss;
@@ -855,6 +926,8 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
         }
     }
     let now = libfoddi::syscall::uptime_ms();
+    // The window of a segment without SYN counts in the peer's units.
+    let window = if flags & SYN != 0 { window } else { window << st.tcp.list[i].snd_shift };
     let s = &mut st.tcp.list[i];
     s.heard = now;
     if s.ka_probes > 0 {
@@ -880,6 +953,12 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
                 s.snd_wnd = window;
                 s.tx_seq = ack;
                 s.mss = mss_option(seg, off).unwrap_or(DEFAULT_MSS).clamp(64, path);
+                // Scaling only when both SYNs offered it (we always do).
+                if let Some(shift) = scale_option(seg, off) {
+                    s.snd_shift = shift;
+                    s.rcv_shift = RCV_SHIFT;
+                }
+                scale_note(s);
                 s.state = State::Established;
                 s.retransmit_at = 0;
                 s.retries = 0;
@@ -909,6 +988,7 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
             s.snd_una = ack;
             s.snd_wnd = window;
             s.tx_seq = ack;
+            scale_note(s);
             s.state = State::Established;
             s.retransmit_at = 0;
             s.retries = 0;
@@ -1011,12 +1091,12 @@ pub fn input(st: &mut Stack, src: &Addr, seg: &[u8]) {
             accepted_all = part.is_empty();
         } else if !part.is_empty() {
             let offset = at.wrapping_sub(s.rcv_nxt) as usize;
-            let room = BUF - s.rx_len;
+            let room = RX_BUF - s.rx_len;
             if offset < room {
                 let n = part.len().min(room - offset);
                 let base = s.rx_start + s.rx_len + offset;
                 for (k, &b) in part[..n].iter().enumerate() {
-                    rx(i)[(base + k) % BUF] = b;
+                    rx(i)[(base + k) % RX_BUF] = b;
                 }
                 if offset == 0 {
                     s.rx_len += n;

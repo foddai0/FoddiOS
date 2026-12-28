@@ -9,6 +9,9 @@ release moves it under its version when `develop` is merged into `main`.
 ## [Unreleased]
 
 ### Added
+- TCP connections receive up to 128 KiB at a time instead of 16 KiB, with
+  window scaling (RFC 7323) when the other side offers it too, so
+  downloads wait less for each round trip (ADR-0076, step 4).
 - TCP keep-alive (RFC 1122): a program can turn it on for a connection
   (`Net::tcp_keepalive`); after two hours of silence netd checks that the
   other side is still there and ends the connection if nine checks in a row
