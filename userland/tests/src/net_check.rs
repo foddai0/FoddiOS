@@ -244,6 +244,53 @@ fn bulk_check(net: &mut Net) -> Result<(), i64> {
     Ok(())
 }
 
+/// Bytes sent through the loopback connection of `loopback_check`.
+const LOOP_BYTES: u64 = 1_000_000;
+
+/// Window scaling (backlog NET2): netd talks to itself over 127.0.0.1,
+/// so both SYNs offer the option and the receive window can pass 64 KiB.
+/// `LOOP_BYTES` of the bulk pattern go through and are checked.
+fn loopback_check(net: &mut Net) -> Result<(), i64> {
+    let listener = net.tcp_listen_local(8100)?;
+    let client = net.tcp_connect(Ipv4::new(127, 0, 0, 1), 8100)?;
+    let (server, _, _) = net.tcp_accept(listener, true)?;
+    let mut out = [0u8; 4096];
+    let mut buf = [0u8; 4096];
+    let (mut sent, mut got) = (0u64, 0u64);
+    let deadline = syscall::uptime_ms() + 60_000;
+    while got < LOOP_BYTES && syscall::uptime_ms() < deadline {
+        if sent < LOOP_BYTES {
+            let n = (LOOP_BYTES - sent).min(out.len() as u64) as usize;
+            for (k, b) in out[..n].iter_mut().enumerate() {
+                *b = bulk_byte(sent + k as u64);
+            }
+            sent += net.tcp_send_some(client, &out[..n])? as u64;
+        }
+        match net.tcp_recv_now(server, &mut buf) {
+            Ok(n) => {
+                for (k, &b) in buf[..n].iter().enumerate() {
+                    if b != bulk_byte(got + k as u64) {
+                        println!("net-check: loopback: wrong byte at {}", got + k as u64);
+                        return Err(-5);
+                    }
+                }
+                got += n as u64;
+            }
+            Err(syscall::EAGAIN) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    net.tcp_close(client);
+    net.tcp_close(server);
+    net.tcp_close(listener);
+    if got != LOOP_BYTES {
+        println!("net-check: loopback: only {got} of {LOOP_BYTES} bytes arrived");
+        return Err(-5);
+    }
+    println!("net-check: loopback: {got} bytes received intact");
+    Ok(())
+}
+
 /// Keep-alive (backlog NET2): a connection to the quiet server idles for
 /// 3.5 s with keep-alive on (netd's test times: a probe after 1 s, then
 /// one a second), then must still carry a request and its answer.
@@ -583,6 +630,9 @@ fn main() -> i32 {
         match bulk_check(&mut net) {
             Ok(()) => {}
             Err(e) => println!("net-check: bulk: FAILED: error {e}"),
+        }
+        if let Err(e) = loopback_check(&mut net) {
+            println!("net-check: loopback: FAILED: error {e}");
         }
         if let Err(e) = keepalive_check(&mut net) {
             println!("net-check: keep-alive: FAILED: error {e}");
