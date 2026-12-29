@@ -47,6 +47,8 @@ release moves it under its version when `develop` is merged into `main`.
   runs as a 32-bit program on the desktop.
 
 ### Changed
+- README: new screenshots of FoddiOS 1.3.0 (desktop, calendar, quick panel,
+  Files, Task Manager and Settings) in place of the 1.0.0 ones.
 - The taskbar floats by default, at the bottom, with soft icons
   (ADR-0069): the look chosen for FoddiOS. A saved appearance that names
   a taskbar style keeps it; one saved before the taskbar settings
