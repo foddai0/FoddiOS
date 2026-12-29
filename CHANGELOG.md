@@ -8,6 +8,10 @@ release moves it under its version when `develop` is merged into `main`.
 
 ## [Unreleased]
 
+### Changed
+- README: new screenshots of FoddiOS 1.3.0 (desktop, calendar, quick panel,
+  Files, Task Manager and Settings) in place of the 1.0.0 ones.
+
 ## [1.3.0] — 2026-12-28
 
 Windows programs go much further: Chromium's content_shell, and in a first

@@ -33,11 +33,14 @@ directed and tested by me.
 | ![Files](docs/screenshots/files.png) | ![A Windows program](docs/screenshots/windows-program.png) |
 | **Web browser** | **Task Manager** |
 | ![Browser](docs/screenshots/browser.png) | ![Task Manager](docs/screenshots/task-manager.png) |
+| **Calendar** | **Quick panel** |
+| ![Calendar](docs/screenshots/calendar.png) | ![Quick panel](docs/screenshots/quick-panel.png) |
 | **Signed automatic updates** | |
 | ![Updates](docs/screenshots/updates.png) | |
 
-The screenshots show FoddiOS 1.0.0 with its default look, the Maestrale
-theme in dark mode.
+The screenshots show FoddiOS 1.3.0 (the browser and the Windows program:
+1.0.0) with its default look, the Maestrale theme in dark mode. The files,
+events, songs and cover art in them are made up.
 
 ### Themes
 
